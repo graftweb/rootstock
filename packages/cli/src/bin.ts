@@ -53,6 +53,10 @@ async function main(argv: string[]): Promise<number> {
     console.log(USAGE);
     return 0;
   }
+  if (cmd === "serve" || cmd === "dev") {
+    const { runServer } = await import("./serve.js");
+    return runServer(cmd, rest);
+  }
   const { values: v, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -113,11 +117,6 @@ async function main(argv: string[]): Promise<number> {
       if (out.json) console.log(JSON.stringify(r.deployment));
       else console.log("deployed " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + " (schema " + r.deployment.schemaVersion + ")");
       return 0;
-    }
-    case "serve":
-    case "dev": {
-      const { runServer } = await import("./serve.js");
-      return runServer(cmd, rest);
     }
     default:
       throw new CliError("unknown command " + cmd, [], "Run rootstock help.");
