@@ -18,6 +18,19 @@ npm run conformance -w packages/conformance
 
 `CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_VERBOSE=1` shows workerd's output.
 
+## Benchmark
+
+`bench/run.ts` deploys `fixtures/bench` and times, from the client over HTTP: the first request of a new deployment (cold load), a hot request, a SQL read and write, KV put and get, 1 MiB blob put and get, and one app-to-app hop. It prints a Markdown table with the machine; `--json <file>` also writes the numbers. Requests are sequential and paced under the gateway's per-app rate limit.
+
+```sh
+npm run build
+npm run bench -w packages/conformance                   # a fresh workerd process
+npm run bench -w packages/conformance -- --json out.json
+BENCH_N=50 BENCH_COLD=2 npm run bench -w packages/conformance   # fewer samples
+```
+
+With `CONFORMANCE_URL` and `CONFORMANCE_OPERATOR_KEY` set it runs against that gateway instead. Results for one machine are in docs/design §9.
+
 ## Platform probe
 
 `probe/` is a standalone worker that exercises every runtime capability the server relies on (Worker Loader, `ctx.exports` with props, `globalOutbound`, loader limits, SQLite Durable Objects and alarms, R2, concurrent dynamic workers) and reports each as a JSON check.

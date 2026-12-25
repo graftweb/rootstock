@@ -1,0 +1,33 @@
+{
+  "rootstock": 1,
+  "id": "bench.main",
+  "version": "1.0.0",
+  "compatibilityDate": "2026-12-01",
+  "resources": {
+    "DB": {
+      "type": "sql",
+      "migrations": "migrations/"
+    },
+    "CACHE": {
+      "type": "kv"
+    },
+    "FILES": {
+      "type": "blob"
+    }
+  },
+  "auth": {
+    "scopes": {
+      "bench.use": {
+        "principals": [
+          "user",
+          "app"
+        ]
+      }
+    },
+    "requests": {
+      "delegate": [
+        "app:conformance.peer:peer.read"
+      ]
+    }
+  }
+}
