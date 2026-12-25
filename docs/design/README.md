@@ -78,8 +78,10 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `build [dir]` | esbuild 把入口打成单个 ESM 模块（`platform: neutral`，`conditions: workerd, worker, browser`，外部化 `cloudflare:*`，`compat: ["nodejs"]` 时也外部化 `node:*`，默认内联 source map），写到清单的 `main`；加上 `rootstock.json` 与迁移，打成确定性的 ZIP（按路径排序、固定时间戳），输出 `<dir>/.rootstock/<id>-<version>.rootstock` 并打印 digest |
 | `check [dir]` | 清单校验 + 构建 + 迁移 lint：`DROP TABLE/VIEW/COLUMN`、`RENAME` 警告（expand/contract），事务语句报错（每个迁移本就是一个原子 batch）；`--against <包或源目录>`：已应用的迁移被修改、删除或在其后插入更小序号时报错；`--strict` 把警告也当失败 |
 | `deploy [dir\|file]` | `PUT /v1/apps/{id}/packages/{digest}` → `POST /v1/apps/{id}/deployments`，轮询到 `active`/`failed`。`--app` 部署为别的 id（草稿），`--expect` 即 `expectedActive`。认证：静态 admin key（`Authorization: Bearer`） |
-| `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600） |
+| `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600）。workerd 在看门狗下运行（见下） |
 | `dev [dir]` | `serve` + 本地租户（默认 `dev`）：用 operator key 登记租户（issuer 为本地 Host 的地址，Ed25519 密钥存于数据目录），源目录变化时重建并部署；部署后把应用申请的权限与资源全部授予，`.dev.vars`（`KEY=VALUE`）写为 secrets。本地 Host（默认 `:8788`，仅监听回环地址）：`POST /token` 签断言并换取访问令牌，`/apps/<appId>/<path>` 以默认用户转发请求 |
+
+**看门狗**（`src/watchdog.ts`，`serve` 与 `dev`）：workerd 不强制 CPU 限额（§1、§8.4），App 的死循环或无界 SQL 查询（§10.3）会占住整个进程。看门狗每 `--watchdog-interval`（默认 5 s）并行探测 `GET /` 与 `GET /.well-known/jwks.json`（经 `AuthObject`，所以 DO 卡住也能发现），超过 `--watchdog-timeout`（默认 5 s）或答复不对即本轮失败，连续 `--watchdog-failures`（默认 3）轮失败就 SIGTERM、2 s 后 SIGKILL（忙循环中的进程不响应 SIGTERM，实测如此）并立即重启。workerd 自行退出时退避重启：1 s 起倍增至 30 s，连续运行 60 s 后复位；连续 5 次启动失败则放弃并以状态 1 退出。`--no-watchdog` 关闭。事件为 stderr 上每行一个 JSON（`source: "rootstock-watchdog"`，见 cli README）。重启会让在途请求失败，数据在磁盘上不受影响；看门狗不识别也不停用肇事 App（每次请求都死循环的 App 会导致反复重启），需要运维从日志中找到并下线它。测试：`test/watchdog.test.ts`（用会挂起或退出的替身进程）、`test/watchdog.workerd.test.ts`（真实 workerd 中部署一个死循环的 App，确认进程被卡住、被重启、之后 App 仍可用；需先 `npm run build`）。
 
 ## 6. Graft 集成
 

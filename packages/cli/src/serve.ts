@@ -12,6 +12,7 @@ import { existsSync, watch } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -20,6 +21,7 @@ import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
 import { admin, adminClient, deploy } from "./deploy.js";
 import { CliError, formatIssues } from "./report.js";
+import { supervise, type Probe, type WatchdogOptions } from "./watchdog.js";
 
 /** @graftweb/rootstock-server/workerd */
 interface WorkerdOptions {
@@ -77,9 +79,18 @@ export interface Running {
   stop(): void;
 }
 
-export async function startWorkerd(o: ServeOptions): Promise<Running> {
+interface Prepared {
+  bin: string;
+  configFile: string;
+  operatorKey: string;
+  /** Where the platform answers locally (the readiness and watchdog probes). */
+  local: string;
+}
+
+async function prepare(o: ServeOptions): Promise<Prepared> {
   const server = await importOptional<ServerWorkerd>("@graftweb/rootstock-server/workerd", "rootstock serve");
-  const workerScript = fileURLToPath(import.meta.resolve("@graftweb/rootstock-server/worker.js"));
+  // createRequire rather than import.meta.resolve, which test runners that transform modules lack.
+  const workerScript = createRequire(import.meta.url).resolve("@graftweb/rootstock-server/worker.js");
   // A CommonJS module: its exports object is the default export, and the binary's path is its default.
   const wd = await importOptional<{ default: string | { default: string } }>("workerd", "rootstock serve");
   const workerdBin = typeof wd.default === "string" ? wd.default : wd.default.default;
@@ -91,23 +102,75 @@ export async function startWorkerd(o: ServeOptions): Promise<Running> {
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const configFile = join(dataDir, "workerd.capnp");
   await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
-  const child = spawn(workerdBin, ["serve", configFile, "--experimental"], { stdio: o.quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
+  const h = o.host === "0.0.0.0" || o.host === "::" ? "127.0.0.1" : o.host.includes(":") ? "[" + o.host + "]" : o.host;
+  return { bin: workerdBin, configFile, operatorKey, local: "http://" + h + ":" + o.port };
+}
+
+/** Spawn workerd and wait until GET / answers { rootstock: 1 }. */
+async function launch(p: Prepared, quiet: boolean | undefined): Promise<ChildProcess> {
+  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
   const exited = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 1)));
   const until = Date.now() + 15_000;
   for (;;) {
-    const h = o.host === "0.0.0.0" || o.host === "::" ? "127.0.0.1" : o.host.includes(":") ? "[" + o.host + "]" : o.host;
-    const up = await fetch("http://" + h + ":" + o.port + "/").then(
+    const up = await fetch(p.local + "/").then(
       async (r) => ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1,
       () => false,
     );
-    if (up) break;
+    if (up) return child;
     if (child.exitCode !== null || Date.now() > until) {
-      child.kill();
-      throw new CliError("workerd did not start" + (child.exitCode !== null ? " (exit " + (await exited) + ")" : ""), [], "Its output is above; the configuration is " + configFile + ".");
+      child.kill("SIGKILL");
+      throw new CliError("workerd did not start" + (child.exitCode !== null ? " (exit " + (await exited) + ")" : ""), [], "Its output is above; the configuration is " + p.configFile + ".");
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  return { url: o.url, operatorKey, child, stop: () => child.kill() };
+}
+
+/** One workerd process, without a watchdog (tests and tools that manage it themselves). */
+export async function startWorkerd(o: ServeOptions): Promise<Running> {
+  const p = await prepare(o);
+  const child = await launch(p, o.quiet);
+  return { url: o.url, operatorKey: p.operatorKey, child, stop: () => child.kill() };
+}
+
+/**
+ * The watchdog's probes: the gateway's readiness answer, and the JWKS, which goes through a
+ * Durable Object, so a process whose request thread or storage is stuck fails too.
+ */
+export function workerdProbes(local: string): Probe[] {
+  const check = (path: string, ok: (r: Response) => Promise<boolean>): Probe => ({
+    name: "GET " + path,
+    async run(signal) {
+      const r = await fetch(local + path, { signal });
+      if (!(await ok(r))) throw new Error("status " + r.status);
+    },
+  });
+  return [
+    check("/", async (r) => ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1),
+    check("/.well-known/jwks.json", async (r) => {
+      await r.arrayBuffer();
+      return r.ok;
+    }),
+  ];
+}
+
+export interface SupervisedWorkerd {
+  url: string;
+  operatorKey: string;
+  /** Resolves with the exit code: 0 after stop(), 1 when the watchdog gave up. */
+  done: Promise<number>;
+  stop(): Promise<number>;
+}
+
+/** workerd under the watchdog (rootstock serve and dev). `watchdog: false` only restarts nothing. */
+export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<WatchdogOptions> | false }): Promise<SupervisedWorkerd> {
+  const p = await prepare(o);
+  if (o.watchdog === false) {
+    const child = await launch(p, o.quiet);
+    const done = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 0)));
+    return { url: o.url, operatorKey: p.operatorKey, done, stop: async () => (child.kill(), done) };
+  }
+  const sup = await supervise({ start: () => launch(p, o.quiet), probes: workerdProbes(p.local), options: o.watchdog ?? {} });
+  return { url: o.url, operatorKey: p.operatorKey, done: sup.done, stop: () => sup.stop() };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -226,19 +289,35 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       "host-port": { type: "string", default: "8788" },
       user: { type: "string", default: "dev-user" },
       scope: { type: "string", default: "*" },
+      "watchdog-interval": { type: "string", default: "5" },
+      "watchdog-timeout": { type: "string", default: "5" },
+      "watchdog-failures": { type: "string", default: "3" },
+      "no-watchdog": { type: "boolean", default: false },
     },
   });
+  const seconds = (name: string, value: string | undefined) => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) throw new CliError("--" + name + " must be a positive number", []);
+    return n;
+  };
+  const watchdog: Partial<WatchdogOptions> | false = v["no-watchdog"]
+    ? false
+    : {
+        intervalMs: seconds("watchdog-interval", v["watchdog-interval"]) * 1000,
+        timeoutMs: seconds("watchdog-timeout", v["watchdog-timeout"]) * 1000,
+        failures: Math.ceil(seconds("watchdog-failures", v["watchdog-failures"])),
+      };
   const port = Number(v.port);
   const dir = resolve(positionals[0] ?? ".");
   const dataDir = resolve(v.data ?? (cmd === "dev" ? join(dir, ".rootstock", "dev") : ".rootstock/data"));
   const url = v.url ?? process.env.ROOTSTOCK_URL ?? "http://localhost:" + port;
   if (cmd === "serve") {
     const adminKeys = process.env.ROOTSTOCK_ADMIN_KEYS;
-    const run = await startWorkerd({ port, host: v.host!, dataDir, url, ...(adminKeys ? { adminKeys } : {}) });
-    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || "."));
-    process.once("SIGINT", () => run.stop());
-    process.once("SIGTERM", () => run.stop());
-    return new Promise((r) => run.child.once("exit", (code) => r(code ?? 0)));
+    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}) });
+    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (watchdog ? "" : "  (no watchdog)"));
+    process.once("SIGINT", () => void run.stop());
+    process.once("SIGTERM", () => void run.stop());
+    return run.done;
   }
 
   const tenant = v.tenant!;
@@ -246,10 +325,9 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const issuer = "http://localhost:" + hostPort;
   await mkdir(dataDir, { recursive: true });
   const adminKey = await persisted(join(dataDir, "admin-key"), () => "dev_" + randomBytes(24).toString("base64url"));
-  const run = await startWorkerd({ port, host: v.host!, dataDir, url, adminKeys: tenant + ":" + adminKey });
+  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey });
   const stop = () => {
-    run.stop();
-    process.exit(0);
+    void run.stop().then(() => process.exit(0));
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
@@ -295,5 +373,5 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       running = running.then(deployOnce);
     }, 150);
   });
-  return new Promise((r) => run.child.once("exit", (code) => r(code ?? 0)));
+  return run.done;
 }
