@@ -34,7 +34,7 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@graftweb/rootstock-protocol": "0.0.0"
+    "@graftweb/rootstock-protocol": "^0.0.0"
   },
   "publishConfig": {
     "access": "public"

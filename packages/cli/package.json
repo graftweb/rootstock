@@ -39,8 +39,8 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@graftweb/rootstock-host": "0.0.0",
-    "@graftweb/rootstock-protocol": "0.0.0",
+    "@graftweb/rootstock-host": "^0.0.0",
+    "@graftweb/rootstock-protocol": "^0.0.0",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.2"
   },
@@ -48,7 +48,7 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@graftweb/rootstock-server": "0.0.0",
+    "@graftweb/rootstock-server": "^0.0.0",
     "workerd": "^1.20261223.1"
   },
   "peerDependenciesMeta": {

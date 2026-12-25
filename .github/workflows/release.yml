@@ -1,0 +1,83 @@
+name: Release
+# Builds and checks every npm package (scripts/release/build-assets.sh), runs the conformance suite on workerd, and,
+# for a tag vX.Y.Z, makes a GitHub release with the tarballs and SHA256SUMS. npm publishing is publish.yml, by hand,
+# after the release (docs/contributing/release.md).
+#
+# Not enabled yet: only workflow_dispatch builds and checks a version (the assets are a workflow artifact). To make
+# releases from tags, uncomment the push trigger.
+on:
+  # push:
+  #   tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (X.Y.Z or X.Y.Z-rc.N); the assets are kept as a workflow artifact"
+        required: true
+
+permissions: {}
+
+jobs:
+  # Builds and checks everything with read access only; the release job, which may write, only uploads the result.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        name: Version
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then tag="${GITHUB_REF_NAME}"; else tag="v${{ inputs.version }}"; fi
+          version="${tag#v}"
+          echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "bad version $version"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;; *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;; esac
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Build the assets
+        run: scripts/release/build-assets.sh "${{ steps.v.outputs.version }}" dist/release
+      - name: Conformance (workerd)
+        run: npm run conformance -w packages/conformance
+      - name: Release notes
+        run: node scripts/release/changelog.mjs "${{ steps.v.outputs.tag }}" > dist/release/NOTES.md
+      - name: npm publish (dry run)
+        run: |
+          for f in $(node -e 'import("./scripts/release/packages.mjs").then(m => console.log(m.PACKAGES.map(p => p.name.slice(1).replace("/", "-") + "-${{ steps.v.outputs.version }}.tgz").join(" ")))'); do
+            npm publish "./dist/release/$f" --access public --dry-run
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rootstock-release-${{ steps.v.outputs.version }}
+          path: dist/release/
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # gh release create
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rootstock-release-${{ needs.build.outputs.version }}
+          path: dist/release/
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          pre=""
+          [ "$PRERELEASE" = true ] && pre=--prerelease
+          gh release create "$TAG" dist/release/*.tgz dist/release/release.json dist/release/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Rootstock $TAG" --notes-file dist/release/NOTES.md ${pre:+"$pre"}
