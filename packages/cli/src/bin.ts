@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { build } from "./build.js";
 import { check } from "./check.js";
@@ -20,11 +21,22 @@ Commands:
   deploy [dir|file]       Upload a package and deploy it
       --url <url>           Gateway URL (env ROOTSTOCK_URL)
       --key <key>           Admin API key (env ROOTSTOCK_ADMIN_KEY)
+      --tenant <id> --private-key <jwk.json>
+                            Or private_key_jwt with the tenant's key (env ROOTSTOCK_TENANT, ROOTSTOCK_PRIVATE_KEY)
       --app <id>            Deploy as another app id, such as a draft "<id>--draft-1"
       --expect <id|none>    Deploy only if this deployment is still active
       --entry <file>
   serve                   Run Rootstock on workerd with a data directory
+      --port <n>            Default 8787
+      --host <addr>         Default 127.0.0.1
+      --data <dir>          Default .rootstock/data
+      --url <url>           Public URL (default http://localhost:<port>)
   dev [dir]               serve, plus deploy dir on every change and a local host
+      --tenant <id>         Default dev
+      --host-port <n>       The local host, default 8788
+      --user <id>           Default user of the local host, default dev-user
+      --scope <scopes>      The user's ceiling, default *
+      --data <dir>          Default <dir>/.rootstock/dev
   help                    This text
 
 Every command accepts --json for machine-readable output.`;
@@ -53,6 +65,8 @@ async function main(argv: string[]): Promise<number> {
       strict: { type: "boolean" },
       url: { type: "string" },
       key: { type: "string" },
+      "private-key": { type: "string" },
+      tenant: { type: "string" },
       app: { type: "string" },
       expect: { type: "string" },
       json: { type: "boolean" },
@@ -80,10 +94,16 @@ async function main(argv: string[]): Promise<number> {
     case "deploy": {
       const url = v.url ?? process.env.ROOTSTOCK_URL;
       const key = v.key ?? process.env.ROOTSTOCK_ADMIN_KEY;
-      if (!url || !key) throw new CliError("deploy needs the gateway URL and an admin key", [], "Pass --url and --key, or set ROOTSTOCK_URL and ROOTSTOCK_ADMIN_KEY.");
+      const keyFile = v["private-key"] ?? process.env.ROOTSTOCK_PRIVATE_KEY;
+      const tenant = v.tenant ?? process.env.ROOTSTOCK_TENANT;
+      if (!url || !(key || keyFile)) {
+        throw new CliError("deploy needs the gateway URL and credentials", [], "Pass --url and --key (or --tenant and --private-key), or set ROOTSTOCK_URL and ROOTSTOCK_ADMIN_KEY.");
+      }
+      if (keyFile && !tenant) throw new CliError("--private-key needs --tenant (or ROOTSTOCK_TENANT)");
+      const creds = keyFile ? { privateJwk: JSON.parse(await readFile(keyFile, "utf8")) as JsonWebKey, tenant: tenant! } : { key: key!, ...(tenant ? { tenant } : {}) };
       const r = await deploy({
         url,
-        key,
+        ...creds,
         source: dir,
         ...entry,
         ...(v.app ? { app: v.app } : {}),

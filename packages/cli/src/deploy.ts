@@ -5,45 +5,40 @@
 import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { MANIFEST_FILE, PACKAGE_MEDIA_TYPE, packageDigest, validateManifest, type Deployment, type ErrorBody, type RootstockManifest } from "@graftweb/rootstock-protocol";
+import { createAdminClient, importSigningKey, RootstockApiError, type AdminClient } from "@graftweb/rootstock-host";
+import { MANIFEST_FILE, packageDigest, validateManifest, type Deployment, type RootstockManifest } from "@graftweb/rootstock-protocol";
 import { build } from "./build.js";
 import { CliError, type Issue } from "./report.js";
 import { readZip } from "./zip.js";
 
-export interface AdminTarget {
-  /** The gateway's base URL (ROOTSTOCK_URL). */
-  url: string;
-  /** A static admin API key (ROOTSTOCK_ADMIN_KEY), sent as a Bearer token. */
-  key: string;
+/** How to reach the admin API: a static admin key, or the tenant's private key (private_key_jwt). */
+export type AdminTarget = { url: string } & ({ key: string; tenant?: string; privateJwk?: undefined } | { privateJwk: JsonWebKey; tenant: string; key?: undefined });
+
+export async function adminClient(t: AdminTarget): Promise<AdminClient> {
+  const url = t.url.replace(/\/+$/, "");
+  if (t.privateJwk) return createAdminClient({ url, tenantId: t.tenant, key: await importSigningKey(t.privateJwk) });
+  return createAdminClient({ url, tenantId: t.tenant ?? "", apiKey: t.key! });
 }
 
-async function call<T>(target: AdminTarget, method: string, path: string, body?: BodyInit, type?: string): Promise<T> {
-  const headers: Record<string, string> = { authorization: "Bearer " + target.key, accept: "application/json" };
-  if (type) headers["content-type"] = type;
-  const url = target.url.replace(/\/+$/, "") + path;
-  let res: Response;
+/** Run an admin call; API and network errors become CliErrors with the gateway's code, hint and issues. */
+export async function admin<T>(what: string, url: string, p: Promise<T>): Promise<T> {
   try {
-    res = await fetch(url, { method, headers, ...(body === undefined ? {} : { body }) });
+    return await p;
   } catch (e) {
-    throw new CliError("cannot reach " + url + ": " + (((e as Error).cause as Error | undefined)?.message ?? (e as Error).message), [], "Is Rootstock running? Start one with rootstock serve.");
-  }
-  const text = await res.text();
-  if (!res.ok) {
-    let err: ErrorBody["error"] | undefined;
-    try {
-      err = (JSON.parse(text) as ErrorBody).error;
-    } catch {
-      /* not a Rootstock error body */
+    if (e instanceof RootstockApiError) {
+      const issues: Issue[] = [];
+      const list = (e.detail as { issues?: { path?: string; message?: string; severity?: string }[] } | undefined)?.issues;
+      if (Array.isArray(list)) for (const i of list) issues.push({ severity: i.severity === "warning" ? "warning" : "error", where: MANIFEST_FILE + "#" + (i.path ?? ""), message: String(i.message) });
+      throw new CliError(what + ": " + (e.httpStatus ? e.httpStatus + " " : "") + e.code + " " + e.message + (e.requestId ? " (request " + e.requestId + ")" : ""), issues, e.hint);
     }
-    const issues: Issue[] = [];
-    const detailIssues = (err?.detail as { issues?: { path?: string; message?: string }[] } | undefined)?.issues;
-    if (Array.isArray(detailIssues)) for (const i of detailIssues) issues.push({ severity: "error", where: MANIFEST_FILE + "#" + (i.path ?? ""), message: String(i.message) });
-    throw new CliError(method + " " + path + " → " + res.status + (err ? " " + err.code + ": " + err.message : " " + text.slice(0, 500)), issues, err?.hint);
+    if (e instanceof TypeError) {
+      throw new CliError(what + ": cannot reach " + url + ": " + ((e.cause as Error | undefined)?.message ?? e.message), [], "Is Rootstock running? Start one with rootstock serve.");
+    }
+    throw e;
   }
-  return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export interface DeployOptions extends AdminTarget {
+export type DeployOptions = AdminTarget & {
   /** A source directory (built first) or a .rootstock file. Default ".". */
   source?: string;
   entry?: string;
@@ -54,7 +49,7 @@ export interface DeployOptions extends AdminTarget {
   /** How long to wait for the deployment to settle. Default 120 000. */
   waitMs?: number;
   onProgress?: (message: string) => void;
-}
+};
 
 export interface DeployResult {
   manifest: RootstockManifest;
@@ -62,7 +57,7 @@ export interface DeployResult {
   deployment: Deployment;
 }
 
-async function loadPackage(source: string, entry?: string): Promise<{ manifest: RootstockManifest; digest: string; zip: Uint8Array }> {
+export async function loadPackage(source: string, entry?: string): Promise<{ manifest: RootstockManifest; digest: string; zip: Uint8Array }> {
   const abs = resolve(source);
   if (!existsSync(abs)) throw new CliError(source + " does not exist");
   if (statSync(abs).isDirectory()) {
@@ -83,18 +78,16 @@ const SETTLED = new Set(["active", "failed", "superseded"]);
 export async function deploy(opts: DeployOptions): Promise<DeployResult> {
   const log = opts.onProgress ?? (() => {});
   const { manifest, digest, zip } = await loadPackage(opts.source ?? ".", opts.entry);
-  const app = encodeURIComponent(opts.app ?? manifest.id);
-  log("uploading " + manifest.id + "@" + manifest.version + " (" + digest.slice(0, 12) + ", " + zip.byteLength + " bytes)");
-  await call(opts, "PUT", "/v1/apps/" + app + "/packages/" + digest, new Blob([zip as Uint8Array<ArrayBuffer>]), PACKAGE_MEDIA_TYPE);
-  const req: { digest: string; expectedActive?: string | null } = { digest };
-  if (opts.expectedActive !== undefined) req.expectedActive = opts.expectedActive;
-  let deployment = await call<Deployment>(opts, "POST", "/v1/apps/" + app + "/deployments", JSON.stringify(req), "application/json");
+  const client = await adminClient(opts);
+  const app = opts.app ?? manifest.id;
+  log("uploading " + app + "@" + manifest.version + " (" + digest.slice(0, 12) + ", " + zip.byteLength + " bytes)");
+  await admin("upload", opts.url, client.putPackage(app, digest, new Blob([zip as Uint8Array<ArrayBuffer>])));
+  let deployment = await admin("deploy", opts.url, client.deploy(app, { digest, ...(opts.expectedActive !== undefined ? { expectedActive: opts.expectedActive } : {}) }));
   log("deployment " + deployment.id + ": " + deployment.status);
   const until = Date.now() + (opts.waitMs ?? 120_000);
   while (!SETTLED.has(deployment.status) && Date.now() < until) {
     await new Promise((r) => setTimeout(r, 500));
-    const list = await call<Deployment[] | { deployments: Deployment[] }>(opts, "GET", "/v1/apps/" + app + "/deployments");
-    const found = (Array.isArray(list) ? list : list.deployments).find((d) => d.id === deployment.id);
+    const found = (await admin("deployments", opts.url, client.deployments(app))).find((d) => d.id === deployment.id);
     if (found && found.status !== deployment.status) log("deployment " + found.id + ": " + found.status);
     if (found) deployment = found;
   }

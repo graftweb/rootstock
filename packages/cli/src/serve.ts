@@ -11,12 +11,14 @@ import { randomBytes } from "node:crypto";
 import { existsSync, watch } from "node:fs";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { appUrl, type AuthRequests, type Permission, type ResourceDecision, type TokenResponse } from "@graftweb/rootstock-protocol";
+import { createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
+import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
-import { deploy } from "./deploy.js";
+import { admin, adminClient, deploy } from "./deploy.js";
 import { CliError, formatIssues } from "./report.js";
 
 /** @graftweb/rootstock-server/workerd */
@@ -32,16 +34,6 @@ interface ServerWorkerd {
     operatorKey?: string;
     workerScript: string;
   }): string;
-}
-
-/** The parts of @graftweb/rootstock-host dev uses. */
-interface HostLib {
-  generateSigningKey(alg?: "EdDSA" | "ES256"): Promise<{ key: unknown; publicJwk: JsonWebKey & { kid: string }; privateJwk: JsonWebKey }>;
-  importSigningKey(privateJwk: JsonWebKey, opts?: { kid?: string; alg?: string }): Promise<unknown>;
-  createTokenClient(o: { url: string; issuer: string; key: unknown }): {
-    exchange(r: { app: string; userId?: string; scope?: string; azp?: string; via?: "graft" | "direct"; claims?: Record<string, unknown> }): Promise<TokenResponse>;
-  };
-  createOperatorClient(o: { url: string; operatorKey: string }): { putTenant(id: string, body: { issuer: string; jwks: { keys: JsonWebKey[] } }): Promise<unknown> };
 }
 
 async function importOptional<T>(specifier: string, what: string): Promise<T> {
@@ -128,29 +120,14 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-/** dev: grant the app everything its active deployment asks for, and every resource. Development only. */
-async function grantAll(url: string, adminKey: string, appId: string): Promise<void> {
-  const base = url.replace(/\/+$/, "") + "/v1/apps/" + encodeURIComponent(appId);
-  const headers = { authorization: "Bearer " + adminKey, "content-type": "application/json" };
-  const res = await fetch(base + "/auth-requests", { headers });
-  if (!res.ok) throw new CliError("GET auth-requests → " + res.status + " " + (await res.text()).slice(0, 300));
-  const ar = (await res.json()) as AuthRequests;
+/** dev: grant the app every resource and everything its active deployment asks for. Development only. */
+async function grantAll(client: AdminClient, url: string, appId: string, bindings: string[]): Promise<void> {
+  if (bindings.length) await admin("grant resources", url, client.putResources(appId, bindings.map((binding) => ({ binding, granted: true }))));
+  const ar = await admin("auth-requests", url, client.authRequests(appId));
   const net: Permission[] = ar.requested.egress.map((o) => ({ resource: "net:" + o, access: ["fetch"] }));
   const pub: Permission[] = ar.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] }));
   const grant = { appPermissions: [...ar.requested.app, ...net, ...pub], delegable: ar.requested.delegate, offline: ar.requested.offline, basedOnManifest: ar.manifestHash, note: "rootstock dev" };
-  const g = await fetch(base + "/grant", { method: "PUT", headers: { ...headers, "if-match": String(ar.grant?.revision ?? 0) }, body: JSON.stringify(grant) });
-  if (!g.ok) throw new CliError("PUT grant → " + g.status + " " + (await g.text()).slice(0, 300));
-}
-
-async function grantResources(url: string, adminKey: string, appId: string, bindings: string[]): Promise<void> {
-  if (!bindings.length) return;
-  const decisions: ResourceDecision[] = bindings.map((binding) => ({ binding, granted: true }));
-  const r = await fetch(url.replace(/\/+$/, "") + "/v1/apps/" + encodeURIComponent(appId) + "/resources", {
-    method: "PUT",
-    headers: { authorization: "Bearer " + adminKey, "content-type": "application/json" },
-    body: JSON.stringify(decisions),
-  });
-  if (!r.ok) throw new CliError("PUT resources → " + r.status + " " + (await r.text()).slice(0, 300));
+  await admin("grant", url, client.putGrant(appId, grant, ar.grant ? { ifMatch: ar.grant.revision } : {}));
 }
 
 /** KEY=VALUE lines of .dev.vars, set as the app's secrets in dev. */
@@ -163,17 +140,6 @@ async function devSecrets(dir: string): Promise<Record<string, string>> {
     if (m && !line.trimStart().startsWith("#")) out[m[1]!] = m[2]!.replace(/^"(.*)"$/, "$1");
   }
   return out;
-}
-
-async function putSecrets(url: string, adminKey: string, appId: string, secrets: Record<string, string>): Promise<void> {
-  for (const [name, value] of Object.entries(secrets)) {
-    const r = await fetch(url.replace(/\/+$/, "") + "/v1/apps/" + encodeURIComponent(appId) + "/secrets/" + encodeURIComponent(name), {
-      method: "PUT",
-      headers: { authorization: "Bearer " + adminKey, "content-type": "application/json" },
-      body: JSON.stringify({ value }),
-    });
-    if (!r.ok) throw new CliError("PUT secrets/" + name + " → " + r.status + " " + (await r.text()).slice(0, 300));
-  }
 }
 
 export interface LocalHost {
@@ -190,9 +156,10 @@ export function startLocalHost(o: {
   gateway: string;
   tenant: string;
   issuer: string;
-  tokens: ReturnType<HostLib["createTokenClient"]>;
+  tokens: TokenClient;
   user: string;
   scope: string;
+  log?: boolean;
 }): Promise<LocalHost> {
   const cors = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "access-control-allow-methods": "*", "access-control-expose-headers": "*" };
   const server = createServer(async (req, res) => {
@@ -210,6 +177,7 @@ export function startLocalHost(o: {
         if (!app) return json(res, 400, { error: { code: "E_BAD_REQUEST", message: "app (the target app id) is required" } });
         const sub = b.sub === null ? undefined : (b.sub ?? o.user);
         const t = await o.tokens.exchange({ app, scope: b.scope ?? o.scope, ...(sub ? { userId: sub } : {}), ...(b.azp ? { azp: b.azp } : {}), via: b.via ?? (b.azp ? "graft" : "direct"), ...(b.claims ? { claims: b.claims } : {}) });
+        if (o.log) console.error("token " + (sub ?? "(anonymous)") + " → " + app + (b.azp ? " via " + b.azp : ""));
         return json(res, 200, t);
       }
       const m = /^\/apps\/([^/]+)(\/.*)?$/.exec(u.pathname);
@@ -238,7 +206,7 @@ export function startLocalHost(o: {
   });
   return new Promise((ok, fail) => {
     server.once("error", fail);
-    server.listen(o.port, "127.0.0.1", () => ok({ url: "http://localhost:" + o.port, close: () => server.close() }));
+    server.listen(o.port, "127.0.0.1", () => ok({ url: "http://localhost:" + (server.address() as AddressInfo).port, close: () => server.close() }));
   });
 }
 
@@ -271,7 +239,6 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
     return new Promise((r) => run.child.once("exit", (code) => r(code ?? 0)));
   }
 
-  const host = await importOptional<HostLib>("@graftweb/rootstock-host", "rootstock dev");
   const tenant = v.tenant!;
   const hostPort = Number(v["host-port"]);
   const issuer = "http://localhost:" + hostPort;
@@ -285,25 +252,26 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   const keyFile = join(dataDir, "host-key.json");
-  let privateJwk: JsonWebKey, publicJwk: JsonWebKey & { kid: string };
+  let privateJwk: JsonWebKey & { kid?: string }, publicJwk: SigningPublicJwk;
   if (existsSync(keyFile)) ({ privateJwk, publicJwk } = JSON.parse(await readFile(keyFile, "utf8")));
   else {
-    ({ privateJwk, publicJwk } = await host.generateSigningKey("EdDSA"));
+    ({ privateJwk, publicJwk } = await generateSigningKey("EdDSA"));
     await writeFile(keyFile, JSON.stringify({ privateJwk, publicJwk }), { mode: 0o600 });
   }
-  await host.createOperatorClient({ url, operatorKey: run.operatorKey }).putTenant(tenant, { issuer, jwks: { keys: [publicJwk] } });
-  const key = await host.importSigningKey(privateJwk, { kid: publicJwk.kid });
-  const tokens = host.createTokenClient({ url, issuer, key });
-  const local = await startLocalHost({ port: hostPort, gateway: url, tenant, issuer, tokens, user: v.user!, scope: v.scope! });
+  await admin("register tenant " + tenant, url, createOperatorClient({ url, operatorKey: run.operatorKey }).putTenant(tenant, { issuer, jwks: { keys: [publicJwk] } }));
+  const key = await importSigningKey(privateJwk, { kid: publicJwk.kid });
+  const tokens = createTokenClient({ url, issuer, key });
+  const client = await adminClient({ url, key: adminKey, tenant });
+  const local = await startLocalHost({ port: hostPort, gateway: url, tenant, issuer, tokens, user: v.user!, scope: v.scope!, log: true });
 
   const deployOnce = async () => {
     const started = Date.now();
     try {
       const { manifest } = await readManifest(dir);
-      await putSecrets(url, adminKey, manifest.id, await devSecrets(dir));
-      const r = await deploy({ url, key: adminKey, source: dir, ...(v.entry ? { entry: v.entry } : {}) });
-      await grantResources(url, adminKey, manifest.id, Object.keys(manifest.resources ?? {}));
-      await grantAll(url, adminKey, manifest.id);
+      for (const [name, value] of Object.entries(await devSecrets(dir))) await admin("secret " + name, url, client.putSecret(manifest.id, name, value));
+      const r = await deploy({ url, key: adminKey, tenant, source: dir, ...(v.entry ? { entry: v.entry } : {}) });
+      await grantAll(client, url, manifest.id, Object.keys(manifest.resources ?? {}));
+      tokens.clear();
       console.error("deployed " + manifest.id + "@" + manifest.version + " " + r.digest.slice(0, 12) + " in " + (Date.now() - started) + " ms");
       console.error("  " + local.url + "/apps/" + manifest.id + "/   (as " + v.user + ")");
     } catch (e) {
