@@ -65,7 +65,10 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
   if (Number(request.headers.get("content-length") ?? "0") > MAX_REQUEST_BYTES) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the request body is over " + MAX_REQUEST_BYTES + " bytes");
 
   const app = await m.control.active(tenantId, appId);
-  if (!app) throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
+  if (!app) {
+    if (!(await m.control.exists(tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
+    throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
+  }
 
   // Inbound platform headers never count; auth sees the gateway's request id.
   const inbound = new Headers();

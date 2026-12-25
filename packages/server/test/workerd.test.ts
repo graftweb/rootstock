@@ -92,7 +92,7 @@ beforeAll(async () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = "http://127.0.0.1:" + port;
   events = "http://127.0.0.1:" + (port + 1);
-  let config = workerdConfig({ port, dataDir: dir, url: base, kek: "a2V5", adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir, durableObjects: ["REGISTRY", "AUTH"] });
+  let config = workerdConfig({ port, dataDir: dir, url: base, kek: "a2V5", adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir });
   // A test-only front door to the events entrypoint, as infra's schedulers would call it.
   config = config.replace(
     "  sockets = [",
@@ -145,9 +145,10 @@ describe("gateway, control and runtime on workerd", () => {
     expect(other.status).toBe(422);
   });
 
-  it("answers 503 before the first deployment", async () => {
+  it("answers 404 for an app that was never deployed", async () => {
     const res = await fetch(base + "/acme/com.acme.hello/whoami", { headers: { authorization: "Bearer " + ADMIN } });
-    expect(res.status).toBe(503);
+    expect(res.status).toBe(404);
+    expect((await fetch(base + "/nobody/com.acme.hello/whoami")).status).toBe(404);
   });
 
   it("deploys and runs the app with its principal", async () => {
@@ -215,7 +216,7 @@ describe("gateway, control and runtime on workerd", () => {
       expect(await net.text()).toContain("E_EGRESS_DENIED");
     }
     const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.missing", auth);
-    expect(call.status).toBe(503);
+    expect(call.status).toBe(404);
   });
 
   it("calls another app through the gateway", async () => {
@@ -260,6 +261,42 @@ describe("gateway, control and runtime on workerd", () => {
     expect(failing.status).toBe(500);
     expect(failing.result.ack).toEqual(["m2"]);
     expect(await fetch(events, { method: "POST", body: JSON.stringify({ tenantId: "acme", appId: "com.acme.none", event: { type: "scheduled", event: {} } }) }).then((r) => r.json())).toMatchObject({ status: 0 });
+  });
+
+  it("runs migrations before switching and gives the app its SQL database", async () => {
+    const worker = `export default { async fetch(request, env) {
+      await env.DB.prepare("INSERT INTO notes (text) VALUES (?)").bind(new URL(request.url).pathname).run();
+      const { results } = await env.DB.prepare("SELECT text FROM notes ORDER BY id").all();
+      return Response.json({ results, kinds: Object.keys(env).sort() });
+    } };`;
+    const files: Record<string, string> = {
+      "rootstock.json": JSON.stringify({ rootstock: 1, id: "com.acme.db", version: "1.0.0", compatibilityDate: "2026-12-01", resources: { DB: { type: "sql" } } }),
+      "worker/index.js": worker,
+      "migrations/0001_init.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);",
+    };
+    const enc = new TextEncoder();
+    const digest = await packageDigest(Object.entries(files).map(([p, c]) => [p, enc.encode(c)] as const));
+    expect((await admin("/v1/apps/com.acme.db/packages/" + digest, { method: "PUT", body: storedZip(files) })).status).toBe(201);
+    const dep = await admin("/v1/apps/com.acme.db/deployments", { method: "POST", body: JSON.stringify({ digest }) });
+    expect(dep.status, await dep.clone().text()).toBe(201);
+    expect(((await dep.json()) as { schemaVersion: number }).schemaVersion).toBe(1);
+    const auth = { headers: { authorization: "Bearer " + ADMIN } };
+    await fetch(base + "/acme/com.acme.db/a", auth);
+    const res = await fetch(base + "/acme/com.acme.db/b", auth);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { results: { text: string }[]; kinds: string[] };
+    expect(body.results.map((r) => r.text)).toEqual(["/a", "/b"]);
+    expect(body.kinds).toEqual(["DB", "RS"]);
+
+    // A failing migration leaves the active deployment as it was.
+    const broken = { ...files, "migrations/0002_bad.sql": "CREATE TABLE oops (" };
+    const d2 = await packageDigest(Object.entries(broken).map(([p, c]) => [p, enc.encode(c)] as const));
+    await admin("/v1/apps/com.acme.db/packages/" + d2, { method: "PUT", body: storedZip(broken) });
+    const failed = await admin("/v1/apps/com.acme.db/deployments", { method: "POST", body: JSON.stringify({ digest: d2 }) });
+    expect(failed.status).toBe(422);
+    expect(((await failed.json()) as { error: { code: string } }).error.code).toBe("E_MIGRATION_FAILED");
+    const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { deployments: { status: string; digest: string }[] };
+    expect(history.deployments.map((d) => d.status)).toEqual(["failed", "active"]);
   });
 
   it("uninstalls", async () => {
