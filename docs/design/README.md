@@ -103,3 +103,62 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 **appPrincipal**（cron、queue 等平台事件）：`kind: "app"`，`scopes: ["*"]`——App 对自己的后端不受限。
 
 **Host 库**（`@graftweb/rootstock-host`）：`generateSigningKey` / `importSigningKey`（kid 缺省为 RFC 7638 指纹）、`signAssertion`、`signAdminJwt`、`createTokenClient`（按请求参数缓存到过期前 30 s；`scope` 是断言里的用户上限，`narrow` 是交换时的进一步收窄）、`createAdminClient`（每次调用签一个新的管理 JWT，或用静态 Key）、`createOperatorClient`、`createHostVerifier`（Host 后端验证 App 经 `env.RS.host()` 发来的令牌，取 `/.well-known/jwks.json` 并缓存）。只用 WebCrypto 与 fetch。JWS 的签名与验证在 `@graftweb/rootstock-protocol` 的 `jose` 中，服务端与 Host 库共用。
+
+## 8. 基础设施服务（`src/infra`）
+
+### 8.1 结构
+
+| 部分 | 实现 |
+|---|---|
+| 绑定入口 | `SqlBinding`、`KvBinding`、`BlobBinding`、`QueueBinding`（`WorkerEntrypoint`）。`appEnv` 为每个获准的资源生成 `ctx.exports.<入口>({ props: { tenantId, appId, binding, type, shared? } })`；App 改不了 props，所以只能到达自己的对象 |
+| 绑定 shim | `BINDINGS_SHIM_SOURCE`（模块 `__rootstock/bindings.js`，无依赖）。RPC stub 给不出 D1 那种同步 `prepare()`、按 type 重载的 `get()` 或带 body 的对象，所以入口只暴露简单方法，由 runtime 的包装模块在调用 App 前 `wrapEnv(env)`，按 `env.__rootstock_bindings` 把 stub 包成 `@graftweb/rootstock-protocol` 的接口。`wrapEnv` 幂等、不动未知键。包装模块在 `__rootstock/main.js` 时应 `import "./bindings.js"`：Worker Loader 的模块名按导入方路径相对解析 |
+| `SqlObject` | 每 (租户, App, 绑定) 一个 SQLite DO，即 App 的数据库 |
+| `KvObject` | 每个 KV 绑定或共享 KV 一个；每个 blob 绑定或共享 blob 的元数据也各一个（同一个类，实例只用其一） |
+| `AppStateObject` | 每 (租户, App) 一个：资源裁决、secrets（密文）、活动清单的队列与调度设置、队列消息、调度状态；alarm 驱动投递 |
+| BLOBS | blob 内容按随机内容 id 存为 `c/<hh>/<id>`（CF 上 R2，workerd 上可写 disk 服务），与 App 的键无关，键到不了别的数据或存储之外的路径 |
+
+DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
+
+### 8.2 授权、配额与生效时间
+
+- 私有资源没有裁决时默认授予，配额 100 MiB（与 Graft 的私有存储一致）；`PUT /v1/apps/{id}/resources` 可拒绝或改配额。共享资源（清单 `shared`）只在 grant 含 `infra:<type>:<name>` 时可用：`["r"]` 只读，`["r","w"]` 且清单申请 `rw` 时可写；裁决的 `access: "r"` 可以再收紧。
+- 入口每次调用现查裁决与 grant（isolate 内 5 s 缓存），所以裁决、配额、grant 的变化最多 5 s 生效，不需要重新部署或重新加载。
+- secrets 与 vars 是 env 里的字符串，加载时固定。`envRevision` 在 secrets、裁决、激活或共享资源 grant 变化时改变，runtime 把它放进 loader 名，于是 App 以新 env 重新加载（同样最多约 5 s）。
+- 配额：SQL 在库大小已达配额时拒绝写语句；KV 与 blob 按写入后的总量判断（blob 流式写入在提交时复核）。超出报 `E_QUOTA`，读不受影响。
+
+### 8.3 SQL
+
+- 接口是 D1 子集。唯一的事务是 `batch()`（`transactionSync`）。执行前用一个小词法器检查语句：`BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE` → `E_SQL_TX_UNSUPPORTED`；`ATTACH/DETACH/VACUUM`、白名单外的 PRAGMA、以 `_rootstock_` 或 `_cf_` 开头的名字 → `E_SQL`；`prepare()` 只接受一条语句。触发器的 `BEGIN … END` 与 `CASE … END` 不会被当作事务语句。
+- 平台自己的记录（已执行迁移、用量计数）存在 DO 的同步 KV（`ctx.storage.kv`）里而不是表里，App 的 schema 里只有 App 自己的对象（`sqlite_master` 还会列出运行时的 `_cf_` 表）。
+- 用量计数在内存中累计、至多每 10 s 落盘一次，读请求不因此变成写。
+- 已知限制（来自 SQLite DO）：单行或单个 BLOB 最大 2 MB；单库大小受平台限制。
+
+### 8.4 迁移
+
+`migrate(tenant, app, binding, migrations, { dryRun })`：按文件名排序；已执行的迁移按 SHA-256 比对，被改动或从包里消失 → `E_MIGRATION_CHANGED`；所有待执行迁移在**一个事务**里执行，任一失败 → `E_MIGRATION_FAILED`（`detail.migration`），库保持原状——因此不需要迁移前快照。`dryRun` 执行后回滚（草稿 promote 前在生产库上试跑）。迁移内同样不允许事务语句。schemaVersion = 已执行迁移数。
+
+### 8.5 KV 与 Blob
+
+- KV：文档语义为最终一致、后写胜出、无 CAS（本实现碰巧是强一致，App 不应依赖）。键 ≤ 512 B，值 ≤ 25 MiB（> 1 MiB 的值分块存储），元数据 ≤ 1 KiB JSON，TTL ≥ 60 s（到期惰性删除 + alarm 清理），list 每页 ≤ 1000，游标不透明。
+- Blob：R2 子集。写入 = 预留内容 id → 写内容 → 在元数据 DO 中按 `onlyIf` 与配额提交；条件不满足返回 `null`。被替换或删除的内容延迟 60 s 回收（已开始的读可以读完），预留后未提交的内容 1 小时后回收。etag 即内容 id。`get` 支持 range 与 `onlyIf`（不满足时只返回元数据，与 R2 相同）；`list` 支持 `prefix`、`delimiter: "/"`、游标。R2 需要已知长度：没有长度的流最多缓冲 32 MiB（Blob 会带上 size）。
+
+### 8.6 队列与调度
+
+- `send`/`sendBatch` 写入 `AppStateObject`：消息 ≤ 128 KiB（JSON）、每批 ≤ 100 条且 ≤ 256 KiB、`delaySeconds` ≤ 12 h、每 App 积压 ≤ 10 万条；`dedupKey` 10 分钟内去重。消息体必须可 JSON 序列化。
+- alarm 按队列每批 ≤ 10 条投递，经 runtime 的 `EventsEntrypoint.deliver`（`POST /__rootstock/events/queue`，格式见 `protocol/src/events.ts`）。投递时 attempts+1 并加租约（10 分钟 + 1 分钟），平台崩溃后租约到期即重投——至少一次。未列入 `retry` 的消息视为 ack；非 2xx 视为全部重试（显式 ack 的除外）。重试延迟为 App 指定值或 10 s × 2^(n-1)（上限 15 分钟）；投递次数超过 `maxRetries`+1 后进入死信（`deadLetter` 默认 true），否则丢弃。管理 API 可列出、重放、删除死信。
+- 调度：`activate` 同步清单的 `schedules`；下一次运行时间按五字段 cron 与 IANA 时区计算（不存在的本地时间跳过，重复的本地时间只运行一次）。到期时投递 `scheduled`；上一次仍在运行则本次跳过（`lastStatus: "skipped"`），从不重叠；停机期间错过的多次只补最近一次；失败在 1、2 分钟后重试，共 3 次。
+- 同一 alarm 内各队列与各调度并发投递；长时间运行的调度不阻塞队列（队列在此期间每秒轮询）。投递超时 10 分钟。
+- `uninstall` 停止调度与投递，数据保留。
+
+### 8.7 Secrets
+
+值由 Host 经 `PUT /v1/apps/{id}/secrets/{name}`（`{ value }`，≤ 64 KiB）写入，不可读回；列表只给 `set`、`updatedAt` 与 `fingerprint`（租户密钥的 HMAC 前 6 字节，不能用来猜短 secret）。存储为 AES-256-GCM，密钥由 `ROOTSTOCK_KEK` 经 HKDF 按租户派生，AAD = 租户、App、名字，密文不能挪给别的 App 或名字。只注入清单声明了的 secrets；必需的未设置时 `appEnv` 报 `E_SECRET_MISSING`，App 无法加载。
+
+### 8.8 用量与导出
+
+`GET /v1/apps/{id}/usage` 汇总各私有资源的字节、对象数、读写行数、队列积压与配额。`GET /v1/apps/{id}/export` 流式生成 ZIP（不压缩、数据描述符、无 ZIP64，≤ 4 GiB）：`rootstock-export.json`、`sql/<binding>.sql`（schema 与 INSERT）、`kv/<binding>.jsonl`、`blob/<binding>/index.jsonl` 与 `files/<n>`；secrets 只有名字。各资源边读边写，不是跨资源快照；共享资源属于租户，不在 App 导出里。
+
+### 8.9 测试
+
+`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
+

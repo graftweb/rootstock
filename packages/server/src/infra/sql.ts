@@ -1,0 +1,319 @@
+import { DurableObject } from "cloudflare:workers";
+import { RootstockError, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "../env.js";
+import { capture, type Result } from "./result.js";
+import { checkSingle, checkSql, type Statement } from "./sql-guard.js";
+
+/*
+ * An app's SQL database: one SQLite Durable Object per (tenant, app, binding). Same code and
+ * behavior on workerd and Cloudflare. The only transaction is batch(); migrations run all
+ * pending files in one transaction, so a failed deployment leaves the schema as it was.
+ */
+
+export interface SqlQuery {
+  sql: string;
+  params?: SqlValue[];
+  mode: "all" | "first" | "run" | "raw";
+  column?: string;
+  columnNames?: boolean;
+}
+
+export interface Migration {
+  name: string;
+  sql: string;
+}
+
+export interface MigrationOutcome {
+  schemaVersion: number;
+  applied: string[];
+  dryRun: boolean;
+}
+
+export interface SqlUsage {
+  bytes: number;
+  rowsRead: number;
+  rowsWritten: number;
+  queries: number;
+}
+
+interface AppliedMigration {
+  name: string;
+  sha256: string;
+  appliedAt: number;
+}
+
+interface Counters {
+  read: number;
+  written: number;
+  queries: number;
+}
+
+const MIGRATIONS_KEY = "rootstock:migrations";
+const USAGE_KEY = "rootstock:usage";
+
+/** How often usage counters are written. */
+const USAGE_FLUSH_MS = 10_000;
+/** Rows read per page when exporting. */
+const DUMP_PAGE = 500;
+
+export class SqlObject extends DurableObject<PlatformEnv> {
+  private readonly sql: SqlStorage;
+  private pending: Counters = { read: 0, written: 0, queries: 0 };
+  private flushedAt = Date.now();
+
+  constructor(ctx: DurableObjectState, env: PlatformEnv) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+  }
+
+  /*
+   * The platform's own records (applied migrations, usage counters) are in the object's key-value
+   * storage, not in tables, so the app's schema and sqlite_master hold only the app's own objects.
+   */
+  private get records(): SyncKvStorage {
+    return this.ctx.storage.kv;
+  }
+
+  private applied(): AppliedMigration[] {
+    return this.records.get<AppliedMigration[]>(MIGRATIONS_KEY) ?? [];
+  }
+
+  query(query: SqlQuery, quota: number | null): Promise<Result<unknown>> {
+    return capture(() => {
+      const statement = checkSingle(query.sql);
+      this.checkQuota(statement, quota);
+      const result = this.run(query.sql, query.params ?? []);
+      return shape(query, result);
+    });
+  }
+
+  batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
+    return capture(() => {
+      const statements = queries.map((q) => checkSingle(q.sql));
+      for (const s of statements) this.checkQuota(s, quota);
+      let index = 0;
+      try {
+        return this.ctx.storage.transactionSync(() =>
+          queries.map((q, i) => {
+            index = i;
+            return this.run(q.sql, q.params ?? []);
+          }),
+        );
+      } catch (error) {
+        if (error instanceof RootstockError) {
+          throw new RootstockError(error.code, error.message, { ...error.detail, index });
+        }
+        throw error;
+      }
+    });
+  }
+
+  exec(text: string, quota: number | null): Promise<Result<{ count: number; durationMs: number }>> {
+    return capture(() => {
+      const statements = checkSql(text);
+      for (const s of statements) this.checkQuota(s, quota);
+      const started = Date.now();
+      try {
+        const cursor = this.sql.exec(text);
+        cursor.toArray();
+        this.count(cursor.rowsRead, cursor.rowsWritten);
+      } catch (error) {
+        throw sqlError(error);
+      }
+      return { count: statements.length, durationMs: Date.now() - started };
+    });
+  }
+
+  /**
+   * Apply the migrations not applied yet, in name order, in one transaction. An applied
+   * migration whose text changed, or that is missing from the list, fails with E_MIGRATION_CHANGED.
+   * A dry run applies them and rolls back.
+   */
+  migrate(migrations: Migration[], options: { dryRun?: boolean } = {}): Promise<Result<MigrationOutcome>> {
+    return capture(async () => {
+      const sorted = [...migrations].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+      const hashes = await Promise.all(sorted.map((m) => sha256(m.sql)));
+      const records = this.applied();
+      const applied = new Map(records.map((r) => [r.name, r.sha256]));
+      const names = new Set(sorted.map((m) => m.name));
+      for (const [name] of applied) {
+        if (!names.has(name)) throw new RootstockError("E_MIGRATION_CHANGED", `applied migration ${name} is missing from the package`, { migration: name });
+      }
+      const pending: { migration: Migration; hash: string }[] = [];
+      sorted.forEach((migration, i) => {
+        const hash = hashes[i]!;
+        const before = applied.get(migration.name);
+        if (before === undefined) pending.push({ migration, hash });
+        else if (before !== hash) throw new RootstockError("E_MIGRATION_CHANGED", `migration ${migration.name} was edited after it was applied`, { migration: migration.name });
+      });
+      for (const { migration } of pending) {
+        try {
+          checkSql(migration.sql);
+        } catch (error) {
+          throw migrationError(migration.name, error);
+        }
+      }
+      const rollback = new RollbackSignal();
+      try {
+        this.ctx.storage.transactionSync(() => {
+          for (const { migration } of pending) {
+            try {
+              this.sql.exec(migration.sql).toArray();
+            } catch (error) {
+              throw migrationError(migration.name, sqlError(error));
+            }
+          }
+          const now = Date.now();
+          this.records.put(MIGRATIONS_KEY, [...records, ...pending.map((p) => ({ name: p.migration.name, sha256: p.hash, appliedAt: now }))]);
+          if (options.dryRun) throw rollback;
+        });
+      } catch (error) {
+        if (error !== rollback) throw error;
+      }
+      return { schemaVersion: applied.size + pending.length, applied: pending.map((p) => p.migration.name), dryRun: Boolean(options.dryRun) };
+    });
+  }
+
+  usage(): Promise<Result<SqlUsage>> {
+    return capture(() => {
+      this.flushUsage();
+      const u = this.records.get<Counters>(USAGE_KEY) ?? { read: 0, written: 0, queries: 0 };
+      return { bytes: this.sql.databaseSize, rowsRead: u.read, rowsWritten: u.written, queries: u.queries };
+    });
+  }
+
+  /** The app's tables, for export: CREATE statements, then rows as INSERT statements, page by page. */
+  dump(cursor: { table?: string; offset?: number } = {}): Promise<Result<{ sql: string; next?: { table: string; offset: number } }>> {
+    return capture(() => {
+      const objects = this.sql
+        .exec<{ type: string; name: string; tbl_name: string; sql: string | null }>(
+          "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type = 'table' DESC, name",
+        )
+        .toArray();
+      const tables = objects.filter((o) => o.type === "table").map((o) => o.name);
+      const lines: string[] = [];
+      if (cursor.table === undefined) {
+        for (const o of objects) if (o.sql && o.type !== "index") lines.push(o.sql + ";");
+        if (tables.length === 0) return { sql: lines.join("\n") };
+        cursor = { table: tables[0]!, offset: 0 };
+      }
+      const table = cursor.table!;
+      const offset = cursor.offset ?? 0;
+      const rows = Array.from(this.sql.exec(`SELECT * FROM ${quoteIdent(table)} LIMIT ? OFFSET ?`, DUMP_PAGE, offset).raw());
+      for (const row of rows) lines.push(`INSERT INTO ${quoteIdent(table)} VALUES (${row.map(literal).join(", ")});`);
+      let next: { table: string; offset: number } | undefined;
+      if (rows.length === DUMP_PAGE) next = { table, offset: offset + DUMP_PAGE };
+      else {
+        const after = tables[tables.indexOf(table) + 1];
+        if (after !== undefined) next = { table: after, offset: 0 };
+        else for (const o of objects) if (o.sql && o.type === "index") lines.push(o.sql + ";");
+      }
+      return { sql: lines.join("\n"), next };
+    });
+  }
+
+  private checkQuota(statement: Statement, quota: number | null): void {
+    if (statement.writes && quota !== null && this.sql.databaseSize >= quota) {
+      throw new RootstockError("E_QUOTA", "the database is over its quota", { bytes: this.sql.databaseSize, quota });
+    }
+  }
+
+  private run(sql: string, params: SqlValue[]): SqlResult<Record<string, SqlValue>> & { columns: string[]; rows: SqlValue[][] } {
+    const started = Date.now();
+    let cursor: SqlStorageCursor<Record<string, SqlStorageValue>>;
+    let rows: SqlValue[][];
+    try {
+      cursor = this.sql.exec(sql, ...params.map(param));
+      rows = Array.from(cursor.raw()) as SqlValue[][];
+    } catch (error) {
+      throw sqlError(error);
+    }
+    const columns = cursor.columnNames;
+    const status = this.sql.exec<{ changes: number; last: number }>("SELECT changes() AS changes, last_insert_rowid() AS last").one();
+    this.count(cursor.rowsRead, cursor.rowsWritten);
+    const results = rows.map((row) => Object.fromEntries(columns.map((c, i) => [c, row[i] ?? null])));
+    return {
+      results,
+      columns,
+      rows,
+      meta: {
+        changes: cursor.rowsWritten > 0 ? status.changes : 0,
+        lastRowId: status.last,
+        rowsRead: cursor.rowsRead,
+        rowsWritten: cursor.rowsWritten,
+        durationMs: Date.now() - started,
+      },
+    };
+  }
+
+  /** Counters are kept in memory and written at most every few seconds, so reads stay reads. */
+  private count(read: number, written: number): void {
+    this.pending.read += read;
+    this.pending.written += written;
+    this.pending.queries += 1;
+    if (Date.now() - this.flushedAt > USAGE_FLUSH_MS) this.flushUsage();
+  }
+
+  private flushUsage(): void {
+    const { read, written, queries } = this.pending;
+    this.flushedAt = Date.now();
+    if (queries === 0) return;
+    const u = this.records.get<Counters>(USAGE_KEY) ?? { read: 0, written: 0, queries: 0 };
+    this.records.put(USAGE_KEY, { read: u.read + read, written: u.written + written, queries: u.queries + queries });
+    this.pending = { read: 0, written: 0, queries: 0 };
+  }
+}
+
+class RollbackSignal {}
+
+function shape(query: SqlQuery, result: ReturnType<SqlObject["run"]>): unknown {
+  switch (query.mode) {
+    case "all":
+      return { results: result.results, meta: result.meta, success: true };
+    case "run":
+      return { results: [], meta: result.meta, success: true };
+    case "raw":
+      return query.columnNames ? [result.columns, ...result.rows] : result.rows;
+    case "first": {
+      const row = result.results[0];
+      if (row === undefined) return null;
+      if (query.column === undefined) return row;
+      if (!(query.column in row)) throw new RootstockError("E_SQL", `no column ${query.column} in the result`, { cause: "column not found" });
+      return row[query.column];
+    }
+  }
+}
+
+function param(value: SqlValue): SqlStorageValue {
+  if (value instanceof Uint8Array) return value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer;
+  return value;
+}
+
+function sqlError(error: unknown): RootstockError {
+  if (error instanceof RootstockError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  if (/BEGIN TRANSACTION|SAVEPOINT/.test(message)) return new RootstockError("E_SQL_TX_UNSUPPORTED", "transactions are not supported");
+  return new RootstockError("E_SQL", message, { cause: message });
+}
+
+function migrationError(name: string, error: unknown): RootstockError {
+  const cause = error instanceof Error ? error.message : String(error);
+  return new RootstockError("E_MIGRATION_FAILED", `migration ${name} failed: ${cause}`, { migration: name, cause });
+}
+
+async function sha256(text: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function quoteIdent(name: string): string {
+  return '"' + name.replaceAll('"', '""') + '"';
+}
+
+function literal(value: SqlStorageValue | SqlValue): string {
+  if (value === null) return "NULL";
+  if (typeof value === "number") return Number.isFinite(value) ? String(value) : "NULL";
+  if (typeof value === "string") return "'" + value.replaceAll("'", "''") + "'";
+  const bytes = value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return "X'" + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("") + "'";
+}
