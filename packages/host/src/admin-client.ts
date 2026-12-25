@@ -1,0 +1,152 @@
+import { PACKAGE_MEDIA_TYPE } from "@graftweb/rootstock-protocol";
+import type {
+  AppDescription,
+  AppGrant,
+  AppGrantInput,
+  AppUsage,
+  AuthRequests,
+  DeadLetter,
+  Deployment,
+  DeployRequest,
+  HostScopes,
+  QueueInfo,
+  ResourceDecision,
+  ResourceState,
+  RollbackRequest,
+  ScheduleInfo,
+  SecretInfo,
+  Tenant,
+  TenantAuthPolicy,
+  TenantRegistration,
+  UserConsent,
+  UserConsentInput,
+} from "@graftweb/rootstock-protocol";
+import { signAdminJwt } from "./assertion.js";
+import { errorFrom, seg, trimUrl } from "./http.js";
+import type { SigningKey } from "./keys.js";
+
+type Credentials = { key: SigningKey; apiKey?: undefined } | { apiKey: string; key?: undefined };
+
+export type AdminClientOptions = Credentials & {
+  /** The gateway URL. */
+  url: string;
+  tenantId: string;
+  fetch?: typeof fetch;
+};
+
+interface Call {
+  method: string;
+  path: string;
+  json?: unknown;
+  body?: BodyInit;
+  type?: string;
+  headers?: Record<string, string>;
+}
+
+function caller(url: string, auth: () => Promise<string>, fetcher: typeof fetch) {
+  return async function call(c: Call): Promise<Response> {
+    const headers = new Headers(c.headers);
+    headers.set("authorization", "Bearer " + (await auth()));
+    let body = c.body;
+    if (c.json !== undefined) {
+      body = JSON.stringify(c.json);
+      headers.set("content-type", "application/json");
+    } else if (c.type) headers.set("content-type", c.type);
+    const res = await fetcher(url + c.path, { method: c.method, headers, ...(body !== undefined ? { body } : {}) });
+    if (!res.ok) throw await errorFrom(res);
+    return res;
+  };
+}
+
+async function json<T>(p: Promise<Response>): Promise<T> {
+  return (await (await p).json()) as T;
+}
+
+async function none(p: Promise<Response>): Promise<void> {
+  await (await p).body?.cancel();
+}
+
+function query(params: Record<string, string | number | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+  const s = q.toString();
+  return s ? "?" + s : "";
+}
+
+/** The tenant's admin API, authenticated with private_key_jwt (a fresh JWT per call) or a static key. */
+export function createAdminClient(options: AdminClientOptions) {
+  const url = trimUrl(options.url);
+  const auth = options.key ? () => signAdminJwt(options.key, { tenantId: options.tenantId, url }) : async () => options.apiKey!;
+  const call = caller(url, auth, options.fetch ?? fetch);
+  const app = (id: string) => "/v1/apps/" + seg(id);
+  return {
+    // packages and deployments
+    putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
+    deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
+    deployments: (appId: string) => json<Deployment[]>(call({ method: "GET", path: app(appId) + "/deployments" })),
+    rollback: (appId: string, request: RollbackRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/rollback", json: request })),
+    promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
+    uninstall: (appId: string) => none(call({ method: "DELETE", path: app(appId) })),
+    describe: (appId: string) => json<AppDescription>(call({ method: "GET", path: app(appId) + "/describe" })),
+    // authorization
+    authRequests: (appId: string) => json<AuthRequests>(call({ method: "GET", path: app(appId) + "/auth-requests" })),
+    /** The grant, or undefined when there is none. */
+    async getGrant(appId: string): Promise<AppGrant | undefined> {
+      try {
+        return await json<AppGrant>(call({ method: "GET", path: app(appId) + "/grant" }));
+      } catch (e) {
+        if ((e as { code?: string }).code === "E_NOT_FOUND") return undefined;
+        throw e;
+      }
+    },
+    /** Write the grant. ifMatch: the revision read (omit when creating); E_CONFLICT when it changed. */
+    putGrant: (appId: string, grant: AppGrantInput, options: { ifMatch?: number } = {}) =>
+      json<AppGrant>(call({ method: "PUT", path: app(appId) + "/grant", json: grant, ...(options.ifMatch !== undefined ? { headers: { "if-match": `"${options.ifMatch}"` } } : {}) })),
+    deleteGrant: (appId: string) => none(call({ method: "DELETE", path: app(appId) + "/grant" })),
+    putConsent: (userId: string, appId: string, consent: UserConsentInput) => json<UserConsent>(call({ method: "PUT", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId), json: consent })),
+    getConsent: (userId: string, appId: string) => json<UserConsent>(call({ method: "GET", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId) })),
+    deleteConsent: (userId: string, appId: string) => none(call({ method: "DELETE", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId) })),
+    /** Void the user's tokens (and consents) from before `before` (default now). */
+    revokeUser: (userId: string, before?: number) => json<{ userId: string; before: number }>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/revoke", json: before !== undefined ? { before } : {} })),
+    getHostScopes: () => json<HostScopes>(call({ method: "GET", path: "/v1/host-scopes" })),
+    putHostScopes: (scopes: HostScopes) => json<HostScopes>(call({ method: "PUT", path: "/v1/host-scopes", json: scopes })),
+    getPolicy: () => json<TenantAuthPolicy>(call({ method: "GET", path: "/v1/policy" })),
+    putPolicy: (policy: Partial<TenantAuthPolicy>) => json<TenantAuthPolicy>(call({ method: "PUT", path: "/v1/policy", json: policy })),
+    // resources and secrets
+    resources: (appId: string) => json<ResourceState[]>(call({ method: "GET", path: app(appId) + "/resources" })),
+    putResources: (appId: string, decisions: ResourceDecision[]) => json<ResourceState[]>(call({ method: "PUT", path: app(appId) + "/resources", json: decisions })),
+    secrets: (appId: string) => json<SecretInfo[]>(call({ method: "GET", path: app(appId) + "/secrets" })),
+    secret: (appId: string, name: string) => json<SecretInfo>(call({ method: "GET", path: app(appId) + "/secrets/" + seg(name) })),
+    putSecret: (appId: string, name: string, value: string) => json<SecretInfo>(call({ method: "PUT", path: app(appId) + "/secrets/" + seg(name), json: { value } })),
+    deleteSecret: (appId: string, name: string) => none(call({ method: "DELETE", path: app(appId) + "/secrets/" + seg(name) })),
+    // queues, schedules, operations
+    queues: (appId: string) => json<QueueInfo[]>(call({ method: "GET", path: app(appId) + "/queues" })),
+    deadLetters: (appId: string, binding: string, options: { limit?: number; cursor?: string } = {}) =>
+      json<DeadLetter[]>(call({ method: "GET", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter" + query(options) })),
+    replayDeadLetters: (appId: string, binding: string, ids?: string[]) =>
+      json<{ replayed: number }>(call({ method: "POST", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter/replay", json: ids ? { ids } : {} })),
+    deleteDeadLetters: (appId: string, binding: string, ids?: string[]) =>
+      json<{ deleted: number }>(call({ method: "DELETE", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter", json: ids ? { ids } : {} })),
+    schedules: (appId: string) => json<ScheduleInfo[]>(call({ method: "GET", path: app(appId) + "/schedules" })),
+    usage: (appId: string) => json<AppUsage>(call({ method: "GET", path: app(appId) + "/usage" })),
+    /** The raw response: the log format is the gateway's. */
+    logs: (appId: string, params: Record<string, string | number | undefined> = {}) => call({ method: "GET", path: app(appId) + "/logs" + query(params) }),
+    /** A ZIP of the app's data, as a response to stream. */
+    export: (appId: string) => call({ method: "GET", path: app(appId) + "/export" }),
+  };
+}
+
+export type AdminClient = ReturnType<typeof createAdminClient>;
+
+/** The operator API: register tenants. */
+export function createOperatorClient(options: { url: string; operatorKey: string; fetch?: typeof fetch }) {
+  const call = caller(trimUrl(options.url), async () => options.operatorKey, options.fetch ?? fetch);
+  const path = (id: string) => "/v1/tenants/" + seg(id);
+  return {
+    putTenant: (tenantId: string, registration: TenantRegistration) => json<Tenant>(call({ method: "PUT", path: path(tenantId), json: registration })),
+    getTenant: (tenantId: string) => json<Tenant>(call({ method: "GET", path: path(tenantId) })),
+    deleteTenant: (tenantId: string) => none(call({ method: "DELETE", path: path(tenantId) })),
+  };
+}
+
+export type OperatorClient = ReturnType<typeof createOperatorClient>;

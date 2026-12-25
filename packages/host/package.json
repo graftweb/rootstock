@@ -1,0 +1,42 @@
+{
+  "name": "@graftweb/rootstock-host",
+  "version": "0.0.0",
+  "description": "For host backends: sign Rootstock user assertions, exchange them for tokens, call the admin and operator APIs, verify tokens Rootstock sends the host",
+  "keywords": [
+    "rootstock",
+    "graft",
+    "jwt",
+    "token-exchange",
+    "multi-tenant"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftweb/rootstock.git",
+    "directory": "packages/host"
+  },
+  "homepage": "https://github.com/graftweb/rootstock/tree/main/packages/host#readme",
+  "bugs": "https://github.com/graftweb/rootstock/issues",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@graftweb/rootstock-protocol": "0.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
