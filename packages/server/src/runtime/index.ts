@@ -22,7 +22,7 @@ import { compose } from "../compose.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
 import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
-import { IDENTITY_SHIM, META_KEY, SHIM_MODULE, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
+import { IDENTITY_SHIM, LIMIT_ERROR, META_KEY, SHIM_MODULE, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
 export const REQUEST_WALL_MS = 30_000;
@@ -99,7 +99,14 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     };
     const rs = exports.PlatformEntrypoint!({ props });
     const entry = worker.getEntrypoint(WRAPPER_ENTRYPOINT) as unknown as Entry;
-    return withTimeout(entry.handle(forwarded, rs), wallMs);
+    try {
+      return await withTimeout(entry.handle(forwarded, rs), wallMs);
+    } catch (e) {
+      // The isolate itself was stopped (CPU, memory, concurrency): the app gets the limit error.
+      const message = e instanceof Error ? e.message : String(e);
+      if (!(e instanceof RootstockError) && LIMIT_ERROR.test(message)) throw new RootstockError("E_LIMIT_EXCEEDED", "the app's worker exceeded a platform limit", { cause: message });
+      throw e;
+    }
   }
 
   return { invoke };

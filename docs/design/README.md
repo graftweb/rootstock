@@ -132,7 +132,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.4 限额与 egress
 
-- 墙钟：请求 30 s（到响应头为止），事件 15 min，超时 `E_LIMIT_EXCEEDED`。CPU：Worker Loader 的 `cpuMs` 在 workerd 与 CF 上都不强制；workerd 上一个死循环会占住它所在的线程，自部署多租户需要进程级看门狗（已知限制）。
+- 墙钟：请求 30 s（到响应头为止），事件 15 min，超时 `E_LIMIT_EXCEEDED`。平台自身的限额错误（子请求数、CPU、内存、并发；按两端的错误消息识别）无论是 App 未捕获地抛出、还是 isolate 被终止，都变为 503 `E_LIMIT_EXCEEDED`（`detail.cause` 为原消息）。CPU：Worker Loader 的 `cpuMs` 在 workerd 与 CF 上都不强制；workerd 上一个死循环会占住它所在的线程，自部署多租户需要进程级看门狗（已知限制）。
 - egress：`isBlockedHost` 拒绝非 http(s)、`localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`、私网/回环/链路本地/CGNAT/组播等 IPv4 字面量与 `::1`、`fc00::/7`、`fe80::/10`、IPv4 映射地址；其余要求 Grant 的 `appPermissions` 有 `{ resource: "net:<origin>", access: ["fetch"] }`（isolate 内缓存 5 s）。解析到私网的域名由下层网络拦截：workerd 上 `PUBLIC_NET` 是只允许公网地址的 network 服务；CF 本身不路由到私网。
 - workerd 配置：`@graftweb/rootstock-server/workerd` 的 `workerdConfig(opts)` 生成 capnp 文本，`workerdDirectories(opts)` 是启动前须存在的目录；传 `configDir` 时 embed 用相对路径（capnp 的 embed 只认相对配置文件的路径，否则需 `--import-path=/`）。平台 Worker 的单文件 bundle 是 `@graftweb/rootstock-server/worker.js`。
 
