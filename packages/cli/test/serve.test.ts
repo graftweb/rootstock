@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import type { ExchangeRequest } from "@graftweb/rootstock-host";
 import { packageDigest } from "@graftweb/rootstock-protocol";
 import { deploy, readZip } from "../src/index.js";
 import { startLocalHost } from "../src/serve.js";
@@ -84,7 +85,7 @@ describe("local host", () => {
     closers.push(gw.close);
     const asked: unknown[] = [];
     const tokens = {
-      exchange: async (r: Record<string, unknown>) => {
+      exchange: async (r: ExchangeRequest) => {
         asked.push(r);
         return { access_token: "tok-" + (r.userId ?? "anon"), issued_token_type: "urn:ietf:params:oauth:token-type:access_token" as const, token_type: "Bearer" as const, expires_in: 300, scope: "", expiresAt: 0 };
       },
