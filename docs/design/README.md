@@ -77,3 +77,29 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **Host 侧** `rootstockProxy(host, { gateway, getToken, direct?, allow? })` 注册 Host 方法 `rootstock.fetch`：`azp` 只取自 `ctx.caller.appId`（非 App 调用者拒绝），`target` 缺省为调用者自身；路径解析后必须仍在 `<gateway>/<target>/` 之下；剥离 App 设置的 `Authorization`、`Cookie`、逐跳头与所有 `Rootstock-*` 头，写入 `Graft-App-Version`（`ctx.callerVersion`）。令牌按 `(azp, target, scope)` 缓存到过期前 30 s，网关返回 401 时换新令牌重试一次。响应体以 `ReadableStream` 返回，由 Graft 作为 PortStream 传给 App；请求流默认缓冲（上限 32 MiB，`streamUploads` 可改为直传）。`direct` 允许时另注册 `rootstock.token`（直连路径，Host 需为 App 放宽 `connect-src`）。
 - **App 侧** `backend(app, { target? }).fetch(path | Request, init)` 是 `app.call("host", "rootstock.fetch", …)` 的薄封装，返回标准 `Response`；`backend(app).token()` 取直连令牌。
 - **AI 描述** `describeForAI(host, { forApp, describe })` 在 `host.describeForAI()` 之后追加各后端的版本、scope、公开路径与 API（`AppDescription`，Host 经其后端调用 `GET /v1/apps/{id}/describe`）。
+
+## 7. 身份与授权（`src/auth`、`@graftweb/rootstock-host`）
+
+**存储**：`AuthObject`（SQLite DO）。每个租户一个实例（按 tenantId 命名）：登记信息、policy、AppGrant、UserConsent、按用户的 revokedBefore、Host scope、断言/管理 JWT 的 jti 重放缓存。另有一个平台实例 `__platform`（租户 id 不含 `_`，不会冲突）：issuer → 租户的索引（UserAssertion 只带 iss），以及 Rootstock 签名密钥。网关每个请求只对租户实例做一次 RPC（`context`：Grant、Consent、revokedBefore、policy 一并取回），**不做 isolate 缓存**，因此 Grant/Consent/撤销写入后立即对所有已签发令牌生效。
+
+**租户登记**：运营端点 `PUT /v1/tenants/{id}`（`ROOTSTOCK_OPERATOR_KEY`）。issuer 全局唯一，先在平台实例占用新 issuer、再写租户、最后释放旧 issuer。JWKS 内联或 `jwksUri`（https；http 仅限 localhost），后者在 isolate 内缓存 5 分钟，遇到未知 kid 至多每 30 秒重取一次。只接受 Ed25519（EdDSA）与 P-256（ES256）。
+
+**管理认证**：`Authorization: Bearer` 后是 JWT 则按 private_key_jwt 验证（iss = sub = tenantId，aud = 网关 URL，exp − iat ≤ 300 s，jti 一次性，租户 JWKS 验签）；否则与 `ROOTSTOCK_ADMIN_KEYS` 逐个常数时间比较。静态 Key 不要求租户已登记（开发期先拿 Key 再登记）。管理凭据出现在 App 路径上时得到 `kind: "host"` 的 principal（只限本租户）。
+
+**签名密钥**：Ed25519，由第一个需要它的 isolate 生成，私钥（PKCS#8）用 `ROOTSTOCK_KEK` 做 AES-GCM（AAD = kid）封存后写入平台实例；平台实例只存不解，且只在“最新密钥早于 30 天”时接受新密钥（多个 isolate 同时轮换时只有一个生效）。保留并公布最新两把，令牌 TTL ≤ 1 h，故轮换不会使在途令牌失效。kid 为公钥指纹。
+
+**令牌交换**（`POST /v1/token`，表单或 JSON）：
+1. issuer → 租户；租户 JWKS 验签；aud 为 `"rootstock"` 或网关 URL；iat 不晚于现在 + 60 s、未过期、exp − iat ≤ 300 s；jti 在 exp 之前只能用一次；`target` 若有须等于 audience。
+2. 主体类型：无 `via`、无 `azp`、有 `sub` → Host 后端代用户（令牌带 `act: { sub: "host" }`，principal `user-delegated`，不受 client 策略约束）；否则是 client，`via` 缺省为 `"direct"`，按 policy 检查匿名（无 sub）、无来源 App、direct。
+3. 上限 = 断言 scope 规范化（裸名 → `app:<target>:<name>`，其他类型的条目丢弃）∩ 交换请求的 scope。令牌的 `scope` 存**上限全名**（供以后委托求交集），响应的 `scope` 是此刻在目标上的有效本地名。有效为空时拒绝（`E_SCOPE_NOT_GRANTED` 表示是来源 App 的 Grant 缺，其余 `E_FORBIDDEN`）。
+4. TTL = policy.accessTokenTtl，限制在 [30, 3600] s。
+
+**有效权力**（`scopes.ts`，纯函数）：目标声明的 scope 先按 `principals` 过滤（用户 = `user`，匿名 client = `anonymous`，应用身份 = `app`，缺省 `["user","app"]`），再依次 ∩ 上限（应用身份不看上限）、∩ 经由 App 的 Grant（代用户看 `delegable`，应用身份看 `appPermissions`；经由 App 就是目标自己时不需要 Grant）、∩ Consent（仅离线，或 `requireConsentForClient` 且来源 App 不是目标时）。通配：Grant 的 `access: ["*"]`、资源 `app:*` / `host:*` / `*`；上限的 `*`、`app:<id>:*`、`app:*:<scope>`、`host:*`。请求在每次到达网关时重新求交集。**没有声明任何 scope 的 App 不能被带令牌访问**（只能被 Host 管理凭据与公开路径访问）。
+
+**公开路径**：无凭据且路径落在 `auth.public` 的某个前缀下，且 Grant 的 `appPermissions` 有 `{ resource: "public:<prefix>", access: ["anonymous"] }` 时得到 `kind: "anonymous"`、`scopes: []`。前缀以 `/` 结尾按字符串前缀，否则按路径段（`/status` 匹配 `/status` 与 `/status/x`，不匹配 `/statusx`）。带了凭据的请求总是按凭据认证。
+
+**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（平台并发限制可能要求更小，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
+
+**appPrincipal**（cron、queue 等平台事件）：`kind: "app"`，`scopes: ["*"]`——App 对自己的后端不受限。
+
+**Host 库**（`@graftweb/rootstock-host`）：`generateSigningKey` / `importSigningKey`（kid 缺省为 RFC 7638 指纹）、`signAssertion`、`signAdminJwt`、`createTokenClient`（按请求参数缓存到过期前 30 s；`scope` 是断言里的用户上限，`narrow` 是交换时的进一步收窄）、`createAdminClient`（每次调用签一个新的管理 JWT，或用静态 Key）、`createOperatorClient`、`createHostVerifier`（Host 后端验证 App 经 `env.RS.host()` 发来的令牌，取 `/.well-known/jwks.json` 并缓存）。只用 WebCrypto 与 fetch。JWS 的签名与验证在 `@graftweb/rootstock-protocol` 的 `jose` 中，服务端与 Host 库共用。
