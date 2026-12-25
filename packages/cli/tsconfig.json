@@ -12,6 +12,9 @@
     "paths": {
       "@graftweb/rootstock-protocol": [
         "../protocol/src/index.ts"
+      ],
+      "@graftweb/rootstock-host": [
+        "../host/src/index.ts"
       ]
     }
   },

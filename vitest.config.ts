@@ -5,7 +5,10 @@ const src = (pkg: string) => fileURLToPath(new URL(`./packages/${pkg}/src/index.
 
 export default defineConfig({
   resolve: {
-    alias: [{ find: /^@graftweb\/rootstock-protocol$/, replacement: src("protocol") }],
+    alias: [
+      { find: /^@graftweb\/rootstock-protocol$/, replacement: src("protocol") },
+      { find: /^@graftweb\/rootstock-host$/, replacement: src("host") },
+    ],
   },
   test: {
     include: ["packages/*/test/**/*.test.ts"],
