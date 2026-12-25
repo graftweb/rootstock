@@ -121,13 +121,13 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
 - App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
-- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
+- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404，把连续的 `/` 合并、`%2F`/`%5F`（不分大小写）解码后落在其下的也 404（App 自己的路由可能做同样的归一化）；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
 
 ### 8.2 控制面
 
 - `RegistryObject`：每租户一个 SQLite DO，存包（按 digest 去重，文件按 1 MB 分块存行）、App、部署与活动指针。指针切换是 DO 内的本地事务，即部署状态机依赖的 CAS。DO 的方法用 `{ ok, value | error }` 返回可预期的失败（RPC 不保留错误码）。
 - 上传 `PUT /v1/apps/{appId}/packages/{digest}`：≤ 10 MB、≤ 1000 个文件、解压后 ≤ 50 MB；ZIP（stored/deflate，无 ZIP64、无加密，逐项校验 CRC）；按 §4 重算 digest；`validateManifest`；清单 `id` 须为该 App；入口模块须存在；`__rootstock/` 前缀保留给平台；JSON 文件须可解析；迁移目录不得有重号。已存在的 digest 直接 200。
-- 部署 `POST /deployments { digest, expectedActive? }`：`begin`（同一 App 有进行中的部署、或 `expectedActive` 不符 → `E_CONFLICT`；卡住超过 15 分钟的不再阻塞）→ 各 SQL 绑定的待执行迁移（infra，一个事务）→ `activate` 以 begin 时看到的指针做 CAS → `infra.activate`。迁移失败或 CAS 失败时部署记为 `failed`，指针不动。`schemaVersion` = 各 SQL 绑定迁移最大序号中的最大者。
+- 部署 `POST /deployments { digest, expectedActive? }`：`infra.preflight`（清单的资源部分无效或超限 → `E_MANIFEST_INVALID`，必需 secret 未设置 → `E_SECRET_MISSING`；回滚与草稿 promote 同样经过，且在 dryRun 之前）→ `begin`（同一 App 有进行中的部署、或 `expectedActive` 不符 → `E_CONFLICT`；卡住超过 15 分钟的不再阻塞）→ 各 SQL 绑定的待执行迁移（infra，一个事务）→ `activate` 以 begin 时看到的指针做 CAS → `infra.activate`。迁移失败或 CAS 失败时部署记为 `failed`，指针不动。`schemaVersion` = 各 SQL 绑定迁移最大序号中的最大者。
 - 回滚 `POST /rollback { to, allowSchemaMismatch? }`：目标须曾经活动过；数据库的版本取任何激活过的部署的最大 `schemaVersion`（迁移只前进），目标更低时 `E_SCHEMA_MISMATCH`，除非显式允许。回滚产生一条新部署（同一 digest），不执行迁移。
 - promote `POST /v1/apps/{draftId}/promote`：草稿当前活动部署的 digest 部署到正式 App：先对正式库 dry-run 全部待执行迁移，再正式部署。包清单 `id` 为草稿 id 时也接受（仅 promote）。
 - `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`；历史与包保留。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
