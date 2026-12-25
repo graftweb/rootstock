@@ -27,10 +27,15 @@ export interface PlatformEnv {
   ROOTSTOCK_OPERATOR_KEY?: string;
   /**
    * Where app workers' granted egress goes: a network that reaches public addresses only (workerd: a
-   * network service with allow ["public"]). Without it the platform's own fetch() is used, as on
-   * Cloudflare, where workers cannot reach private networks anyway.
+   * network service with allow ["public"]). Without it egress is refused, unless ROOTSTOCK_EGRESS is "direct".
    */
   PUBLIC_NET?: Fetcher;
+  /**
+   * "direct": without PUBLIC_NET, granted egress uses the platform's own fetch(). Only for Cloudflare,
+   * where workers cannot reach private networks; on workerd a host name resolving to a private
+   * address would be reachable.
+   */
+  ROOTSTOCK_EGRESS?: "direct";
 }
 
 /**
