@@ -1,0 +1,164 @@
+// The main conformance fixture: a plain worker (no SDK) that exposes each binding over HTTP and
+// handles platform events on the wire, so the suite checks the platform and nothing else.
+import { decodePrincipal, EVENTS_PATH, PRINCIPAL_HEADER, type BlobStore, type KvStore, type Principal, type Queue, type QueueEvent, type QueueEventResult, type RootstockPlatform, type ScheduledEvent, type SqlDatabase } from "@graftweb/rootstock-protocol";
+
+interface Env {
+  DB: SqlDatabase;
+  CACHE: KvStore;
+  SMALL: KvStore;
+  FILES: BlobStore;
+  JOBS: Queue;
+  GREETING: string;
+  RS: RootstockPlatform;
+}
+
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+
+/** The Rootstock error code of a thrown error or an error response. */
+async function codeOf(e: unknown): Promise<string | undefined> {
+  if (e instanceof Response) return ((await e.json().catch(() => ({}))) as { error?: { code?: string } }).error?.code;
+  const err = e as { code?: string; message?: string };
+  return err.code ?? /\bE_[A-Z_]+\b/.exec(String(err.message))?.[0];
+}
+
+async function attempt(fn: () => Promise<unknown>): Promise<Response> {
+  try {
+    return json({ ok: true, value: await fn() });
+  } catch (e) {
+    return json({ ok: false, code: await codeOf(e), message: String((e as Error).message ?? e) });
+  }
+}
+
+function principalOf(request: Request): Principal {
+  return decodePrincipal(request.headers.get(PRINCIPAL_HEADER) ?? "");
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+    const key = (prefix: string) => decodeURIComponent(path.slice(prefix.length));
+
+    if (path === EVENTS_PATH + "queue" && method === "POST") {
+      const p = principalOf(request);
+      const event = (await request.json()) as QueueEvent;
+      const result: QueueEventResult = { retry: [] };
+      for (const m of event.messages) {
+        await env.DB.prepare("INSERT INTO received (id, body, attempts, kind) VALUES (?, ?, ?, ?)").bind(m.id, JSON.stringify(m.body), m.attempts, p.kind).run();
+        const body = m.body as { failTimes?: number };
+        if ((body.failTimes ?? 0) >= m.attempts) result.retry!.push({ id: m.id });
+      }
+      return json(result);
+    }
+    if (path === EVENTS_PATH + "scheduled" && method === "POST") {
+      const p = principalOf(request);
+      const event = (await request.json()) as ScheduledEvent;
+      await env.DB.prepare("INSERT INTO ticks (name, at, kind) VALUES (?, ?, ?)").bind(event.name, event.scheduledTime, p.kind).run();
+      return new Response(null, { status: 204 });
+    }
+
+    if (path === "/hello") return new Response(env.GREETING);
+    if (path === "/whoami" || path === "/public/whoami") return json(principalOf(request));
+    if (path === "/env") return json({ keys: Object.keys(env).sort(), resources: env.RS?.resources, tenantId: env.RS?.tenantId, appId: env.RS?.appId });
+    if (path === "/headers") return json(Object.fromEntries(request.headers));
+
+    // SQL
+    if (path === "/sql/items" && method === "POST") {
+      const { id, name } = (await request.json()) as { id: string; name: string };
+      return attempt(() => env.DB.prepare("INSERT INTO items (id, name) VALUES (?, ?) RETURNING id, name").bind(id, name).first());
+    }
+    if (path === "/sql/items" && method === "GET") return attempt(async () => (await env.DB.prepare("SELECT id, name FROM items ORDER BY id").all()).results);
+    if (path === "/sql/batch-atomic") {
+      const outcome = await attempt(() =>
+        env.DB.batch([env.DB.prepare("INSERT INTO items (id, name) VALUES ('batch-1', 'a')"), env.DB.prepare("INSERT INTO items (id, name) VALUES ('batch-1', 'duplicate')")]),
+      );
+      const left = await env.DB.prepare("SELECT count(*) AS n FROM items WHERE id = 'batch-1'").first<number>("n");
+      return json({ outcome: await outcome.json(), left });
+    }
+    if (path === "/sql/meta") return attempt(async () => (await env.DB.prepare("UPDATE items SET name = name WHERE 1").run()).meta.changes);
+    if (path === "/sql/raw") return attempt(() => env.DB.prepare("SELECT 1 AS one, 'x' AS two").raw({ columnNames: true }));
+    if (path === "/sql/bad") return attempt(() => env.DB.prepare("SELEC nothing").all());
+
+    // KV
+    if (path.startsWith("/kv/")) {
+      const k = key("/kv/");
+      if (method === "PUT") return attempt(async () => env.CACHE.put(k, await request.text(), { metadata: { by: "conformance" } }));
+      if (method === "DELETE") return attempt(() => env.CACHE.delete(k));
+      return attempt(() => env.CACHE.getWithMetadata(k));
+    }
+    if (path === "/kv") return attempt(async () => (await env.CACHE.list({ prefix: url.searchParams.get("prefix") ?? "" })).keys.map((k) => k.name));
+    if (path.startsWith("/kv-json/")) return attempt(() => env.CACHE.get(key("/kv-json/"), "json"));
+    if (path.startsWith("/small/") && method === "PUT") {
+      const k = key("/small/");
+      return attempt(async () => env.SMALL.put(k, await request.text()));
+    }
+
+    // Blob
+    if (path.startsWith("/blob/")) {
+      const k = key("/blob/");
+      if (method === "PUT") {
+        const ct = request.headers.get("content-type") ?? undefined;
+        return attempt(async () => env.FILES.put(k, await request.arrayBuffer(), { ...(ct ? { contentType: ct } : {}), meta: { by: "conformance" } }));
+      }
+      if (method === "DELETE") return attempt(() => env.FILES.delete(k));
+      const offset = url.searchParams.get("offset");
+      const length = url.searchParams.get("length");
+      const o = await env.FILES.get(k, offset !== null ? { range: { offset: Number(offset), ...(length !== null ? { length: Number(length) } : {}) } } : {});
+      if (!o) return json({ ok: false, code: "E_NOT_FOUND" }, 404);
+      return new Response(o.body, { headers: { etag: o.etag, "x-size": String(o.size), "content-type": o.contentType ?? "application/octet-stream", "x-meta": JSON.stringify(o.meta ?? {}) } });
+    }
+    if (path.startsWith("/blob-head/")) return attempt(() => env.FILES.head(key("/blob-head/")));
+    if (path.startsWith("/blob-if/") && method === "PUT") {
+      const k = key("/blob-if/");
+      const etag = url.searchParams.get("etagMatches") ?? "";
+      return attempt(async () => env.FILES.put(k, await request.text(), { onlyIf: { etagMatches: etag } }));
+    }
+    if (path === "/blobs") {
+      return attempt(async () => {
+        const r = await env.FILES.list({ prefix: url.searchParams.get("prefix") ?? "", ...(url.searchParams.has("delimiter") ? { delimiter: "/" as const } : {}) });
+        return { keys: r.objects.map((o) => o.key), prefixes: r.prefixes };
+      });
+    }
+
+    // Queue and schedules
+    if (path === "/queue" && method === "POST") return attempt(async () => env.JOBS.send(await request.json()));
+    if (path === "/queue/received") return attempt(async () => (await env.DB.prepare("SELECT id, body, attempts, kind FROM received ORDER BY rowid").all()).results);
+    if (path === "/ticks") return attempt(async () => (await env.DB.prepare("SELECT name, at, kind FROM ticks ORDER BY at").all()).results);
+
+    // Egress
+    if (path === "/egress/allowed") return attempt(async () => (await fetch("https://example.com/")).status);
+    if (path === "/egress/denied") {
+      return attempt(async () => {
+        const r = await fetch("https://example.org/");
+        if (!r.ok) throw r;
+        return r.status;
+      });
+    }
+
+    // App to app
+    if (path === "/peer/whoami") return attempt(async () => {
+      const r = await env.RS.app("conformance.peer").fetch("/whoami");
+      if (!r.ok) throw r;
+      return r.json();
+    });
+    if (path === "/peer/as-app") return attempt(async () => {
+      const r = await env.RS.app("conformance.peer", { as: "app" }).fetch("/whoami");
+      if (!r.ok) throw r;
+      return r.json();
+    });
+
+    // Limits
+    if (path === "/limits/subrequests") return attempt(async () => {
+      for (let i = 0; i < 40; i++) await env.CACHE.get("limit-" + i);
+      return 40;
+    });
+    if (path === "/limits/cpu") {
+      let x = 0;
+      for (let i = 0; i < 2e9; i++) x = (x + i) % 1000003;
+      return json({ ok: true, value: x });
+    }
+
+    return json({ error: { code: "E_NOT_FOUND", message: method + " " + path } }, 404);
+  },
+};

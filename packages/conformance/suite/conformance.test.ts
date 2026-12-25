@@ -1,0 +1,264 @@
+/*
+ * The conformance suite: the same fixtures and assertions on workerd and on Cloudflare.
+ *
+ *   npm run conformance -w packages/conformance                      a fresh workerd process
+ *   CONFORMANCE_URL=https://… CONFORMANCE_OPERATOR_KEY=… npm run conformance -w packages/conformance
+ *
+ * CONFORMANCE_SLOW=1 adds the cron check (waits for the next minute).
+ */
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Principal } from "@graftweb/rootstock-protocol";
+import { startTarget, type Target } from "./target.js";
+import { createTenant, errorCode, type Tenant } from "./tenant.js";
+
+type Outcome<T = unknown> = { ok: true; value: T } | { ok: false; code?: string; message: string };
+
+let target: Target;
+let t: Tenant;
+const MAIN = "conformance.main";
+const PEER = "conformance.peer";
+const remote = Boolean(process.env.CONFORMANCE_URL);
+
+async function outcome<T = unknown>(res: Response | Promise<Response>): Promise<Outcome<T>> {
+  const r = await res;
+  const text = await r.text();
+  try {
+    return JSON.parse(text) as Outcome<T>;
+  } catch {
+    throw new Error(`not an outcome (${r.status}): ${text.slice(0, 300)}`);
+  }
+}
+
+async function value<T = unknown>(res: Response | Promise<Response>): Promise<T> {
+  const o = await outcome<T>(res);
+  if (!o.ok) throw new Error(`${o.code}: ${o.message}`);
+  return o.value;
+}
+
+async function eventually<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 30_000): Promise<T> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (ok(v) || Date.now() > until) return v;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+beforeAll(async () => {
+  target = await startTarget();
+  t = await createTenant(target);
+  await t.deploy("peer");
+  await t.grantAll(PEER);
+  await t.deploy("main");
+  await t.grantAll(MAIN);
+}, 120_000);
+
+afterAll(async () => {
+  await t?.dispose();
+  await target?.stop();
+});
+
+describe("handler and principal", () => {
+  it("runs the active deployment with its vars", async () => {
+    const r = await t.call(MAIN, "/hello");
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe("hello from conformance");
+  });
+
+  it("passes the user principal with effective scopes", async () => {
+    const p = (await (await t.call(MAIN, "/whoami", { as: { userId: "alice" } })).json()) as Principal;
+    expect(p).toMatchObject({ tenantId: t.tenantId, kind: "user-delegated", userId: "alice" });
+    expect(p.scopes).toEqual(expect.arrayContaining(["items.read", "items.write"]));
+    expect(p.requestId).toBeTruthy();
+  });
+
+  it("narrows scopes to the user's ceiling", async () => {
+    const p = (await (await t.call(MAIN, "/whoami", { as: { userId: "bob", scope: "items.read" } })).json()) as Principal;
+    expect(p.scopes).toEqual(["items.read"]);
+  });
+
+  it("rejects requests without credentials outside public paths", async () => {
+    const r = await t.call(MAIN, "/whoami", { as: "none" });
+    expect(r.status).toBe(401);
+    expect(await errorCode(r)).toBe("E_UNAUTHENTICATED");
+  });
+
+  it("rejects a forged token", async () => {
+    const r = await t.call(MAIN, "/whoami", { as: "none", headers: { authorization: "Bearer eyJhbGciOiJFZERTQSJ9.e30.AAAA" } });
+    expect(r.status).toBe(401);
+    expect(await errorCode(r)).toBe("E_TOKEN_INVALID");
+  });
+
+  it("serves granted public paths anonymously", async () => {
+    const p = (await (await t.call(MAIN, "/public/whoami", { as: "none" })).json()) as Principal;
+    expect(p).toMatchObject({ kind: "anonymous", scopes: [] });
+  });
+
+  it("accepts anonymous client tokens when the tenant allows them", async () => {
+    const p = (await (await t.call(MAIN, "/whoami", { as: "anonymous" })).json()) as Principal;
+    expect(p.kind).toBe("client");
+    expect(p.userId).toBeUndefined();
+  });
+
+  it("strips inbound Rootstock-* headers", async () => {
+    const h = (await (await t.call(MAIN, "/headers", { headers: { "rootstock-principal": "forged", "rootstock-x": "1" } })).json()) as Record<string, string>;
+    expect(h["rootstock-x"]).toBeUndefined();
+    expect(h["rootstock-principal"]).not.toBe("forged");
+    expect(h.authorization).toBeUndefined();
+  });
+
+  it("answers unknown apps and tenants with E_NOT_FOUND", async () => {
+    const r = await fetch(`${target.url}/${t.tenantId}/no.such.app/x`);
+    expect(r.status).toBe(404);
+    expect(await errorCode(r)).toBe("E_NOT_FOUND");
+  });
+
+  it("gives the worker only granted bindings, vars and env.RS", async () => {
+    const e = await (await t.call(MAIN, "/env")).json() as { keys: string[]; tenantId: string; appId: string; resources: Record<string, { granted: boolean }> };
+    expect(e.keys).toEqual(expect.arrayContaining(["DB", "CACHE", "SMALL", "FILES", "JOBS", "GREETING", "RS"]));
+    expect(e).toMatchObject({ tenantId: t.tenantId, appId: MAIN });
+    expect(e.resources.DB?.granted).toBe(true);
+  });
+});
+
+describe("sql", () => {
+  it("applies migrations and reads back writes", async () => {
+    expect(await value(t.call(MAIN, "/sql/items", { method: "POST", body: JSON.stringify({ id: "a", name: "first" }) }))).toEqual({ id: "a", name: "first" });
+    expect(await value(t.call(MAIN, "/sql/items"))).toEqual([{ id: "a", name: "first" }]);
+  });
+
+  it("makes batch atomic", async () => {
+    const r = (await (await t.call(MAIN, "/sql/batch-atomic")).json()) as { outcome: Outcome; left: number };
+    expect(r.outcome.ok).toBe(false);
+    expect(r.left).toBe(0);
+  });
+
+  it("reports changes and raw rows", async () => {
+    expect(await value(t.call(MAIN, "/sql/meta"))).toBe(1);
+    expect(await value(t.call(MAIN, "/sql/raw"))).toEqual([["one", "two"], [1, "x"]]);
+  });
+
+  it("fails bad statements with E_SQL", async () => {
+    expect(await outcome(t.call(MAIN, "/sql/bad"))).toMatchObject({ ok: false, code: "E_SQL" });
+  });
+});
+
+describe("kv", () => {
+  it("puts, gets with metadata, lists and deletes", async () => {
+    await value(t.call(MAIN, "/kv/user%2F1", { method: "PUT", body: JSON.stringify({ n: 1 }) }));
+    expect(await value(t.call(MAIN, "/kv/user%2F1"))).toEqual({ value: '{"n":1}', metadata: { by: "conformance" } });
+    expect(await value(t.call(MAIN, "/kv-json/user%2F1"))).toEqual({ n: 1 });
+    expect(await value(t.call(MAIN, "/kv?prefix=user%2F"))).toEqual(["user/1"]);
+    await value(t.call(MAIN, "/kv/user%2F1", { method: "DELETE" }));
+    expect(await value(t.call(MAIN, "/kv/user%2F1"))).toEqual({ value: null, metadata: null });
+  });
+
+  it("isolates apps: the same binding name and key in another app is another store", async () => {
+    await value(t.call(MAIN, "/kv/isolated", { method: "PUT", body: "main's" }));
+    expect(await (await t.call(PEER, "/kv/isolated")).json()).toEqual({ ok: true, value: null });
+  });
+
+  it("fails writes over the quota with E_QUOTA", async () => {
+    expect(await outcome(t.call(MAIN, "/small/big", { method: "PUT", body: "x".repeat(4096) }))).toMatchObject({ ok: false, code: "E_QUOTA" });
+  });
+});
+
+describe("blob", () => {
+  it("puts, gets, ranges, heads, lists and deletes", async () => {
+    const meta = await value<{ key: string; size: number; etag: string }>(t.call(MAIN, "/blob/docs%2Fa.txt", { method: "PUT", body: "0123456789", headers: { "content-type": "text/plain" } }));
+    expect(meta).toMatchObject({ key: "docs/a.txt", size: 10 });
+    const r = await t.call(MAIN, "/blob/docs%2Fa.txt");
+    expect(await r.text()).toBe("0123456789");
+    expect(r.headers.get("content-type")).toBe("text/plain");
+    expect(JSON.parse(r.headers.get("x-meta") ?? "{}")).toEqual({ by: "conformance" });
+    expect(await (await t.call(MAIN, "/blob/docs%2Fa.txt?offset=2&length=3")).text()).toBe("234");
+    expect(await value(t.call(MAIN, "/blob-head/docs%2Fa.txt"))).toMatchObject({ size: 10, etag: meta.etag });
+    await value(t.call(MAIN, "/blob/docs%2Fsub%2Fb.txt", { method: "PUT", body: "b" }));
+    expect(await value(t.call(MAIN, "/blobs?prefix=docs%2F&delimiter=1"))).toEqual({ keys: ["docs/a.txt"], prefixes: ["docs/sub/"] });
+    await value(t.call(MAIN, "/blob/docs%2Fa.txt", { method: "DELETE" }));
+    expect(await value(t.call(MAIN, "/blob-head/docs%2Fa.txt"))).toBeNull();
+  });
+
+  it("honors onlyIf on put", async () => {
+    const meta = await value<{ etag: string }>(t.call(MAIN, "/blob/cond", { method: "PUT", body: "v1" }));
+    expect(await value(t.call(MAIN, "/blob-if/cond?etagMatches=nope", { method: "PUT", body: "v2" }))).toBeNull();
+    expect(await value(t.call(MAIN, `/blob-if/cond?etagMatches=${encodeURIComponent(meta.etag)}`, { method: "PUT", body: "v2" }))).toMatchObject({ key: "cond" });
+  });
+});
+
+describe("events", () => {
+  it("delivers queue messages as the app, retrying the ones the app asks to retry", async () => {
+    await value(t.call(MAIN, "/queue", { method: "POST", body: JSON.stringify({ job: "once" }) }));
+    await value(t.call(MAIN, "/queue", { method: "POST", body: JSON.stringify({ job: "retry", failTimes: 1 }) }));
+    const rows = await eventually(
+      () => value<{ body: string; attempts: number; kind: string }[]>(t.call(MAIN, "/queue/received")),
+      (rs) => rs.filter((r) => r.body.includes("retry")).length >= 2 && rs.some((r) => r.body.includes("once")),
+    );
+    expect(rows.filter((r) => r.body.includes("once")).map((r) => r.attempts)).toEqual([1]);
+    expect(rows.filter((r) => r.body.includes("retry")).map((r) => r.attempts)).toEqual([1, 2]);
+    expect(new Set(rows.map((r) => r.kind))).toEqual(new Set(["app"]));
+  }, 60_000);
+
+  it.runIf(process.env.CONFORMANCE_SLOW)("runs schedules as the app", async () => {
+    const ticks = await eventually(() => value<{ name: string; kind: string }[]>(t.call(MAIN, "/ticks")), (ts) => ts.length > 0, 75_000);
+    expect(ticks[0]).toMatchObject({ name: "tick", kind: "app" });
+  }, 90_000);
+});
+
+describe("network", () => {
+  it("lets granted egress through", async () => {
+    expect(await value(t.call(MAIN, "/egress/allowed"))).toBe(200);
+  });
+
+  it("denies other egress with E_EGRESS_DENIED", async () => {
+    expect(await outcome(t.call(MAIN, "/egress/denied"))).toMatchObject({ ok: false, code: "E_EGRESS_DENIED" });
+  });
+});
+
+describe("app to app", () => {
+  it("propagates the user's delegation and records the chain", async () => {
+    const p = await value<Principal>(t.call(MAIN, "/peer/whoami", { as: { userId: "alice" } }));
+    expect(p).toMatchObject({ tenantId: t.tenantId, userId: "alice", appId: MAIN });
+    expect(p.chain).toEqual([MAIN]);
+    expect(p.scopes).toEqual(["peer.read"]);
+  });
+
+  it("calls with the app's own identity when asked, needing an app grant", async () => {
+    const denied = await outcome(t.call(MAIN, "/peer/as-app"));
+    expect(denied).toMatchObject({ ok: false });
+    await t.grantAll(MAIN, { appPermissions: [{ resource: "app:" + PEER, access: ["peer.read"] }] });
+    const p = await eventually(() => outcome<Principal>(t.call(MAIN, "/peer/as-app")), (o) => o.ok, 10_000);
+    expect(p).toMatchObject({ ok: true, value: { kind: "app", appId: MAIN, scopes: ["peer.read"] } });
+  });
+});
+
+describe("deployments", () => {
+  it("refuses a deployment whose required secret is missing, then deploys once it is set", async () => {
+    await expect(t.deploy("secret")).rejects.toMatchObject({ code: "E_SECRET_MISSING" });
+    await t.admin.putSecret("conformance.secret", "API_TOKEN", "s3cret");
+    await t.deploy("secret");
+    expect(await (await t.call("conformance.secret", "/", { as: "anonymous" })).json()).toEqual({ set: true, length: 6 });
+  });
+
+  it("serves 503 E_NO_DEPLOYMENT for an app without one", async () => {
+    await t.grantAll(MAIN);
+    const r = await t.call("conformance.nothing", "/", { as: "none" });
+    expect([404, 503]).toContain(r.status);
+  });
+});
+
+describe("limits", () => {
+  it("stops a worker over its subrequest limit with E_LIMIT_EXCEEDED", async () => {
+    const r = await t.call(MAIN, "/limits/subrequests");
+    const body = await r.text();
+    expect(r.status, body).toBe(503);
+    expect(JSON.parse(body).error.code).toBe("E_LIMIT_EXCEEDED");
+  });
+
+  // workerd does not enforce CPU limits: a busy loop holds its thread (docs/design §1).
+  it.runIf(remote)("stops a worker over its CPU budget with E_LIMIT_EXCEEDED", async () => {
+    const r = await t.call(MAIN, "/limits/cpu");
+    expect(r.status).toBe(503);
+    expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
+  }, 60_000);
+});

@@ -7,10 +7,14 @@
   "type": "module",
   "scripts": {
     "probe:dev": "wrangler dev -c probe/wrangler.jsonc",
-    "probe:deploy": "wrangler deploy -c probe/wrangler.jsonc"
+    "probe:deploy": "wrangler deploy -c probe/wrangler.jsonc",
+    "conformance": "vitest run -c vitest.config.ts"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261223.1",
-    "wrangler": "^4.177.0"
+    "wrangler": "^4.177.0",
+    "@graftweb/rootstock-protocol": "0.0.0",
+    "@graftweb/rootstock-host": "0.0.0",
+    "@graftweb/rootstock-cli": "0.0.0"
   }
 }

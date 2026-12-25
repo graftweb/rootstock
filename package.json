@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json && tsc -p packages/conformance/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json && tsc -p packages/conformance/tsconfig.json && tsc -p packages/conformance/tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest"
   },

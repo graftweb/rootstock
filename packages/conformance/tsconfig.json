@@ -8,10 +8,16 @@
     "types": [
       "@cloudflare/workers-types",
       "node"
-    ]
+    ],
+    "paths": {
+      "@graftweb/rootstock-protocol": [
+        "../protocol/src/index.ts"
+      ]
+    }
   },
   "include": [
     "probe/src",
+    "fixtures",
     "test"
   ]
 }

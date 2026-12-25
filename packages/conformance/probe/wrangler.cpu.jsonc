@@ -1,0 +1,14 @@
+{
+  // The probe with a CPU limit on the loader worker itself: does it bound the dynamic workers it runs?
+  // npx wrangler deploy -c packages/conformance/probe/wrangler.cpu.jsonc
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "rootstock-probe-cpu",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "limits": { "cpu_ms": 50 },
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "Store" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-probe" }]
+}
