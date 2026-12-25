@@ -1,0 +1,42 @@
+{
+  "name": "@graftweb/rootstock-server",
+  "version": "0.0.0",
+  "description": "The Rootstock platform worker: gateway, control plane, auth and infrastructure services, for workerd and Cloudflare",
+  "keywords": [
+    "rootstock",
+    "graft",
+    "workerd",
+    "cloudflare-workers",
+    "multi-tenant"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftweb/rootstock.git",
+    "directory": "packages/server"
+  },
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@graftweb/rootstock-protocol": "0.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1"
+  }
+}

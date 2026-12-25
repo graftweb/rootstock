@@ -2,15 +2,14 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "baseUrl": ".",
     "paths": {
       "@graftweb/rootstock-protocol": [
-        "packages/protocol/src/index.ts"
+        "./packages/protocol/src/index.ts"
       ]
     }
   },
   "include": [
-    "packages/*/src",
-    "packages/*/test"
+    "packages/protocol/src",
+    "packages/protocol/test"
   ]
 }
