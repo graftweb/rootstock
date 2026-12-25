@@ -41,14 +41,17 @@ const BASE = "http://rootstock.invalid";
 const LIMIT = ${LIMIT_ERROR.toString()};
 
 let baseEnv;
+let resources;
 function envFor(raw, rs) {
   if (!baseEnv) {
     const copy = { ...raw };
     delete copy[META];
-    baseEnv = wrapEnv(copy);
+    const wrapped = wrapEnv(copy);
+    resources = wrapped.__rootstock_resources ?? raw.__rootstock_resources ?? {};
+    // The platform's own keys are not the app's business.
+    baseEnv = Object.fromEntries(Object.entries(wrapped).filter(([key]) => !key.startsWith("__rootstock_")));
   }
-  const meta = raw[META] ?? {};
-  return { ...baseEnv, RS: platform(rs, meta, baseEnv.__rootstock_resources ?? raw.__rootstock_resources ?? {}) };
+  return { ...baseEnv, RS: platform(rs, raw[META] ?? {}, resources) };
 }
 
 function toRequest(input, init) {

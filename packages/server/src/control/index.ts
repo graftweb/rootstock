@@ -51,7 +51,13 @@ const pointers = new Map<string, PointerEntry>();
 const contents = new Map<string, { modules: ActiveApp["modules"]; mainModule: string }>();
 const MAX_CONTENTS = 64;
 
-export function createControl(env: PlatformEnv, deps: ControlDeps): Control {
+/** Control with what only the gateway and the runtime use. */
+export interface PlatformControl extends Control {
+  /** Whether the app was ever deployed: tells "no such app" (404) from "no active deployment" (503). */
+  exists(tenantId: string, appId: string): Promise<boolean>;
+}
+
+export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformControl {
   const registry = (tenantId: string): Registry => env.REGISTRY.get(env.REGISTRY.idFromName(tenantId)) as unknown as Registry;
 
   async function pointer(tenantId: string, appId: string, fresh = false) {
@@ -246,7 +252,11 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): Control {
     return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: allowFor(rest) } });
   }
 
-  return { active, handle };
+  async function exists(tenantId: string, appId: string): Promise<boolean> {
+    return (await registry(tenantId).known(appId)) as boolean;
+  }
+
+  return { active, handle, exists };
 }
 
 function allowFor(rest: string): string {

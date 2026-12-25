@@ -107,6 +107,11 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return row ? { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest } : null;
   }
 
+  /** Whether the app was ever deployed in this tenant. */
+  known(appId: string): boolean {
+    return this.sql.exec<Row>("SELECT 1 FROM apps WHERE app_id = ?", appId).toArray().length > 0;
+  }
+
   deployment(appId: string, id: string): Deployment | null {
     const row = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND id = ?", appId, id).toArray()[0];
     return row ? toDeployment(row) : null;

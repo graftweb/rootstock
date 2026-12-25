@@ -189,7 +189,10 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       const url = new URL(request.url);
       const target = appRequestUrl(this.env.ROOTSTOCK_URL, url.pathname, url.search);
       const app = await m.control.active(props.tenantId, appId);
-      if (!app) throw new RootstockError("E_NO_DEPLOYMENT", "the app " + appId + " has no active deployment");
+      if (!app) {
+        if (!(await m.control.exists(props.tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no app " + appId + " in this tenant");
+        throw new RootstockError("E_NO_DEPLOYMENT", "the app " + appId + " has no active deployment");
+      }
       const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: app.manifest }, options);
       const forwarded = new Request(target, {
         method: request.method,
