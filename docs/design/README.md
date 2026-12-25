@@ -48,3 +48,12 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - principal 经 `Rootstock-Principal` 头传给 App Worker（网关先剥离所有入站 `Rootstock-*` 头）。需要按调用者判定的绑定操作（共享资源、`env.RS.app/host/asUser`）由入口按 `props` 中网关写入的请求句柄关联已验证的 principal，不信任 App 传回的对象。
 - 错误一律 `RootstockError` → `{ error: { code, message, hint, detail, requestId } }`。新错误码先加进 `packages/protocol/src/errors.ts`。
 - 时间一律 epoch 毫秒，选项时长以 `Ms`/`Seconds` 结尾。
+
+## 4. 包格式
+
+`.rootstock` 是一个 ZIP，内含 `rootstock.json`、Worker 模块（默认入口 `worker/index.js`）与各 SQL 资源的迁移目录（默认 `migrations/`）。
+
+- **digest** 只由文件内容决定，与 ZIP 字节无关：`hex(sha256(L))`，`L` 按路径排序，每个文件一行 `hex(sha256(内容)) + "  " + 路径 + "\n"`（即 `sha256sum` 的输出格式）。实现：`packageDigest()`（`@graftweb/rootstock-protocol`）。控制面在 `PUT /v1/apps/{appId}/packages/{digest}` 时重算并比对，不符返回 `E_PACKAGE_INVALID`。
+- **路径**：相对、`/` 分隔、无空段/`.`/`..`、无反斜杠与控制字符、NFC、≤ 512 字符（`isPackagePath()`）。目录项不计入 digest。
+- **迁移**：`<目录>/NNNN_<name>.sql`（序号至少四位，`listMigrations()`），按序号执行；`schemaVersion` = 最大序号（`schemaVersion()`），不在清单中手写。
+- **清单校验**：`validateManifest()` 解释 `manifestSchema`（随包发布为 `schema/rootstock.v1.json`）并补充 schema 表达不了的检查；CLI 的 `check` 与控制面的上传校验用同一个函数。
