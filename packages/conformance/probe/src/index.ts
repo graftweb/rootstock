@@ -2,7 +2,7 @@
  * Platform probe: one worker that exercises, on whichever runtime it is deployed to, every
  * platform capability the Rootstock server relies on, and reports each as a JSON check.
  *
- *   GET /probe              all synchronous checks
+ *   GET /probe              all synchronous checks (?only=a,b for some)
  *   GET /probe/alarm        arms a Durable Object alarm (fires after 2 s)
  *   GET /probe/alarm/check  reports whether that alarm fired
  *
@@ -18,6 +18,7 @@ interface Env {
 }
 
 interface Loader {
+  load(code: WorkerCodeLike): LoadedWorker;
   get(id: string, code: () => WorkerCodeLike | Promise<WorkerCodeLike>): LoadedWorker;
 }
 interface LoadedWorker {
@@ -66,6 +67,12 @@ export class Nested extends WorkerEntrypoint<Env, Props> {
     const exports = (this.ctx as unknown as { exports: Exports }).exports;
     const worker = loadApp(this.env, exports, "probe-nested:v1", { tenant: this.ctx.props.tenant, app: "nested" }, { globalOutbound: null });
     return (await worker.getEntrypoint().fetch("http://app/")).text();
+  }
+  /** Each level is a distinct app that stays in flight while it calls the next one. */
+  async chain(depth: number): Promise<{ reached: number }> {
+    const exports = (this.ctx as unknown as { exports: Exports }).exports;
+    const worker = loadApp(this.env, exports, `probe-chain-${depth}:v1`, { tenant: this.ctx.props.tenant, app: `chain${depth}` }, {});
+    return (await worker.getEntrypoint().fetch(`http://app/chain?depth=${depth}`)).json();
   }
 }
 
@@ -181,8 +188,24 @@ export default {
             .fetch("http://app/egress"),
         ),
       nested: async () => json(await app.getEntrypoint().fetch("http://app/nested")),
+      chain6: async () => json(await app.getEntrypoint().fetch("http://app/chain?depth=6")),
       cpuLimitInCode: async () =>
         json(await loadApp(env, exports, "probe-cpu:v1", props, { limits: { cpuMs: 10 } }).getEntrypoint().fetch("http://app/cpu")),
+      cpuLimitChunked: async () =>
+        json(await loadApp(env, exports, "probe-cpu-chunked:v1", props, { limits: { cpuMs: 10 } }).getEntrypoint().fetch("http://app/cpu-chunked")),
+      cpuLimitWithLoad: async () =>
+        json(
+          await env.LOADER.load({
+            compatibilityDate: COMPAT_DATE,
+            mainModule: "app.js",
+            modules: { "app.js": APP },
+            env: { ECHO: exports.Echo!({ props }), NESTED: exports.Nested!({ props }) },
+            globalOutbound: null,
+            limits: { cpuMs: 10 },
+          })
+            .getEntrypoint()
+            .fetch("http://app/cpu"),
+        ),
       cpuLimitOnEntrypoint: async () =>
         json(await app.getEntrypoint(null, { limits: { cpuMs: 10 } }).fetch("http://app/cpu")),
       subRequestLimit: async () =>
