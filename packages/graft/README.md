@@ -10,8 +10,11 @@ import { rootstockProxy } from "@graftweb/rootstock-graft/host";
 rootstockProxy(host, {
   gateway: "https://rs.example.com/acme",
   // The host backend checks its session, signs a user assertion with azp and target, and exchanges it at /v1/token.
-  getToken: ({ azp, target }) =>
-    fetch("/api/rootstock-token", { method: "POST", body: JSON.stringify({ azp, target }) }).then((r) => r.json()),
+  // scope comes from the app: the backend may only narrow the token with it, never use it as the user's ceiling.
+  getToken: ({ azp, target, scope }) =>
+    fetch("/api/rootstock-token", { method: "POST", body: JSON.stringify({ azp, target, scope }) }).then((r) => r.json()),
+  // Part of the token cache key; without it, call proxy.clear() when the session changes.
+  user: () => session.userId,
 });
 ```
 

@@ -21,6 +21,10 @@ export interface TokenParams {
   azp: string;
   /** The app whose backend is called; the token's audience is "app:<target>". */
   target: string;
+  /**
+   * Scopes the app asked for, space separated. Untrusted input from the app: the host backend may only use it to
+   * narrow the token (the exchange's scope parameter), never as the user's ceiling in the assertion.
+   */
   scope?: string;
 }
 
@@ -29,9 +33,15 @@ export interface RootstockProxyOptions {
   gateway: string;
   /**
    * Get an access token from the host backend: it checks the host's session, signs a user assertion with azp and
-   * target, and exchanges it at POST /v1/token. Tokens are cached per (azp, target, scope) until 30 s before expiry.
+   * target (the ceiling is what the host decides for the user, not params.scope), and exchanges it at
+   * POST /v1/token. Tokens are cached per (user, azp, target, scope) until 30 s before expiry.
    */
   getToken(params: TokenParams): Promise<TokenResult>;
+  /**
+   * The signed-in user, as part of the token cache key, so that a token is never reused for another user. Without
+   * it, call clear() whenever the session changes.
+   */
+  user?: () => string | null | undefined;
   /** Which apps may call rootstock.fetch. Default "*". */
   allow?: ExposeOptions["allow"];
   /**
@@ -58,7 +68,7 @@ interface Cached {
 }
 
 export interface RootstockProxy {
-  /** Drop cached tokens, for example when the host's user signs out. */
+  /** Drop cached tokens. Call it when the host's session changes (sign-in, sign-out, another user), unless options.user is set. */
   clear(): void;
   /** Unregister the methods. */
   dispose(): void;
@@ -105,7 +115,7 @@ export function rootstockProxy(host: ProxyHost, options: RootstockProxyOptions):
   const pending = new Map<string, Promise<Cached>>();
 
   const token = (p: TokenParams, fresh = false): Promise<Cached> => {
-    const key = p.azp + "\n" + p.target + "\n" + (p.scope ?? "");
+    const key = (options.user?.() ?? "") + "\n" + p.azp + "\n" + p.target + "\n" + (p.scope ?? "");
     const hit = cache.get(key);
     if (!fresh && hit && hit.expiresAt - MIN_TTL_MS > Date.now()) return Promise.resolve(hit);
     const inflight = pending.get(key);

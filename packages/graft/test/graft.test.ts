@@ -155,6 +155,18 @@ describe("host proxy", () => {
     await expect(backend(s.app("com.acme.notes")).fetch("/")).rejects.toMatchObject({ code: "E_REMOTE", message: expect.stringContaining("not signed in") });
   });
 
+  it("keys the token cache by user when given", async () => {
+    let user = "alice";
+    const s = setup({ user: () => user });
+    const b = backend(s.app("com.acme.notes"));
+    await b.fetch("/a");
+    user = "bob";
+    await b.fetch("/a");
+    await b.fetch("/a");
+    expect(s.tokens.length).toBe(2);
+    expect(s.requests.map((r) => r.headers.get("authorization"))).toEqual(["Bearer t1", "Bearer t2", "Bearer t2"]);
+  });
+
   it("unregisters on dispose", () => {
     const s = setup({ direct: true });
     s.proxy.dispose();
