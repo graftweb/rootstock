@@ -45,6 +45,9 @@ The host backend is trusted with its tenant: it is the administrator, the source
 ## Known limits
 
 - **CPU time is not enforced** by the open-source `workerd` nor by Cloudflare's Worker Loader: an endless loop in an app worker runs until the gateway's wall-clock timeout, and on a self-hosted `workerd` it can hold up the process. Run self-hosted deployments under a supervisor that restarts the process, and limit where apps come from.
+- **SQL queries have no time limit**: an unbounded query (a recursive CTE that never ends) is stopped by the Durable Object's own CPU limit on Cloudflare, but on a self-hosted `workerd` it holds up the thread it runs on, for every tenant in the process. The same supervisor covers it.
+- **The SQL quota is soft**: writes are refused once a database has reached its quota, so a single statement can go past it.
+- **Shared resources**: a host that grants `infra:<type>:<name>` with `["r", "w"]` lets the app change or delete everything in it. The `<namespace>/` in a shared name is a convention, not a check; grant shared resources only to apps you trust with that data.
 - **Fan-out**: Cloudflare limits how many dynamic workers one request may have in flight at once; a worker that calls many apps in parallel can hit it.
 - **Rate limits are per isolate**: they bound bursts, not a tenant's total across a fleet.
 - **Revocation timing** is immediate for grants, consents and user revocations (they are read on every request); a key removed from a `jwksUri` keeps working until the five-minute cache expires.
