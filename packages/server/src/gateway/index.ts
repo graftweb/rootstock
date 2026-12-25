@@ -7,7 +7,6 @@
  * Every response carries Rootstock-Request-Id; every error is a RootstockError body.
  */
 import {
-  EVENTS_PATH,
   REQUEST_ID_HEADER,
   RESERVED_HEADER_PREFIX,
   RootstockError,
@@ -15,6 +14,8 @@ import {
   isAppId,
 } from "@graftweb/rootstock-protocol";
 import { compose } from "../compose.js";
+import { limitBody, safeDecode } from "../http.js";
+import { appRequestUrl } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import { ANONYMOUS_RATE, APP_RATE, take } from "./ratelimit.js";
 
@@ -56,10 +57,11 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
   const parts = /^\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (!parts) throw new RootstockError("E_NOT_FOUND", "gateway paths are /<tenant>/<appId>/<path>");
   const tenantId = parts[1]!;
-  const appId = decodeURIComponent(parts[2]!);
+  const appId = safeDecode(parts[2]!);
   const path = parts[3] ?? "/";
-  if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
-  if (path.startsWith(EVENTS_PATH)) throw new RootstockError("E_NOT_FOUND", "platform event paths are not reachable from outside");
+  if (!TENANT_ID_PATTERN.test(tenantId) || appId === undefined || !isAppId(appId)) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
+  // The URL the app sees; refuses event paths, and "//host/…" cannot change its host.
+  const target = appRequestUrl(url.origin, path, url.search);
   if (Number(request.headers.get("content-length") ?? "0") > MAX_REQUEST_BYTES) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the request body is over " + MAX_REQUEST_BYTES + " bytes");
 
   const app = await m.control.active(tenantId, appId);
@@ -82,18 +84,25 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
   headers.delete("authorization");
   headers.delete("cookie");
   headers.delete(REQUEST_ID_HEADER);
-  const forwarded = new Request(new URL(path + url.search, url.origin), {
+  const forwarded = new Request(target, {
     method: request.method,
     headers,
-    body: request.body,
+    body: request.body && limitBody(request.body, MAX_REQUEST_BYTES),
     redirect: "manual",
   });
   const res = await m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId });
-  // Apps share the gateway's origin: one app's cookies would reach every other app.
-  if (res.headers.has("set-cookie")) {
-    const copy = new Response(res.body, res);
-    copy.headers.delete("set-cookie");
-    return copy;
-  }
-  return res;
+  return appResponse(res);
+}
+
+/**
+ * Apps share the gateway's origin, so nothing an app returns may act on that origin: no cookies
+ * (they would reach every app), no sniffing, and any document it serves runs sandboxed in an
+ * opaque origin. An app's own Content-Security-Policy only adds restrictions to this one.
+ */
+export function appResponse(res: Response): Response {
+  const out = new Response(res.body, res);
+  out.headers.delete("set-cookie");
+  out.headers.set("X-Content-Type-Options", "nosniff");
+  out.headers.append("Content-Security-Policy", "sandbox");
+  return out;
 }

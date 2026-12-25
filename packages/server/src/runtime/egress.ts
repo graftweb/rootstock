@@ -48,16 +48,30 @@ function isBlockedIPv4([a, b]: number[]): boolean {
   );
 }
 
+/** The eight 16-bit groups of an IPv6 address as URL serializes it (no embedded dotted quad). */
+function groups(addr: string): number[] | undefined {
+  const [head, tail, more] = addr.split("::");
+  if (more !== undefined) return undefined;
+  const h = head ? head.split(":") : [];
+  const t = tail !== undefined ? (tail ? tail.split(":") : []) : [];
+  const fill = tail !== undefined ? 8 - h.length - t.length : 0;
+  if (fill < 0 || (tail === undefined && h.length !== 8)) return undefined;
+  const all = [...h, ...Array<string>(fill).fill("0"), ...t];
+  if (!all.every((g) => /^[0-9a-f]{1,4}$/.test(g))) return undefined;
+  return all.map((g) => parseInt(g, 16));
+}
+
+const v4Of = (hi: number, lo: number) => [hi >> 8, hi & 255, lo >> 8, lo & 255];
+
 function isBlockedIPv6(addr: string): boolean {
-  const a = addr.toLowerCase();
-  if (a === "::" || a === "::1") return true;
-  // IPv4-mapped (::ffff:a.b.c.d, which URL serializes as ::ffff:xxxx:xxxx) and NAT64 prefixes.
-  const mapped = /^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(a);
-  if (mapped) {
-    const hi = parseInt(mapped[1]!, 16);
-    const lo = parseInt(mapped[2]!, 16);
-    return isBlockedIPv4([hi >> 8, hi & 255, lo >> 8, lo & 255]);
-  }
-  const first = parseInt(a.split(":")[0] || "0", 16);
-  return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00;
+  const g = groups(addr.toLowerCase());
+  if (!g) return true;
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = g as [number, number, number, number, number, number, number, number];
+  const zeroHead = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
+  // ::, ::1, IPv4-compatible ::a.b.c.d and IPv4-mapped ::ffff:a.b.c.d
+  if (zeroHead && (g5 === 0 || g5 === 0xffff)) return g5 === 0 && g6 === 0 ? true : isBlockedIPv4(v4Of(g6, g7));
+  // NAT64 64:ff9b::/96 and 6to4 2002::/16 carry an IPv4 address.
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return isBlockedIPv4(v4Of(g6, g7));
+  if (g0 === 0x2002) return isBlockedIPv4(v4Of(g1, g2));
+  return (g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xff00) === 0xff00;
 }
