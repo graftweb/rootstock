@@ -24,6 +24,7 @@ export const ERRORS = {
   E_EGRESS_DENIED: { status: 403, hint: "Outbound fetch to this origin is not granted; add it to egress in rootstock.json and have the host grant it." },
   E_PAYLOAD_TOO_LARGE: { status: 413, hint: "The request body is over the tenant's limit." },
   E_UPGRADE_REQUIRED: { status: 426, hint: "The backend no longer supports this front-end version; the host should update the app." },
+  E_INVALID_REQUEST: { status: 400, hint: "The request body or parameters are malformed; detail lists what is wrong." },
   E_INTERNAL: { status: 500, hint: "An internal error; the request id identifies it in the logs." },
 } as const satisfies Record<string, { status: number; hint: string }>;
 

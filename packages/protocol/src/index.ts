@@ -6,3 +6,4 @@ export * from "./manifest.js";
 export * from "./bindings.js";
 export * from "./admin.js";
 export * from "./errors.js";
+export * from "./jose.js";

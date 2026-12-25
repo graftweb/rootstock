@@ -5,6 +5,9 @@
  *   infra:<type>:<name>  access = ["r"] | ["r", "w"]   (a shared resource: kv or blob)
  *   net:<origin>         access = ["fetch"]           (outbound network)
  *   public:<pathPrefix>  access = ["anonymous"]       (a public path of the app itself)
+ *
+ * Wildcards: access ["*"] is every scope of the resource; resource "app:*" is every app and
+ * "host:*" every host scope (a host that trusts silently).
  */
 export interface Permission {
   resource: string;

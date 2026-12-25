@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { Deployment, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { Deployment, Permission, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
 
 export interface Target {
@@ -20,12 +20,20 @@ export interface Auth {
   admin(request: Request): Promise<{ tenantId: string }>;
   /** A call from inside an app worker to another app: compute the principal the target sees. */
   delegate(from: Principal, caller: { tenantId: string; appId: string }, target: { appId: string; manifest: RootstockManifest }, options: { as?: "app"; userId?: string }): Promise<Principal>;
-  /** A call from inside an app worker to the host backend: a short-lived token with aud "host". */
-  hostToken(from: Principal, caller: { tenantId: string; appId: string }, options: { as?: "app"; userId?: string }): Promise<string>;
+  /** A call from inside an app worker to the host backend: a short-lived token with aud "host", and the tenant's host URL. */
+  hostToken(from: Principal, caller: { tenantId: string; appId: string }, options: { as?: "app"; userId?: string }): Promise<{ token: string; url: string }>;
+  /** The current AppGrant.appPermissions of an app, [] without a grant (shared infra resources check it). */
+  appPermissions(tenantId: string, appId: string): Promise<Permission[]>;
   /** The principal for platform events (cron, queue): kind "app". */
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal;
   /** Handle /v1/token, /.well-known/jwks.json and the auth part of the admin API; undefined when the path is not auth's. */
   handle(request: Request, url: URL): Promise<Response | undefined>;
+}
+
+/** What auth needs from the other modules. src/auth exports createAuth(env: PlatformEnv, deps?: AuthDeps): Auth. */
+export interface AuthDeps {
+  /** The manifest of an app's active deployment (token exchange and auth-requests need it). */
+  manifest?(tenantId: string, appId: string): Promise<RootstockManifest | undefined>;
 }
 
 /** src/control */
