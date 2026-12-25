@@ -15,7 +15,7 @@ import type { AddressInfo } from "node:net";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
+import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
 import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
 import { admin, adminClient, deploy } from "./deploy.js";
@@ -80,7 +80,9 @@ export interface Running {
 export async function startWorkerd(o: ServeOptions): Promise<Running> {
   const server = await importOptional<ServerWorkerd>("@graftweb/rootstock-server/workerd", "rootstock serve");
   const workerScript = fileURLToPath(import.meta.resolve("@graftweb/rootstock-server/worker.js"));
-  const { default: workerdBin } = await importOptional<{ default: string }>("workerd", "rootstock serve");
+  // A CommonJS module: its exports object is the default export, and the binary's path is its default.
+  const wd = await importOptional<{ default: string | { default: string } }>("workerd", "rootstock serve");
+  const workerdBin = typeof wd.default === "string" ? wd.default : wd.default.default;
   await mkdir(o.dataDir, { recursive: true });
   const kek = process.env.ROOTSTOCK_KEK ?? (await persisted(join(o.dataDir, "kek"), () => randomBytes(32).toString("base64")));
   const operatorKey = o.operatorKey ?? process.env.ROOTSTOCK_OPERATOR_KEY ?? (await persisted(join(o.dataDir, "operator-key"), () => "op_" + randomBytes(24).toString("base64url")));
@@ -200,7 +202,8 @@ export function startLocalHost(o: {
       }
       json(res, 404, { error: { code: "E_NOT_FOUND", message: "GET /, POST /token, or /apps/<appId>/<path>" } });
     } catch (e) {
-      json(res, 502, { error: { code: "E_INTERNAL", message: (e as Error).message } });
+      if (e instanceof RootstockApiError) json(res, e.httpStatus || 502, e.toBody(e.requestId));
+      else json(res, 502, { error: { code: "E_INTERNAL", message: (e as Error).message } });
     }
   });
   return new Promise((ok, fail) => {
@@ -261,6 +264,8 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const key = await importSigningKey(privateJwk, { kid: publicJwk.kid });
   const tokens = createTokenClient({ url, issuer, key });
   const client = await adminClient({ url, key: adminKey, tenant });
+  // Development accepts every kind of client, anonymous ones too.
+  await admin("policy", url, client.putPolicy({ allowAnonymousClients: true, allowDirectClients: true, allowClientsWithoutApp: true }));
   const local = await startLocalHost({ port: hostPort, gateway: url, tenant, issuer, tokens, user: v.user!, scope: v.scope!, log: true });
 
   const deployOnce = async () => {
