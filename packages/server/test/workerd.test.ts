@@ -92,7 +92,7 @@ beforeAll(async () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = "http://127.0.0.1:" + port;
   events = "http://127.0.0.1:" + (port + 1);
-  let config = workerdConfig({ port, dataDir: dir, url: base, kek: "a2V5", adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir });
+  let config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir });
   // A test-only front door to the events entrypoint, as infra's schedulers would call it.
   config = config.replace(
     "  sockets = [",
@@ -302,6 +302,27 @@ describe("gateway, control and runtime on workerd", () => {
     expect(((await failed.json()) as { error: { code: string } }).error.code).toBe("E_MIGRATION_FAILED");
     const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { deployments: { status: string; digest: string }[] };
     expect(history.deployments.map((d) => d.status)).toEqual(["failed", "active"]);
+  });
+
+  it("refuses a deployment whose required secrets are not set, before migrating", async () => {
+    const files: Record<string, string> = {
+      "rootstock.json": JSON.stringify({ rootstock: 1, id: "com.acme.secret", version: "1.0.0", compatibilityDate: "2026-12-01", resources: { DB: { type: "sql" } }, secrets: [{ name: "API_KEY", required: true }] }),
+      "worker/index.js": "export default { fetch: (r, env) => new Response(env.API_KEY) };",
+      "migrations/0001_init.sql": "CREATE TABLE t (id INTEGER PRIMARY KEY);",
+    };
+    const enc = new TextEncoder();
+    const digest = await packageDigest(Object.entries(files).map(([p, c]) => [p, enc.encode(c)] as const));
+    expect((await admin("/v1/apps/com.acme.secret/packages/" + digest, { method: "PUT", body: storedZip(files) })).status).toBe(201);
+    const refused = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("E_SECRET_MISSING");
+    const history = (await (await admin("/v1/apps/com.acme.secret/deployments")).json()) as { deployments: unknown[] };
+    expect(history.deployments).toEqual([]);
+    const put = await admin("/v1/apps/com.acme.secret/secrets/API_KEY", { method: "PUT", body: JSON.stringify({ value: "k" }) });
+    expect(put.ok, await put.text()).toBe(true);
+    const dep = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });
+    expect(dep.status, await dep.clone().text()).toBe(201);
+    expect(((await dep.json()) as { schemaVersion: number }).schemaVersion).toBe(1);
+    expect(await (await fetch(base + "/acme/com.acme.secret/", { headers: { authorization: "Bearer " + ADMIN } })).text()).toBe("k");
   });
 
   it("uninstalls", async () => {

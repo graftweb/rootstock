@@ -131,7 +131,8 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   /**
-   * Deploy a stored package to an app: begin (E_CONFLICT while another deployment runs), apply
+   * Deploy a stored package to an app: infra preflight (limits, required secrets), begin
+   * (E_CONFLICT while another deployment runs), apply
    * each SQL binding's pending migrations, then switch the pointer by compare-and-swap. A failure
    * before the switch leaves the active deployment as it was.
    */
@@ -149,6 +150,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const version = Math.max(0, ...all.map((m) => m.schemaVersion));
     const migrations = options.migrate ? all : [];
 
+    await deps.infra.preflight(tenantId, appId, pkg.manifest);
     if (options.dryRunFirst) {
       for (const m of migrations) await deps.infra.migrate(tenantId, appId, m.binding, m.files, { dryRun: true });
     }

@@ -127,7 +127,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - `RegistryObject`：每租户一个 SQLite DO，存包（按 digest 去重，文件按 1 MB 分块存行）、App、部署与活动指针。指针切换是 DO 内的本地事务，即部署状态机依赖的 CAS。DO 的方法用 `{ ok, value | error }` 返回可预期的失败（RPC 不保留错误码）。
 - 上传 `PUT /v1/apps/{appId}/packages/{digest}`：≤ 10 MB、≤ 1000 个文件、解压后 ≤ 50 MB；ZIP（stored/deflate，无 ZIP64、无加密，逐项校验 CRC）；按 §4 重算 digest；`validateManifest`；清单 `id` 须为该 App；入口模块须存在；`__rootstock/` 前缀保留给平台；JSON 文件须可解析；迁移目录不得有重号。已存在的 digest 直接 200。
-- 部署 `POST /deployments { digest, expectedActive? }`：`begin`（同一 App 有进行中的部署、或 `expectedActive` 不符 → `E_CONFLICT`；卡住超过 15 分钟的不再阻塞）→ 各 SQL 绑定的待执行迁移（infra，一个事务）→ `activate` 以 begin 时看到的指针做 CAS → `infra.activate`。迁移失败或 CAS 失败时部署记为 `failed`，指针不动。`schemaVersion` = 各 SQL 绑定迁移最大序号中的最大者。
+- 部署 `POST /deployments { digest, expectedActive? }`：`infra.preflight`（清单的资源部分无效或超限 → `E_MANIFEST_INVALID`，必需 secret 未设置 → `E_SECRET_MISSING`；回滚与草稿 promote 同样经过，且在 dryRun 之前）→ `begin`（同一 App 有进行中的部署、或 `expectedActive` 不符 → `E_CONFLICT`；卡住超过 15 分钟的不再阻塞）→ 各 SQL 绑定的待执行迁移（infra，一个事务）→ `activate` 以 begin 时看到的指针做 CAS → `infra.activate`。迁移失败或 CAS 失败时部署记为 `failed`，指针不动。`schemaVersion` = 各 SQL 绑定迁移最大序号中的最大者。
 - 回滚 `POST /rollback { to, allowSchemaMismatch? }`：目标须曾经活动过；数据库的版本取任何激活过的部署的最大 `schemaVersion`（迁移只前进），目标更低时 `E_SCHEMA_MISMATCH`，除非显式允许。回滚产生一条新部署（同一 digest），不执行迁移。
 - promote `POST /v1/apps/{draftId}/promote`：草稿当前活动部署的 digest 部署到正式 App：先对正式库 dry-run 全部待执行迁移，再正式部署。包清单 `id` 为草稿 id 时也接受（仅 promote）。
 - `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`；历史与包保留。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
