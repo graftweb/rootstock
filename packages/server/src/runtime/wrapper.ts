@@ -15,6 +15,9 @@ export const SHIM_MODULE = "__rootstock/bindings.js";
 export const WRAPPER_ENTRYPOINT = "RootstockEntry";
 /** The env key with what env.RS needs synchronously: tenantId, appId, deployment. */
 export const META_KEY = "__rootstock_meta";
+/** Messages of the platform's own limit errors (subrequests, CPU, memory), on workerd and Cloudflare. */
+export const LIMIT_ERROR = /too many subrequests|exceeded (?:its )?cpu|cpu time limit|memory limit|exceeded memory|concurrency limit exceeded/i;
+
 /** A shim for when infra provides none: env as it is. */
 export const IDENTITY_SHIM = "export function wrapEnv(env) { return env; }\n";
 
@@ -34,6 +37,7 @@ const PRINCIPAL = ${JSON.stringify(PRINCIPAL_HEADER)};
 const REQUEST_ID = ${JSON.stringify(REQUEST_ID_HEADER)};
 const META = ${JSON.stringify(META_KEY)};
 const BASE = "http://rootstock.invalid";
+const LIMIT = ${LIMIT_ERROR.toString()};
 
 let baseEnv;
 function envFor(raw, rs) {
@@ -81,6 +85,7 @@ function errorResponse(code, status, message, requestId, detail) {
 function failure(e, requestId) {
   if (e && typeof e.toResponse === "function") return e.toResponse(requestId);
   const message = e instanceof Error ? e.message : String(e);
+  if (LIMIT.test(message)) return errorResponse("E_LIMIT_EXCEEDED", 503, "the app's worker exceeded a platform limit", requestId, { cause: message });
   return errorResponse("E_INTERNAL", 500, "the app's worker threw an exception", requestId, { cause: message });
 }
 
