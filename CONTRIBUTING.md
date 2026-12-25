@@ -22,3 +22,7 @@ npm run test:e2e    # the examples in Chromium (examples/e2e; first: npx playwri
 - Commit messages: `type(scope): summary` (`feat(server): …`, `fix(auth): …`, `docs(design): …`).
 - Code, comments and documents describe the code and its reasons; they do not refer to issue trackers, chat threads or people.
 - A change of behavior updates `docs/design` in the same pull request.
+
+## Releases
+
+See [docs/contributing/release.md](docs/contributing/release.md): lockstep versions, the release scripts in `scripts/release/` and the workflows.

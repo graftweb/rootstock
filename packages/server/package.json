@@ -15,6 +15,8 @@
     "url": "git+https://github.com/graftweb/rootstock.git",
     "directory": "packages/server"
   },
+  "homepage": "https://github.com/graftweb/rootstock/tree/main/packages/server#readme",
+  "bugs": "https://github.com/graftweb/rootstock/issues",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -37,7 +39,7 @@
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs"
   },
   "dependencies": {
-    "@graftweb/rootstock-protocol": "0.0.0"
+    "@graftweb/rootstock-protocol": "^0.0.0"
   },
   "publishConfig": {
     "access": "public"
