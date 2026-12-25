@@ -44,9 +44,10 @@ The host backend is trusted with its tenant: it is the administrator, the source
 
 ## Known limits
 
-- **CPU time is not enforced** by the open-source `workerd` nor by Cloudflare's Worker Loader: an endless loop in an app worker runs until the gateway's wall-clock timeout, and on a self-hosted `workerd` it can hold up the process. Run self-hosted deployments under a supervisor that restarts the process, and limit where apps come from.
+- **CPU time is not enforced** by the open-source `workerd` nor by Cloudflare's Worker Loader: an endless loop in an app worker runs until the gateway's wall-clock timeout, and on a self-hosted `workerd` it can hold up the process. The timeout does not stop the worker, and it does not cover SQL: an unbounded query (a recursive `WITH` without a limit, for example) runs inside the binding's Durable Object. On Cloudflare the Durable Object's own CPU limit ends it; a self-hosted `workerd` is one process for every tenant, so such a query stalls all of them. Run self-hosted deployments under an external watchdog that restarts the process when it stops answering, and limit where apps come from.
+- **SQL quotas are soft**: the quota is checked before each write, so one statement can take a database past its quota; the next write then fails with `E_QUOTA`.
 - **Fan-out**: Cloudflare limits how many dynamic workers one request may have in flight at once; a worker that calls many apps in parallel can hit it.
 - **Rate limits are per isolate**: they bound bursts, not a tenant's total across a fleet.
-- **Revocation timing** is immediate for grants, consents and user revocations (they are read on every request); a key removed from a `jwksUri` keeps working until the five-minute cache expires.
+- **Revocation timing**: consents and user revocations are read on every request; a changed grant reaches bindings and egress within seconds (each isolate caches an app's permissions for up to 5 s); a key removed from a `jwksUri` keeps working until the five-minute cache expires.
 - **A static admin key never expires** and acts for its tenant everywhere, including app paths.
 - **Origin of front ends**: Rootstock cannot tell a front end's origin; a token taken from a browser is usable by whoever holds it until it expires. Graft's proxy keeps tokens out of apps altogether.
