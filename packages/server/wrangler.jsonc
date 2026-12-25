@@ -22,7 +22,9 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RegistryObject", "AuthObject", "SqlObject", "KvObject", "AppStateObject"] }
   ],
-  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }]
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }],
+  // Workers on Cloudflare cannot reach private networks, so granted egress may use fetch() directly.
+  "vars": { "ROOTSTOCK_EGRESS": "direct" }
   // ROOTSTOCK_URL is passed at deploy time (--var); ROOTSTOCK_KEK and ROOTSTOCK_OPERATOR_KEY are
   // secrets; ROOTSTOCK_ADMIN_KEYS is an optional secret.
 }
