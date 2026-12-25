@@ -7,11 +7,12 @@
     "packages/host",
     "packages/server",
     "packages/cli",
-    "packages/graft"
+    "packages/graft",
+    "packages/conformance"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json && tsc -p packages/conformance/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest"
   },

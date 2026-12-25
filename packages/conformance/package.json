@@ -1,0 +1,16 @@
+{
+  "name": "@graftweb/rootstock-conformance",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Conformance tests: the same fixtures on workerd and on Cloudflare, plus a platform probe",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "probe:dev": "wrangler dev -c probe/wrangler.jsonc",
+    "probe:deploy": "wrangler deploy -c probe/wrangler.jsonc"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "wrangler": "^4.177.0"
+  }
+}

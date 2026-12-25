@@ -1,0 +1,12 @@
+{
+  // Platform probe. Deploy with: npx wrangler deploy -c packages/conformance/probe/wrangler.jsonc
+  "$schema": "../../../node_modules/wrangler/config-schema.json",
+  "name": "rootstock-probe",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": { "bindings": [{ "name": "STORE", "class_name": "Store" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Store"] }],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-probe" }]
+}

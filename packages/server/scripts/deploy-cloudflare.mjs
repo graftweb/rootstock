@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+/*
+ * Deploys the platform worker to the Cloudflare account wrangler is logged in to.
+ *
+ *   node packages/server/scripts/deploy-cloudflare.mjs --url https://rootstock.example.com [options]
+ *
+ *   --url URL        public base URL of the gateway (ROOTSTOCK_URL, also the token issuer); required
+ *   --name NAME      worker name (default: "name" in wrangler.jsonc)
+ *   --domain HOST    attach a custom domain (repeatable)
+ *   --no-build       deploy the existing dist/worker.js
+ *   --dry-run        build and validate, upload nothing
+ *
+ * Secrets that the worker does not have yet are generated: ROOTSTOCK_KEK (32 random bytes) and
+ * ROOTSTOCK_OPERATOR_KEY. Their values are written once to .rootstock/cloudflare-<name>.secrets.json
+ * (mode 0600) next to the repository root. Keep the KEK: losing it makes every stored secret and
+ * signing key unreadable. Existing secrets are never replaced.
+ */
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+
+const serverDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const repoDir = resolve(serverDir, "../..");
+const configPath = join(serverDir, "wrangler.jsonc");
+
+const { values: args } = parseArgs({
+  options: {
+    url: { type: "string" },
+    name: { type: "string" },
+    domain: { type: "string", multiple: true },
+    "no-build": { type: "boolean", default: false },
+    "dry-run": { type: "boolean", default: false },
+  },
+});
+
+function fail(message) {
+  console.error(`deploy-cloudflare: ${message}`);
+  process.exit(1);
+}
+
+function run(cmd, cmdArgs, { capture = false, allowFailure = false } = {}) {
+  const r = spawnSync(cmd, cmdArgs, { cwd: serverDir, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit", encoding: "utf8" });
+  if (r.status !== 0 && !allowFailure) {
+    if (capture) process.stderr.write(r.stderr ?? "");
+    fail(`${cmd} ${cmdArgs.join(" ")} exited with ${r.status}`);
+  }
+  return r;
+}
+
+const wrangler = (cmdArgs, options) => run("npx", ["--no-install", "wrangler", ...cmdArgs, "-c", configPath], options);
+
+if (!args.url) fail("--url is required (the public base URL of the gateway)");
+let url;
+try {
+  url = new URL(args.url);
+} catch {
+  fail(`--url is not a URL: ${args.url}`);
+}
+if (url.protocol !== "https:" && url.hostname !== "localhost") fail("--url must be https");
+const rootstockUrl = url.origin + url.pathname.replace(/\/+$/, "");
+
+const config = readFileSync(configPath, "utf8");
+const name = args.name ?? /"name"\s*:\s*"([^"]+)"/.exec(config)?.[1];
+const bucket = /"bucket_name"\s*:\s*"([^"]+)"/.exec(config)?.[1];
+if (!name || !bucket) fail("cannot read name and bucket_name from wrangler.jsonc");
+
+if (!args["no-build"]) run("npm", ["run", "build", "-w", "packages/protocol", "-w", "packages/server"]);
+if (!existsSync(join(serverDir, "dist/worker.js"))) fail("dist/worker.js is missing; build the server first");
+
+const deployArgs = ["deploy", "--name", name, "--var", `ROOTSTOCK_URL:${rootstockUrl}`];
+for (const domain of args.domain ?? []) deployArgs.push("--domain", domain);
+
+if (args["dry-run"]) {
+  wrangler([...deployArgs, "--dry-run"]);
+  process.exit(0);
+}
+
+// R2 bucket: create when missing.
+if (wrangler(["r2", "bucket", "info", bucket], { capture: true, allowFailure: true }).status !== 0) wrangler(["r2", "bucket", "create", bucket]);
+
+// Secrets: generate the ones the worker does not have yet (a first deploy has none).
+const listed = wrangler(["secret", "list", "--name", name, "--format", "json"], { capture: true, allowFailure: true });
+let existing = [];
+if (listed.status === 0) {
+  try {
+    existing = JSON.parse(listed.stdout).map((s) => s.name);
+  } catch {
+    fail("cannot parse wrangler secret list output");
+  }
+}
+const generated = {};
+if (!existing.includes("ROOTSTOCK_KEK")) generated.ROOTSTOCK_KEK = randomBytes(32).toString("base64");
+if (!existing.includes("ROOTSTOCK_OPERATOR_KEY")) generated.ROOTSTOCK_OPERATOR_KEY = "rso_" + randomBytes(24).toString("base64url");
+
+let tmp;
+if (Object.keys(generated).length > 0) {
+  const keep = join(repoDir, ".rootstock", `cloudflare-${name}.secrets.json`);
+  if (existsSync(keep)) fail(`${keep} exists but the worker lacks those secrets; upload them with wrangler secret bulk, or move the file away`);
+  mkdirSync(dirname(keep), { recursive: true });
+  writeFileSync(keep, JSON.stringify(generated, null, 2) + "\n", { mode: 0o600 });
+  chmodSync(keep, 0o600);
+  tmp = mkdtempSync(join(tmpdir(), "rootstock-"));
+  const secretsFile = join(tmp, "secrets.json");
+  writeFileSync(secretsFile, JSON.stringify(generated), { mode: 0o600 });
+  deployArgs.push("--secrets-file", secretsFile);
+  console.log(`Generated ${Object.keys(generated).join(", ")}; saved to ${keep}. Back up ROOTSTOCK_KEK.`);
+}
+
+try {
+  wrangler(deployArgs);
+} finally {
+  if (tmp) rmSync(tmp, { recursive: true, force: true });
+}
+console.log(`Rootstock deployed: ${rootstockUrl}`);

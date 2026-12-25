@@ -1,0 +1,28 @@
+{
+  // The platform worker on Cloudflare. Deploy with scripts/deploy-cloudflare.mjs, which builds
+  // dist/worker.js (the same bundle workerd runs), creates the R2 bucket, generates missing
+  // secrets and passes ROOTSTOCK_URL. Binding and class names must match src/env.ts.
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "rootstock",
+  "main": "dist/worker.js",
+  "no_bundle": true,
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "REGISTRY", "class_name": "RegistryObject" },
+      { "name": "AUTH", "class_name": "AuthObject" },
+      { "name": "SQL", "class_name": "SqlObject" },
+      { "name": "KV", "class_name": "KvObject" },
+      { "name": "APPSTATE", "class_name": "AppStateObject" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RegistryObject", "AuthObject", "SqlObject", "KvObject", "AppStateObject"] }
+  ],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }]
+  // ROOTSTOCK_URL is passed at deploy time (--var); ROOTSTOCK_KEK and ROOTSTOCK_OPERATOR_KEY are
+  // secrets; ROOTSTOCK_ADMIN_KEYS is an optional secret.
+}
