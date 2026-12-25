@@ -82,7 +82,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     return capture(() => {
       const statement = checkSingle(query.sql);
       this.checkQuota(statement, quota);
-      const result = this.run(query.sql, query.params ?? []);
+      const result = this.run(query.sql, query.params ?? [], statement);
       return shape(query, result);
     });
   }
@@ -96,7 +96,8 @@ export class SqlObject extends DurableObject<PlatformEnv> {
         return this.ctx.storage.transactionSync(() =>
           queries.map((q, i) => {
             index = i;
-            return this.run(q.sql, q.params ?? []);
+            const { results, meta } = this.run(q.sql, q.params ?? [], statements[i]!);
+            return { results, meta, success: true };
           }),
         );
       } catch (error) {
@@ -218,7 +219,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     }
   }
 
-  private run(sql: string, params: SqlValue[]): SqlResult<Record<string, SqlValue>> & { columns: string[]; rows: SqlValue[][] } {
+  private run(sql: string, params: SqlValue[], statement: Statement): SqlResult<Record<string, SqlValue>> & { columns: string[]; rows: SqlValue[][] } {
     const started = Date.now();
     let cursor: SqlStorageCursor<Record<string, SqlStorageValue>>;
     let rows: SqlValue[][];
@@ -237,7 +238,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       columns,
       rows,
       meta: {
-        changes: cursor.rowsWritten > 0 ? status.changes : 0,
+        changes: DML.has(statement.keyword) || (statement.keyword === "WITH" && statement.writes) ? status.changes : 0,
         lastRowId: status.last,
         rowsRead: cursor.rowsRead,
         rowsWritten: cursor.rowsWritten,
@@ -265,6 +266,9 @@ export class SqlObject extends DurableObject<PlatformEnv> {
 }
 
 class RollbackSignal {}
+
+/** Statements whose changes() count is theirs. */
+const DML = new Set(["INSERT", "UPDATE", "DELETE", "REPLACE"]);
 
 function shape(query: SqlQuery, result: ReturnType<SqlObject["run"]>): unknown {
   switch (query.mode) {

@@ -63,6 +63,8 @@ export default {
         out.deleted = await kv.get("n");
         out.ttl = await error(() => kv.put("t", "v", { ttlSeconds: 5 }));
         out.emptyKey = await error(() => kv.put("", "v"));
+        out.small = await error(() => env.SMALL.put("big", "x".repeat(4096)));
+        out.smallOk = await error(() => env.SMALL.put("ok", "x"));
         return json(out);
       }
       case "/blob": {
@@ -142,6 +144,7 @@ const manifest = {
   resources: {
     DB: { type: "sql", migrations: "migrations/" },
     CACHE: { type: "kv" },
+    SMALL: { type: "kv", quota: "1KiB" },
     FILES: { type: "blob" },
     JOBS: { type: "queue", maxRetries: 1 },
     SHARED: { type: "kv", shared: "acme.crm/contacts", access: "rw" },
@@ -186,8 +189,10 @@ afterAll(async () => {
 });
 
 describe("infra in workerd", () => {
-  it("refuses to load without a required secret, then injects secrets and vars", { timeout: 20_000 }, async () => {
-    expect((await post("/install", { manifest, code: APP, migrations })).status).toBe(200);
+  it("refuses to deploy or load without a required secret, then injects secrets and vars", { timeout: 20_000 }, async () => {
+    const refused = await post("/install", { manifest, code: APP, migrations });
+    expect(((await refused.json()) as any).error.code).toBe("E_SECRET_MISSING");
+    expect((await post("/install", { manifest, code: APP, migrations, skipPrepare: true })).status).toBe(200);
     const missing = await getJson("/app/env");
     expect(missing.error.code).toBe("E_SECRET_MISSING");
     const set = await put("/admin/secrets/API_KEY", { value: "s3cret" });
@@ -198,7 +203,7 @@ describe("infra in workerd", () => {
     const env = await eventually(() => getJson("/app/env"), (v) => v.API_KEY === "s3cret");
     expect(env.MODE).toBe("test");
     expect(env.API_KEY).toBe("s3cret");
-    expect(env.has).toEqual(["API_KEY", "CACHE", "DB", "FILES", "JOBS", "MODE"]);
+    expect(env.has).toEqual(["API_KEY", "CACHE", "DB", "FILES", "JOBS", "MODE", "SMALL"]);
     expect(env.resources.SHARED.granted).toBe(false);
   });
 
@@ -254,6 +259,8 @@ describe("infra in workerd", () => {
     expect(out.deleted).toBeNull();
     expect(out.ttl.code).toBe("E_INVALID_REQUEST");
     expect(out.emptyKey.code).toBe("E_INVALID_REQUEST");
+    expect(out.small.code).toBe("E_QUOTA");
+    expect(out.smallOk).toBeNull();
   });
 
   it("stores blobs with ranges, conditions and delimiters", async () => {
@@ -315,7 +322,9 @@ describe("infra in workerd", () => {
 
   it("reports usage and exports the app's data as a ZIP", async () => {
     const usage = await getJson("/admin/usage");
-    expect(usage.resources.DB).toMatchObject({ type: "sql", quota: 100 * 1024 * 1024 });
+    // Four undecided storage resources share the default 100 MiB; SMALL asked for less.
+    expect(usage.resources.DB).toMatchObject({ type: "sql", quota: Math.floor((100 * 1024 * 1024) / 4) });
+    expect(usage.resources.SMALL).toMatchObject({ type: "kv", quota: 1024 });
     expect(usage.resources.DB.bytes).toBeGreaterThan(0);
     expect(usage.resources.FILES).toMatchObject({ type: "blob", objects: 1, bytes: 3 });
     expect(usage.resources.JOBS).toEqual({ type: "queue", backlog: 0 });
