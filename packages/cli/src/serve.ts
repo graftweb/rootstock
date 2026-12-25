@@ -22,18 +22,23 @@ import { admin, adminClient, deploy } from "./deploy.js";
 import { CliError, formatIssues } from "./report.js";
 
 /** @graftweb/rootstock-server/workerd */
+interface WorkerdOptions {
+  port: number;
+  host?: string;
+  dataDir: string;
+  /** The directory of the configuration file: embed paths are relative to it. */
+  configDir: string;
+  blobDir?: string;
+  url: string;
+  kek: string;
+  adminKeys?: string;
+  operatorKey?: string;
+  workerScript: string;
+}
 interface ServerWorkerd {
-  workerdConfig(opts: {
-    port: number;
-    host?: string;
-    dataDir: string;
-    blobDir?: string;
-    url: string;
-    kek: string;
-    adminKeys?: string;
-    operatorKey?: string;
-    workerScript: string;
-  }): string;
+  workerdConfig(opts: WorkerdOptions): string;
+  /** Directories workerd needs to exist before it starts. */
+  workerdDirectories(opts: WorkerdOptions): string[];
 }
 
 async function importOptional<T>(specifier: string, what: string): Promise<T> {
@@ -79,24 +84,18 @@ export async function startWorkerd(o: ServeOptions): Promise<Running> {
   await mkdir(o.dataDir, { recursive: true });
   const kek = process.env.ROOTSTOCK_KEK ?? (await persisted(join(o.dataDir, "kek"), () => randomBytes(32).toString("base64")));
   const operatorKey = o.operatorKey ?? process.env.ROOTSTOCK_OPERATOR_KEY ?? (await persisted(join(o.dataDir, "operator-key"), () => "op_" + randomBytes(24).toString("base64url")));
-  const config = server.workerdConfig({
-    port: o.port,
-    host: o.host,
-    dataDir: resolve(o.dataDir),
-    url: o.url,
-    kek,
-    operatorKey,
-    workerScript,
-    ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}),
-  });
-  const configFile = join(o.dataDir, "workerd.capnp");
-  await writeFile(configFile, config);
+  const dataDir = resolve(o.dataDir);
+  const opts: WorkerdOptions = { port: o.port, host: o.host, dataDir, configDir: dataDir, url: o.url, kek, operatorKey, workerScript, ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}) };
+  for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
+  const configFile = join(dataDir, "workerd.capnp");
+  await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
   const child = spawn(workerdBin, ["serve", configFile, "--experimental"], { stdio: o.quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
   const exited = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 1)));
   const until = Date.now() + 15_000;
   for (;;) {
-    const up = await fetch(o.url.replace(/\/+$/, "") + "/.well-known/jwks.json").then(
-      () => true,
+    const h = o.host === "0.0.0.0" || o.host === "::" ? "127.0.0.1" : o.host.includes(":") ? "[" + o.host + "]" : o.host;
+    const up = await fetch("http://" + h + ":" + o.port + "/").then(
+      async (r) => ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1,
       () => false,
     );
     if (up) break;
