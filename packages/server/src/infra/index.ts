@@ -1,0 +1,351 @@
+import {
+  isAppId,
+  RootstockError,
+  type AppUsage,
+  type ResourceDecision,
+  type ResourceRequest,
+  type ResourceState,
+  type RootstockManifest,
+} from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "../env.js";
+import type { Infra, InfraDeps } from "../internal.js";
+import type { ActiveConfig } from "./appstate.js";
+import { QUEUE_LIMITS } from "./appstate.js";
+import { checkTimeZone, parseCron } from "./cron.js";
+import { fingerprint, openSecret, sealSecret } from "./crypto.js";
+import { exportApp } from "./export.js";
+import { BINDING_PATTERN, checkBinding, checkSharedName, type ResourceType } from "./names.js";
+import { ownKv, ownSql } from "./objects.js";
+import { appState, cached, DEFAULT_QUOTA, decisionFor, invalidate, permissions, sharedAccess, type BindingProps } from "./policy.js";
+import { unwrap } from "./result.js";
+import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
+
+export { SqlObject } from "./sql.js";
+export { KvObject } from "./kv.js";
+export { AppStateObject } from "./appstate.js";
+export { SqlBinding, KvBinding, BlobBinding, QueueBinding } from "./bindings.js";
+export { BINDINGS_SHIM_MODULE, BINDINGS_SHIM_SOURCE, BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
+
+/** Largest secret value. */
+export const MAX_SECRET_BYTES = 64 * 1024;
+
+const ENTRYPOINTS: Record<ResourceType, string> = { sql: "SqlBinding", kv: "KvBinding", blob: "BlobBinding", queue: "QueueBinding" };
+
+interface ResolvedResource {
+  binding: string;
+  type: ResourceType;
+  shared?: { name: string; access: "r" | "rw" };
+  request: ResourceRequest;
+}
+
+function resources(manifest: RootstockManifest): ResolvedResource[] {
+  return Object.entries(manifest.resources ?? {}).map(([binding, request]) => {
+    checkBinding(binding);
+    const shared = "shared" in request && request.shared !== undefined ? { name: request.shared, access: request.access } : undefined;
+    if (shared) {
+      checkSharedName(shared.name);
+      if (shared.access !== "r" && shared.access !== "rw") throw new RootstockError("E_MANIFEST_INVALID", `${binding}: access must be "r" or "rw"`);
+    }
+    return { binding, type: request.type, request, ...(shared ? { shared } : {}) };
+  });
+}
+
+/**
+ * The infra parts of a manifest a deployment should be refused for: binding, secret and var
+ * names, shared names, cron expressions and time zones. Control and the CLI call it before upload.
+ */
+export function checkManifestInfra(manifest: RootstockManifest): void {
+  const names = new Set<string>();
+  const claim = (name: string, what: string) => {
+    if (!BINDING_PATTERN.test(name) || name === "RS" || name.startsWith("__rootstock")) {
+      throw new RootstockError("E_MANIFEST_INVALID", `invalid ${what} name ${JSON.stringify(name)}`, { name });
+    }
+    if (names.has(name)) throw new RootstockError("E_MANIFEST_INVALID", `${name} is used twice in env`, { name });
+    names.add(name);
+  };
+  for (const r of resources(manifest)) claim(r.binding, "binding");
+  for (const s of manifest.secrets ?? []) claim(s.name, "secret");
+  for (const name of Object.keys(manifest.vars ?? {})) claim(name, "var");
+  const schedules = new Set<string>();
+  for (const s of manifest.schedules ?? []) {
+    if (!s.name || schedules.has(s.name)) throw new RootstockError("E_MANIFEST_INVALID", `schedule names must be unique and non-empty`, { schedule: s.name });
+    schedules.add(s.name);
+    parseCron(s.cron);
+    checkTimeZone(s.timezone ?? "UTC");
+  }
+}
+
+function activeConfig(manifest: RootstockManifest): ActiveConfig {
+  checkManifestInfra(manifest);
+  const list = resources(manifest);
+  return {
+    resources: list.map((r) => ({ binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared.name, access: r.shared.access } : {}) })),
+    queues: list
+      .filter((r) => r.request.type === "queue")
+      .map((r) => {
+        const q = r.request as Extract<ResourceRequest, { type: "queue" }>;
+        return { binding: r.binding, maxRetries: q.maxRetries ?? QUEUE_LIMITS.defaultMaxRetries, deadLetter: q.deadLetter ?? true };
+      }),
+    schedules: (manifest.schedules ?? []).map((s) => ({ name: s.name, cron: s.cron, timezone: s.timezone ?? "UTC" })),
+  };
+}
+
+export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
+  const sqlObject = (tenantId: string, appId: string, binding: string) => ownSql(env, tenantId, appId, binding);
+  const kvObject = (tenantId: string, appId: string, type: "kv" | "blob", binding: string) => ownKv(env, tenantId, appId, type, binding);
+
+  async function grantDigest(tenantId: string, appId: string): Promise<string> {
+    const granted = await permissions(env, deps, tenantId, appId);
+    return granted
+      .filter((p) => p.resource.startsWith("infra:"))
+      .map((p) => `${p.resource}#${[...p.access].sort().join("")}`)
+      .sort()
+      .join(",");
+  }
+
+  const infra: Infra = {
+    async appEnv(tenantId, appId, manifest, ctx) {
+      checkManifestInfra(manifest);
+      const stub = appState(env, tenantId, appId);
+      const state = unwrap(await stub.snapshot());
+      const list = resources(manifest);
+      const granted = list.some((r) => r.shared) ? await permissions(env, deps, tenantId, appId) : [];
+      const out: Record<string, unknown> = {};
+      const kinds: Record<string, ResourceType> = {};
+      const decisions: Record<string, { granted: boolean; reason?: string }> = {};
+      for (const r of list) {
+        const decision = decisionFor(state, r.binding);
+        let ok = decision?.granted ?? true;
+        let reason = decision?.reason;
+        if (ok && r.shared && !sharedAccess(granted, r.type as "kv" | "blob", r.shared.name, r.shared.access)) {
+          ok = false;
+          reason ??= `infra:${r.type}:${r.shared.name} is not granted`;
+        }
+        decisions[r.binding] = { granted: ok, ...(reason !== undefined ? { reason } : {}) };
+        if (!ok) continue;
+        const factory = ctx.exports[ENTRYPOINTS[r.type]] as ((options: { props: BindingProps }) => unknown) | undefined;
+        if (typeof factory !== "function") throw new RootstockError("E_INTERNAL", `the platform worker does not export ${ENTRYPOINTS[r.type]}`);
+        out[r.binding] = factory({ props: { tenantId, appId, binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared } : {}) } });
+        kinds[r.binding] = r.type;
+      }
+      const sealed = new Map(unwrap(await stub.secretsSealed()).map((s) => [s.name, s.sealed]));
+      const missing: string[] = [];
+      for (const s of manifest.secrets ?? []) {
+        const value = sealed.get(s.name);
+        if (value) out[s.name] = await openSecret(env.ROOTSTOCK_KEK, tenantId, appId, s.name, value);
+        else if (s.required) missing.push(s.name);
+      }
+      if (missing.length > 0) throw new RootstockError("E_SECRET_MISSING", `required secrets not set: ${missing.join(", ")}`, { secrets: missing });
+      for (const [name, value] of Object.entries(manifest.vars ?? {})) out[name] = String(value);
+      out[BINDINGS_KEY] = kinds;
+      out[RESOURCES_KEY] = decisions;
+      return out;
+    },
+
+    envRevision(tenantId, appId) {
+      return cached(`revision:${tenantId}:${appId}`, async () => {
+        const state = unwrap(await appState(env, tenantId, appId).snapshot());
+        const shared = state.active?.resources.some((r) => r.shared) ? await grantDigest(tenantId, appId) : "";
+        if (!shared) return String(state.revision);
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(shared)));
+        return `${state.revision}-${[...digest.slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+      });
+    },
+
+    async migrate(tenantId, appId, binding, migrations, options = {}) {
+      checkBinding(binding);
+      const outcome = unwrap(await sqlObject(tenantId, appId, binding).migrate(migrations, options));
+      return { schemaVersion: outcome.schemaVersion, applied: outcome.applied };
+    },
+
+    async activate(tenantId, appId, manifest) {
+      unwrap(await appState(env, tenantId, appId).activate({ tenantId, appId }, activeConfig(manifest)));
+      invalidate(tenantId, appId);
+    },
+
+    async uninstall(tenantId, appId) {
+      unwrap(await appState(env, tenantId, appId).uninstall());
+      invalidate(tenantId, appId);
+    },
+
+    async handle(request, url, tenantId) {
+      const match = /^\/v1\/apps\/([^/]+)\/(resources|secrets|queues|schedules|usage|export)(?:\/(.*))?$/.exec(url.pathname);
+      if (!match) return undefined;
+      const appId = decodeURIComponent(match[1]!);
+      const section = match[2]!;
+      const rest = match[3] === undefined ? [] : match[3].split("/").map(decodeURIComponent);
+      if (!isAppId(appId)) throw new RootstockError("E_NOT_FOUND", `invalid app id ${appId}`);
+      const method = request.method.toUpperCase();
+      const stub = appState(env, tenantId, appId);
+      const notFound = () => new RootstockError("E_NOT_FOUND", `no such endpoint: ${method} ${url.pathname}`);
+
+      if (section === "resources" && rest.length === 0) {
+        if (method === "GET") return Response.json(await resourceStates(tenantId, appId));
+        if (method === "PUT") {
+          const decisions = parseDecisions(await readJson(request));
+          unwrap(await stub.setDecisions({ tenantId, appId }, decisions));
+          invalidate(tenantId, appId);
+          return Response.json(await resourceStates(tenantId, appId));
+        }
+        throw notFound();
+      }
+
+      if (section === "secrets") {
+        if (rest.length === 0 && method === "GET") return Response.json(unwrap(await stub.secretList()));
+        if (rest.length !== 1) throw notFound();
+        const name = rest[0]!;
+        if (!BINDING_PATTERN.test(name)) throw new RootstockError("E_INVALID_REQUEST", `invalid secret name ${name}`);
+        if (method === "GET") {
+          const info = unwrap(await stub.secretList()).find((s) => s.name === name);
+          return Response.json(info ?? { name, set: false });
+        }
+        if (method === "PUT") {
+          const body = (await readJson(request)) as { value?: unknown };
+          if (typeof body?.value !== "string") throw new RootstockError("E_INVALID_REQUEST", "the body must be { \"value\": \"…\" }");
+          if (new TextEncoder().encode(body.value).byteLength > MAX_SECRET_BYTES) {
+            throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a secret is at most ${MAX_SECRET_BYTES} bytes`);
+          }
+          const sealed = await sealSecret(env.ROOTSTOCK_KEK, tenantId, appId, name, body.value);
+          const info = unwrap(await stub.secretPut({ tenantId, appId }, name, sealed, await fingerprint(env.ROOTSTOCK_KEK, tenantId, body.value)));
+          invalidate(tenantId, appId);
+          return Response.json(info);
+        }
+        if (method === "DELETE") {
+          const deleted = unwrap(await stub.secretDelete(name));
+          invalidate(tenantId, appId);
+          if (!deleted) throw new RootstockError("E_NOT_FOUND", `secret ${name} is not set`);
+          return new Response(null, { status: 204 });
+        }
+        throw notFound();
+      }
+
+      if (section === "queues") {
+        if (rest.length === 0 && method === "GET") return Response.json(unwrap(await stub.queues()));
+        if (rest.length >= 2 && rest[1] === "dead-letter") {
+          const binding = rest[0]!;
+          if (rest.length === 2 && method === "GET") {
+            const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 100) || 100, 1), 1000);
+            return Response.json(unwrap(await stub.deadLetters(binding, limit, url.searchParams.get("cursor") ?? undefined)));
+          }
+          const ids = await optionalIds(request);
+          if (rest.length === 3 && rest[2] === "replay" && method === "POST") return Response.json({ replayed: unwrap(await stub.replay(binding, ids)) });
+          if (rest.length === 2 && method === "DELETE") return Response.json({ deleted: unwrap(await stub.purge(binding, ids)) });
+        }
+        throw notFound();
+      }
+
+      if (section === "schedules" && rest.length === 0 && method === "GET") return Response.json(unwrap(await stub.schedules()));
+      if (section === "usage" && rest.length === 0 && method === "GET") return Response.json(await usage(tenantId, appId));
+      if (section === "export" && rest.length === 0 && method === "GET") {
+        const state = unwrap(await stub.snapshot());
+        const secrets = unwrap(await stub.secretList()).map((s) => s.name);
+        return new Response(exportApp(env, tenantId, appId, state.active?.resources ?? [], secrets), {
+          headers: {
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="${appId}.rsdata.zip"`,
+          },
+        });
+      }
+      throw notFound();
+    },
+  };
+
+  async function resourceStates(tenantId: string, appId: string): Promise<ResourceState[]> {
+    const state = unwrap(await appState(env, tenantId, appId).snapshot());
+    const listed = state.active?.resources ?? [];
+    const granted = listed.some((r) => r.shared) ? await permissions(env, deps, tenantId, appId) : [];
+    const states: ResourceState[] = listed.map((r) => {
+      const decision = decisionFor(state, r.binding);
+      const sharedOk = r.shared ? sharedAccess(granted, r.type as "kv" | "blob", r.shared, r.access ?? "r") : undefined;
+      const ok = (decision?.granted ?? true) && (!r.shared || sharedOk !== undefined);
+      return {
+        binding: r.binding,
+        type: r.type,
+        ...(r.shared ? { shared: `infra:${r.type}:${r.shared}`, access: decision?.access === "r" ? "r" : (sharedOk ?? r.access) } : {}),
+        granted: ok,
+        ...(r.type !== "queue" ? { quota: decision?.quota ?? DEFAULT_QUOTA } : {}),
+        ...(decision?.reason !== undefined ? { reason: decision.reason } : {}),
+        decided: decision !== undefined,
+      };
+    });
+    for (const d of state.decisions) {
+      if (!listed.some((r) => r.binding === d.binding)) {
+        states.push({ binding: d.binding, type: "kv", granted: d.granted, ...(d.quota !== undefined ? { quota: d.quota } : {}), decided: true });
+      }
+    }
+    return states;
+  }
+
+  async function usage(tenantId: string, appId: string): Promise<AppUsage> {
+    const stub = appState(env, tenantId, appId);
+    const state = unwrap(await stub.snapshot());
+    const queues = unwrap(await stub.queues());
+    const out: AppUsage = { appId, resources: {} };
+    await Promise.all(
+      (state.active?.resources ?? [])
+        .filter((r) => !r.shared)
+        .map(async (r) => {
+          const quota = decisionFor(state, r.binding)?.quota ?? DEFAULT_QUOTA;
+          if (r.type === "sql") {
+            const u = unwrap(await sqlObject(tenantId, appId, r.binding).usage());
+            out.resources[r.binding] = { type: "sql", bytes: u.bytes, quota, reads: u.rowsRead, writes: u.rowsWritten };
+          } else if (r.type === "kv") {
+            const u = unwrap(await kvObject(tenantId, appId, "kv", r.binding).kvUsage());
+            out.resources[r.binding] = { type: "kv", bytes: u.bytes, quota, objects: u.keys };
+          } else if (r.type === "blob") {
+            const u = unwrap(await kvObject(tenantId, appId, "blob", r.binding).blobUsage());
+            out.resources[r.binding] = { type: "blob", bytes: u.bytes, quota, objects: u.objects };
+          } else {
+            out.resources[r.binding] = { type: "queue", backlog: queues.find((q) => q.binding === r.binding)?.backlog ?? 0 };
+          }
+        }),
+    );
+    return out;
+  }
+
+  return infra;
+}
+
+async function readJson(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch {
+    throw new RootstockError("E_INVALID_REQUEST", "the body must be JSON");
+  }
+}
+
+async function optionalIds(request: Request): Promise<string[] | undefined> {
+  const text = await request.text();
+  if (!text) return undefined;
+  let body: { ids?: unknown };
+  try {
+    body = JSON.parse(text) as { ids?: unknown };
+  } catch {
+    throw new RootstockError("E_INVALID_REQUEST", "the body must be JSON");
+  }
+  if (body.ids === undefined) return undefined;
+  if (!Array.isArray(body.ids) || !body.ids.every((id) => typeof id === "string")) throw new RootstockError("E_INVALID_REQUEST", "ids must be strings");
+  return body.ids as string[];
+}
+
+function parseDecisions(body: unknown): ResourceDecision[] {
+  if (!Array.isArray(body)) throw new RootstockError("E_INVALID_REQUEST", "the body must be an array of ResourceDecision");
+  const seen = new Set<string>();
+  return body.map((d: Partial<ResourceDecision>, i) => {
+    const issue = (what: string) => new RootstockError("E_INVALID_REQUEST", `decision ${i}: ${what}`, { index: i });
+    if (typeof d?.binding !== "string" || !BINDING_PATTERN.test(d.binding)) throw issue("binding must be a binding name");
+    if (seen.has(d.binding)) throw issue(`${d.binding} appears twice`);
+    seen.add(d.binding);
+    if (typeof d.granted !== "boolean") throw issue("granted must be a boolean");
+    if (d.quota !== undefined && (!Number.isInteger(d.quota) || d.quota < 0)) throw issue("quota must be a non-negative integer of bytes");
+    if (d.access !== undefined && d.access !== "r" && d.access !== "rw") throw issue('access must be "r" or "rw"');
+    if (d.reason !== undefined && typeof d.reason !== "string") throw issue("reason must be a string");
+    return {
+      binding: d.binding,
+      granted: d.granted,
+      ...(d.quota !== undefined ? { quota: d.quota } : {}),
+      ...(d.access !== undefined ? { access: d.access } : {}),
+      ...(d.reason !== undefined ? { reason: d.reason } : {}),
+    };
+  });
+}

@@ -1,0 +1,99 @@
+import { RootstockError, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "../env.js";
+import type { InfraDeps } from "../internal.js";
+import { createAuth } from "../auth/index.js";
+import type { AppStateObject, AppStateSnapshot } from "./appstate.js";
+import type { ResourceType } from "./names.js";
+import { appStateObject } from "./objects.js";
+import { unwrap } from "./result.js";
+
+/*
+ * What a binding may do right now. Props fix who is calling; decisions, quotas and grants are
+ * read on every call (through a short per-isolate cache), so a change takes effect within
+ * CACHE_MS without reloading the app.
+ */
+
+export const CACHE_MS = 5000;
+/** Quota of a resource the host has not decided on (as Graft's default app storage). */
+export const DEFAULT_QUOTA = 100 * 1024 * 1024;
+
+export interface BindingProps {
+  tenantId: string;
+  appId: string;
+  binding: string;
+  type: ResourceType;
+  /** A shared resource: its name and the access the manifest asked for. */
+  shared?: { name: string; access: "r" | "rw" };
+}
+
+export interface Allowance {
+  write: boolean;
+  /** Bytes; null for no limit (queues). */
+  quota: number | null;
+}
+
+const cache = new Map<string, { expires: number; value: Promise<unknown> }>();
+
+export function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const hit = cache.get(key);
+  if (hit && hit.expires > now) return hit.value as Promise<T>;
+  const value = load();
+  cache.set(key, { expires: now + CACHE_MS, value });
+  value.catch(() => cache.delete(key));
+  if (cache.size > 10_000) for (const [k, v] of cache) if (v.expires <= now) cache.delete(k);
+  return value;
+}
+
+/** Forget cached state of an app after the admin API changed it in this isolate. */
+export function invalidate(tenantId: string, appId: string): void {
+  cache.delete(`state:${tenantId}:${appId}`);
+  cache.delete(`grant:${tenantId}:${appId}`);
+}
+
+export function appState(env: PlatformEnv, tenantId: string, appId: string): DurableObjectStub<AppStateObject> {
+  return appStateObject(env, tenantId, appId);
+}
+
+export function snapshot(env: PlatformEnv, tenantId: string, appId: string): Promise<AppStateSnapshot> {
+  return cached(`state:${tenantId}:${appId}`, async () => unwrap(await appState(env, tenantId, appId).snapshot()));
+}
+
+export function permissions(env: PlatformEnv, deps: InfraDeps, tenantId: string, appId: string): Promise<Permission[]> {
+  return cached(`grant:${tenantId}:${appId}`, () => (deps.auth ?? createAuth(env)).appPermissions(tenantId, appId));
+}
+
+/** The access a grant gives to a shared resource, capped by what the manifest asked for. */
+export function sharedAccess(granted: Permission[], type: "kv" | "blob", name: string, asked: "r" | "rw"): "r" | "rw" | undefined {
+  const resource = `infra:${type}:${name}`;
+  const access = new Set(granted.filter((p) => p.resource === resource).flatMap((p) => p.access));
+  if (!access.has("r")) return undefined;
+  return access.has("w") && asked === "rw" ? "rw" : "r";
+}
+
+export function decisionFor(state: AppStateSnapshot, binding: string): ResourceDecision | undefined {
+  return state.decisions.find((d) => d.binding === binding);
+}
+
+export async function allowance(env: PlatformEnv, deps: InfraDeps, props: BindingProps): Promise<Allowance> {
+  const state = await snapshot(env, props.tenantId, props.appId);
+  const decision = decisionFor(state, props.binding);
+  if (decision && !decision.granted) {
+    throw new RootstockError("E_FORBIDDEN", `the host has not granted ${props.binding}`, { binding: props.binding, reason: decision.reason });
+  }
+  const quota = props.type === "queue" ? null : (decision?.quota ?? DEFAULT_QUOTA);
+  if (!props.shared) return { write: true, quota };
+  const type = props.type as "kv" | "blob";
+  const access = sharedAccess(await permissions(env, deps, props.tenantId, props.appId), type, props.shared.name, props.shared.access);
+  if (!access) {
+    throw new RootstockError("E_FORBIDDEN", `infra:${type}:${props.shared.name} is not granted to this app`, { binding: props.binding });
+  }
+  const capped = decision?.access === "r" ? "r" : access;
+  return { write: capped === "rw", quota };
+}
+
+export function requireWrite(allow: Allowance, props: BindingProps): void {
+  if (!allow.write) {
+    throw new RootstockError("E_FORBIDDEN", `${props.binding} is read-only for this app`, { binding: props.binding });
+  }
+}
