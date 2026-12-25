@@ -1,0 +1,97 @@
+import { readFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { listMigrations, manifestSchema, packageDigest, schemaVersion, isPackagePath, validateManifest } from "../src/index.js";
+
+const enc = (s: string) => new TextEncoder().encode(s);
+
+const good = {
+  rootstock: 1,
+  id: "com.acme.erp.purchase-approval",
+  version: "1.4.0",
+  main: "worker/index.js",
+  compatibilityDate: "2026-12-01",
+  resources: {
+    DB: { type: "sql", migrations: "migrations/", quota: "1GB" },
+    FILES: { type: "blob", quota: "5GB" },
+    CACHE: { type: "kv" },
+    JOBS: { type: "queue", maxRetries: 5, deadLetter: true },
+    CONTACTS: { type: "kv", shared: "acme.crm/contacts", access: "r", reason: "read contacts" },
+  },
+  schedules: [{ name: "nightly-report", cron: "0 2 * * *", timezone: "Asia/Shanghai" }],
+  secrets: [{ name: "SMTP_PASSWORD", required: true }],
+  vars: { MODE: "prod" },
+  auth: {
+    scopes: { "approval.read": { description: "read", principals: ["user", "app"] } },
+    requests: { app: ["app:com.acme.mail:send"], delegate: ["app:com.acme.crm:contacts.read", "host:profile.read"], offline: true },
+    public: ["/webhooks/"],
+  },
+  egress: ["https://api.openai.com"],
+  limits: { cpuMs: 50, subrequests: 50 },
+};
+
+describe("manifest validation", () => {
+  it("accepts the full example", () => {
+    const r = validateManifest(good);
+    expect(r.issues).toEqual([]);
+    expect(r.ok).toBe(true);
+  });
+
+  it("accepts a draft id and rejects bad ids", () => {
+    expect(validateManifest({ ...good, id: "com.acme.x--draft-2" }).ok).toBe(true);
+    expect(validateManifest({ ...good, id: "com--acme" }).ok).toBe(false);
+    expect(validateManifest({ ...good, id: "Com.acme" }).ok).toBe(false);
+  });
+
+  it("reports issues with their paths", () => {
+    const r = validateManifest({
+      rootstock: 1,
+      id: "com.acme.x",
+      version: "1",
+      compatibilityDate: "2026-12-01",
+      resources: { db: { type: "sql" }, Q: { type: "queue", quota: 3 }, S: { type: "kv", shared: "a/b" } },
+      schedules: [{ name: "n", cron: "every day" }, { name: "m", cron: "0 2 * * x?" }],
+      vars: { RS: "x" },
+      extra: true,
+    });
+    expect(r.ok).toBe(false);
+    const paths = r.issues.map((i) => i.path);
+    expect(paths).toEqual(
+      expect.arrayContaining(["/version", "/resources/db", "/resources/Q/quota", "/resources/S/access", "/schedules/0/cron", "/schedules/1/cron", "/vars/RS", "/extra"]),
+    );
+  });
+
+  it("requires the core fields", () => {
+    const r = validateManifest({});
+    expect(r.issues.map((i) => i.path).sort()).toEqual(["/compatibilityDate", "/id", "/rootstock", "/version"]);
+  });
+
+  it("ships the schema file", async () => {
+    const file = JSON.parse(await readFile(new URL("../schema/rootstock.v1.json", import.meta.url), "utf8"));
+    expect(file).toEqual(JSON.parse(JSON.stringify(manifestSchema)));
+  });
+});
+
+describe("package", () => {
+  it("computes the digest from files, independent of order", async () => {
+    const a = await packageDigest([["rootstock.json", enc("{}")], ["worker/index.js", enc("export default {}")]]);
+    const b = await packageDigest([["worker/index.js", enc("export default {}")], ["rootstock.json", enc("{}")]]);
+    expect(a).toBe(b);
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    // sha256sum-compatible list: hex + two spaces + path + newline
+    const h = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc(s)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    expect(a).toBe(await h((await h("{}")) + "  rootstock.json\n" + (await h("export default {}")) + "  worker/index.js\n"));
+  });
+
+  it("rejects bad paths", async () => {
+    for (const p of ["/a", "a/../b", "a//b", "a\\b", "./a", ""]) expect(isPackagePath(p)).toBe(false);
+    await expect(packageDigest([["a", enc("")], ["a", enc("")]])).rejects.toThrow(/duplicate/);
+  });
+
+  it("lists migrations in order", () => {
+    const m = listMigrations(["migrations/0002_b.sql", "migrations/0001_a.sql", "migrations/README.md", "migrations/x/0003_c.sql", "worker/index.js"]);
+    expect(m.map((x) => x.path)).toEqual(["migrations/0001_a.sql", "migrations/0002_b.sql"]);
+    expect(schemaVersion(m)).toBe(2);
+    expect(schemaVersion([])).toBe(0);
+    expect(() => listMigrations(["migrations/0001_a.sql", "migrations/0001_b.sql"])).toThrow(/share/);
+  });
+});

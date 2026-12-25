@@ -6,3 +6,7 @@ export * from "./manifest.js";
 export * from "./bindings.js";
 export * from "./admin.js";
 export * from "./errors.js";
+export * from "./package.js";
+export { manifestSchema, MANIFEST_SCHEMA_URL } from "./schema.js";
+export { checkSchema, validateManifest } from "./validate.js";
+export type { ManifestIssue, ValidateResult } from "./validate.js";

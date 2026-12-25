@@ -1,4 +1,5 @@
 import type { AppGrant, Permission, TenantAuthPolicy, UserConsent } from "./grant.js";
+import type { ScopeDeclaration } from "./manifest.js";
 
 /*
  * The admin API the host backend calls (base: <gateway>/v1). Authentication: private_key_jwt
@@ -80,6 +81,19 @@ export interface AuthRequests {
   /** What the current grant lacks. */
   missing: { app: Permission[]; delegate: Permission[]; offline: boolean; egress: string[]; public: string[] };
   grant?: AppGrant;
+}
+
+/** GET /v1/apps/{appId}/describe: what a front end or an AI building one needs to know about the backend. */
+export interface AppDescription {
+  appId: string;
+  version: string;
+  /** The active deployment, absent when the app has none. */
+  deployment?: { id: string; digest: string; schemaVersion: number };
+  scopes: Record<string, ScopeDeclaration>;
+  /** Path prefixes served without credentials, as granted. */
+  public?: string[];
+  /** An API description the package ships (an OpenAPI document, or Markdown), if any. */
+  api?: { format: "openapi"; document: Record<string, unknown> } | { format: "markdown"; text: string };
 }
 
 export type { AppGrant, UserConsent, TenantAuthPolicy, Permission };

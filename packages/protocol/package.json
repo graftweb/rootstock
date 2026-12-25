@@ -24,14 +24,16 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./schema/rootstock.v1.json": "./schema/rootstock.v1.json"
   },
   "files": [
-    "dist"
+    "dist",
+    "schema"
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && node build-schema.mjs"
   },
   "dependencies": {},
   "publishConfig": {
