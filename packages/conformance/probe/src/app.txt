@@ -1,0 +1,47 @@
+// Fixture app loaded by the probe. Plain JS: the loader receives source text.
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    switch (url.pathname) {
+      case "/":
+        return new Response("hello from a dynamic worker");
+      case "/props": {
+        const who = await env.ECHO.whoami();
+        return Response.json({
+          who,
+          envKeys: Object.keys(env).sort(),
+          stubHasProps: env.ECHO.props !== undefined && typeof env.ECHO.props !== "function",
+          principal: request.headers.get("Rootstock-Principal"),
+        });
+      }
+      case "/net":
+        try {
+          const r = await fetch("https://example.com/");
+          return Response.json({ fetch: "allowed", status: r.status });
+        } catch (e) {
+          return Response.json({ fetch: "blocked", error: String(e) });
+        }
+      case "/egress": {
+        const r = await fetch("https://example.com/egress-check?x=1", { method: "POST", body: "ping" });
+        return Response.json({ status: r.status, body: await r.json() });
+      }
+      case "/cpu": {
+        let x = 0;
+        for (let i = 0; i < 3e8; i++) x = (x + i * 7) % 1000003;
+        return Response.json({ cpu: "finished", x });
+      }
+      case "/subrequests": {
+        let done = 0;
+        for (let i = 0; i < 10; i++) { await env.ECHO.whoami(); done++; }
+        return Response.json({ done });
+      }
+      case "/wait":
+        await env.ECHO.wait(Number(url.searchParams.get("ms") ?? "300"));
+        return new Response("waited");
+      case "/nested":
+        return Response.json({ nested: await env.NESTED.call() });
+      default:
+        return new Response("not found", { status: 404 });
+    }
+  },
+};
