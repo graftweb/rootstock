@@ -1,0 +1,60 @@
+# Error codes
+
+Every error from the gateway, the admin API and the bindings is a `RootstockError` with a stable `code`, and over HTTP the body
+
+```json
+{ "error": { "code": "E_SCOPE_NOT_GRANTED", "message": "…", "hint": "…", "detail": { }, "requestId": "…" } }
+```
+
+The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header) finds the request in the logs. The codes, statuses and hints are `ERRORS` of `@graftweb/rootstock-protocol`; `@graftweb/rootstock-host` throws `RootstockApiError` with the same `code` and the HTTP status as `httpStatus`. A `401` also carries `WWW-Authenticate: Bearer`.
+
+## Identity and authorization
+
+| Code | HTTP | When | What to do |
+|---|---|---|---|
+| `E_UNAUTHENTICATED` | 401 | No credentials, or admin/operator credentials that are unknown, expired, replayed or for no registered tenant. | Send `Authorization: Bearer` with an access token (apps), an admin JWT or key (admin API), the operator key (`/v1/tenants`). |
+| `E_TOKEN_INVALID` | 401 | An access token whose signature, issuer, audience (another app, or `host`), tenant or lifetime does not check out, or that was revoked (`POST /v1/users/{id}/revoke`); admin credentials of another tenant on an app path. | Get a new token for this app. A proxy that caches tokens should retry once with a fresh one, as `rootstockProxy` does. |
+| `E_ASSERTION_INVALID` | 400 | `POST /v1/token`: the assertion is not signed by a key of the tenant's JWKS, its issuer is unknown, `aud` is not `"rootstock"`, it expired or lives over 300 s, its `jti` was used, it is bound to another `target`, or it was signed before the user's revocation. | Sign a fresh assertion per exchange (`signAssertion` does), with a kid the tenant registered; check clocks. |
+| `E_FORBIDDEN` | 403 | Nothing is left of the target's scopes for this principal: the user's ceiling or the principal type allows none; or the tenant's policy refuses the client (anonymous, without a source app, `via: "direct"`). | Declare the scope for the right `principals`; widen the ceiling the host signs; or change the policy. |
+| `E_SCOPE_NOT_GRANTED` | 403 | The user's ceiling allowed scopes that the source or calling app's grant does not; `detail.notGranted` lists them. | The host grants them (`delegable` for users, `appPermissions` for the app itself); `GET /v1/apps/{id}/auth-requests` shows what the app asked for. |
+| `E_CONSENT_REQUIRED` | 403 | `env.RS.asUser` without the app's offline grant, or without the user's offline consent, or with one expired or older than the user's revocation. | The host records the consent (`PUT /v1/users/{userId}/consents/{appId}` with `offline: true`) and grants `offline`. |
+| `E_CHAIN_TOO_LONG` | 508 | An app-to-app request went through more than four apps. | Flatten the calls; an app should not relay a request through a long chain. |
+
+## Apps and deployments
+
+| Code | HTTP | When | What to do |
+|---|---|---|---|
+| `E_NOT_FOUND` | 404 | No such tenant, app, path, grant, consent or secret; the tenant has no `hostUrl` for `env.RS.host()`. | Check the ids; register `hostUrl` with the tenant. |
+| `E_NO_DEPLOYMENT` | 503 | The app has no active deployment (requests, token exchange, auth-requests). | Deploy a package. |
+| `E_CONFLICT` | 409 | A write with a stale `If-Match` revision (grants) or `expectedActive` (deployments); an issuer another tenant registered. | Read again and retry with the current revision. |
+| `E_UPGRADE_REQUIRED` | 426 | The backend no longer supports the front end's version. | The host updates the app's front end. |
+
+## Packages and migrations
+
+| Code | HTTP | When | What to do |
+|---|---|---|---|
+| `E_MANIFEST_INVALID` | 422 | `rootstock.json` does not validate; `detail` lists each issue with its path. | `rootstock check` reports the same issues locally. |
+| `E_PACKAGE_INVALID` | 422 | The digest does not match the content, or a file is missing or has a bad path. | Upload what `rootstock build` produced, with the digest it printed. |
+| `E_MIGRATION_FAILED` | 422 | A migration failed; nothing was switched. | Fix the new migration and deploy again. Never edit one already applied. |
+| `E_MIGRATION_CHANGED` | 422 | A migration that was already applied was edited, removed or reordered. | Add a new migration instead; `rootstock check --against` catches this. |
+| `E_SCHEMA_MISMATCH` | 409 | A rollback to a package that expects an older schema than the database has. | Roll forward, or pass `allowSchemaMismatch` if the old code tolerates the new schema. |
+| `E_SECRET_MISSING` | 422 | A secret the manifest marks `required` is not set. | `PUT /v1/apps/{id}/secrets/{name}` before deploying. |
+
+## Bindings and limits
+
+| Code | HTTP | When | What to do |
+|---|---|---|---|
+| `E_SQL` | 400 | A SQL statement failed; `detail.cause` has SQLite's message. | Fix the statement. |
+| `E_SQL_TX_UNSUPPORTED` | 400 | `BEGIN`, `COMMIT` or `SAVEPOINT` in a statement. | Put the statements in one `db.batch([...])`, which is atomic; use conditional updates for optimistic concurrency. |
+| `E_QUOTA` | 507 | A resource is over its quota. | Delete data, or the host raises the quota in its resource decision. |
+| `E_EGRESS_DENIED` | 403 | `fetch()` to an origin the host did not grant. | List it in `egress` in `rootstock.json`; the host grants `net:<origin>`. |
+| `E_RATE_LIMITED` | 429 | Too many requests for the app or tenant. | Retry after `Retry-After`. |
+| `E_LIMIT_EXCEEDED` | 503 | The worker went over a time, memory or subrequest limit. | Do less per request; move work to a queue. |
+| `E_PAYLOAD_TOO_LARGE` | 413 | The request body is over the tenant's limit. | Upload large files in parts, or directly to a blob binding. |
+
+## Requests
+
+| Code | HTTP | When | What to do |
+|---|---|---|---|
+| `E_INVALID_REQUEST` | 400 | A malformed admin or token request: not JSON, wrong field types, a bad app id, user id or `If-Match`. | The message says which field. |
+| `E_INTERNAL` | 500 | A bug or an outage in the platform. | Report it with the `requestId`. |

@@ -1,0 +1,164 @@
+# Getting started: host
+
+A host backend connects to Rootstock once (a key pair and a tenant), then, as it runs: publishes app backends, records what it decided they may do, and gets tokens for its users. Rootstock never asks a user anything; how the host decides — a prompt, an administrator's approval, trusting every installed app — is up to the host.
+
+## 1. Run Rootstock
+
+For development, `rootstock dev` (from `@graftweb/rootstock-cli`) runs everything locally and registers a tenant for you; see [Getting started: app](getting-started-app.md#5-run-it-locally). To run Rootstock yourself:
+
+```sh
+npm install @graftweb/rootstock-cli
+npx rootstock serve --port 8787 --data ./rootstock-data
+```
+
+| Variable | |
+|---|---|
+| `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens |
+| `ROOTSTOCK_KEK` | 32 random bytes, base64: seals secrets and signing keys at rest. Generated into the data directory on first `serve` if unset |
+| `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Without it the operator API is closed |
+| `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` pairs, comma separated: static admin keys, for development and single-tenant deployments |
+
+On Cloudflare the same variables are the worker's vars and secrets; see `packages/server/wrangler.jsonc`.
+
+## 2. A key pair and a tenant
+
+```sh
+npm install @graftweb/rootstock-host
+```
+
+```ts
+import { createOperatorClient, generateSigningKey } from "@graftweb/rootstock-host";
+
+const { publicJwk, privateJwk } = await generateSigningKey(); // Ed25519; "ES256" for P-256
+// Keep privateJwk in your secret store or KMS. Register the public key:
+await createOperatorClient({ url: "https://rs.example.com", operatorKey }).putTenant("acme", {
+  issuer: "https://erp.acme.com",              // the iss of your assertions; unique on the deployment
+  jwks: { keys: [publicJwk] },                 // or jwksUri: "https://erp.acme.com/.well-known/rootstock-jwks.json"
+  hostUrl: "https://erp.acme.com/api/apps",    // where apps' env.RS.host() calls go
+});
+```
+
+The operator is whoever runs the deployment; when you host Rootstock yourself, it is you. A `jwksUri` lets you rotate keys without the operator: Rootstock caches it for five minutes and refetches when it sees a kid it does not know.
+
+## 3. The admin client
+
+```ts
+import { createAdminClient, importSigningKey } from "@graftweb/rootstock-host";
+
+const key = await importSigningKey(privateJwk);
+const admin = createAdminClient({ url: "https://rs.example.com", tenantId: "acme", key });
+```
+
+Every call signs a fresh short JWT with your key (`private_key_jwt`: iss = sub = the tenant id, aud = the gateway URL, five minutes at most, used once). In development, `createAdminClient({ url, tenantId, apiKey })` uses a static key from `ROOTSTOCK_ADMIN_KEYS` instead.
+
+## 4. Publish a backend
+
+```sh
+npx rootstock deploy ./notes --url https://rs.example.com --key "$ROOTSTOCK_ADMIN_KEY"
+```
+
+or from your backend, for example when an AI assistant in your host built the package:
+
+```ts
+await admin.putPackage("com.example.notes", digest, zip);           // idempotent; the digest is checked
+const d = await admin.deploy("com.example.notes", { digest });     // migrations, then the switch
+```
+
+`admin.deployments(appId)`, `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
+
+## 5. Decide
+
+A manifest asks; the host decides. Nothing an app asks for works until the host records it.
+
+```ts
+const req = await admin.authRequests("com.example.notes");
+// req.requested: what the active version asks for; req.missing: what the grant lacks; req.grant: the current one
+await admin.putGrant(
+  "com.example.notes",
+  {
+    appPermissions: req.requested.app,      // with its own identity (cron, queues, { as: "app" })
+    delegable: req.requested.delegate,      // the most it may do for a user
+    offline: req.requested.offline,         // whether it may act for users who are away
+    basedOnManifest: req.manifestHash,
+  },
+  { ifMatch: req.grant?.revision },         // E_CONFLICT if someone changed it meanwhile
+);
+await admin.putResources("com.example.notes", [{ binding: "DB", granted: true }]);
+await admin.putSecret("com.example.notes", "STRIPE_KEY", value);
+```
+
+A permission is `{ resource, access }`: `app:<appId>` with scope names, `host:<scope>` with `["call"]`, `infra:<kv|blob>:<name>` with `["r"]` or `["r","w"]`, `net:<origin>` with `["fetch"]`, `public:<path prefix>` with `["anonymous"]`. `"*"` in `access`, `app:*` and `host:*` are wildcards for a host that trusts silently. Decisions apply to running deployments at once; a newer version's new requests stay off until you grant them.
+
+## 6. Tokens for users
+
+For each request a user's front end makes to a backend, your backend signs an assertion — who the user is, the most they may do, which app the request comes through — and exchanges it for a short Rootstock token.
+
+```ts
+import { createTokenClient } from "@graftweb/rootstock-host";
+
+const tokens = createTokenClient({ url: "https://rs.example.com", issuer: "https://erp.acme.com", key });
+
+// An endpoint of your backend, behind your own session check:
+app.post("/api/rootstock-token", async (req, res) => {
+  const user = requireSession(req);
+  const { azp, target } = req.body;                          // from your trusted host page; see below
+  const t = await tokens.exchange({
+    app: target,
+    userId: user.id,
+    azp,
+    via: "graft",
+    scope: user.isAdmin ? "*" : "app:*:*",                   // the user's ceiling, in your terms
+    claims: { roles: user.roles },                           // passed to the app, not interpreted
+  });
+  res.json({ access_token: t.access_token, expires_in: t.expires_in });
+});
+```
+
+With Graft, register the proxy on the host page; apps then call `backend(app).fetch(path)` and never see the token:
+
+```ts
+import { rootstockProxy } from "@graftweb/rootstock-graft/host";
+
+rootstockProxy(host, {
+  gateway: "https://rs.example.com/acme",
+  getToken: ({ azp, target, scope }) =>
+    fetch("/api/rootstock-token", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ azp, target, narrow: scope }) }).then((r) => r.json()),
+});
+```
+
+`azp` is the calling app as Graft's router saw it; the proxy never takes it from the app. A `scope` an app asks for may only narrow the token: pass it as `narrow`, never as the user's ceiling.
+
+Without Graft, give the front end a token the same way, with `via: "direct"` and the source app if you know it. Tokens last five minutes (`policy.accessTokenTtl`) and are valid for one app.
+
+## 7. Your backend calling apps
+
+```ts
+// As the administrator: any static admin key or admin JWT is a "host" principal on app paths.
+await fetch("https://rs.example.com/acme/com.example.notes/admin/reindex", { headers: { authorization: "Bearer " + adminJwt } });
+// For a user: no via, no azp. The app sees kind "user-delegated" and the user id.
+const t = await tokens.exchange({ app: "com.example.notes", userId: "u1" });
+```
+
+## 8. Apps calling your backend
+
+`env.RS.host().fetch(path)` in an app sends a request to your `hostUrl` with a Rootstock token (aud `"host"`). Verify it:
+
+```ts
+import { createHostVerifier } from "@graftweb/rootstock-host";
+
+const verifier = createHostVerifier({ url: "https://rs.example.com", tenantId: "acme" });
+const call = await verifier.verifyRequest(request); // { appId, userId?, scopes, claims } or throws E_TOKEN_INVALID
+```
+
+The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.read": { description: "…" } })`) that the app's grant and the user's ceiling both allow; the token may carry none, and your backend decides what to accept.
+
+## 9. Revoke
+
+| To stop | Do |
+|---|---|
+| an app doing anything new | `admin.deleteGrant(appId)` — live tokens stop working at once |
+| an app acting for a user offline | `admin.deleteConsent(userId, appId)` |
+| everything of a user (sign-out everywhere, leaving) | `admin.revokeUser(userId)` — tokens and offline consents from before now |
+| a leaked signing key | remove it from your JWKS; tokens already issued expire within five minutes |
+
+Next: [Identity and authorization](auth.md) for the rules behind all this.
