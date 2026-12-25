@@ -4,9 +4,9 @@ For maintainers. Nothing is published yet: 0.1.0, the first release, waits for a
 
 ## Versions
 
-Every published package shares one version (lockstep): the tag `vX.Y.Z` releases every package in `scripts/release/packages.mjs` at X.Y.Z. Their dependencies and peer dependencies on each other are `^X.Y.Z`, so that a project's Rootstock packages resolve to one copy of each (before 1.0.0, `^0.Y.Z` takes patch releases of `0.Y` only); in the repository they are `^0.0.0`, which the workspaces satisfy. The repository itself stays at `0.0.0`: `scripts/release/version.mjs` sets the versions on a release's checkout (also the dependencies of the private `packages/conformance` on the published packages) and is not committed. A tag `vX.Y.Z-rc.N` is a release candidate (a GitHub pre-release, npm dist-tag `next`). Versions before 1.0.0 may break APIs in minor releases; the release notes say how to upgrade.
+Every published package shares one version (lockstep): the tag `vX.Y.Z` releases every package in `scripts/release/packages.mjs` at X.Y.Z. Their dependencies and peer dependencies on each other are `^X.Y.Z`, so that a project's Rootstock packages resolve to one copy of each (before 1.0.0, `^0.Y.Z` takes patch releases of `0.Y` only); in the repository they are `^0.0.0`, which the workspaces satisfy. The repository itself stays at `0.0.0`: `scripts/release/version.mjs` sets the versions on a release's checkout (also the dependencies of the private workspaces, `packages/conformance` and `examples`, on the published packages) and is not committed. A tag `vX.Y.Z-rc.N` is a release candidate (a GitHub pre-release, npm dist-tag `next`). Versions before 1.0.0 may break APIs in minor releases; the release notes say how to upgrade.
 
-The packages, in publishing order: `@graftweb/rootstock-protocol`, `@graftweb/rootstock-host`, `@graftweb/rootstock`, `@graftweb/rootstock-server`, `@graftweb/rootstock-graft`, `@graftweb/rootstock-cli`. `packages/conformance` is private and never published. Every package's `repository.url` is `github.com/graftweb/rootstock`, which trusted publishing and provenance check (`build-assets.sh` refuses a release otherwise). `@graftweb/rootstock-graft`'s peers on Graft (`@graftweb/host`, `@graftweb/app`) follow Graft's releases, not this one: raise them by hand when a Graft release changes what the integration needs.
+The packages, in publishing order: `@graftweb/rootstock-protocol`, `@graftweb/rootstock-host`, `@graftweb/rootstock`, `@graftweb/rootstock-server`, `@graftweb/rootstock-graft`, `@graftweb/rootstock-cli`. `packages/conformance` and `examples` are private and never published. Every package's `repository.url` is `github.com/graftweb/rootstock`, which trusted publishing and provenance check (`build-assets.sh` refuses a release otherwise). `@graftweb/rootstock-graft`'s peers on Graft (`@graftweb/host`, `@graftweb/app`) follow Graft's releases, not this one: raise them by hand when a Graft release changes what the integration needs.
 
 ## Before every release
 
@@ -53,5 +53,5 @@ After the first release, every version goes through the workflows: a tag makes t
 
 ## After a release
 
-- Raise `@graftweb/rootstock*` in the projects that use them (the examples in `examples/` use the workspaces through `file:` and need nothing).
+- Raise `@graftweb/rootstock*` in the projects that use them (`examples/` is a workspace and needs nothing).
 - A deployment on Cloudflare updates with `npm run deploy:cloudflare -w packages/server` from the tag; a self-hosted one by upgrading `@graftweb/rootstock-cli` and `@graftweb/rootstock-server` and restarting `rootstock serve`.

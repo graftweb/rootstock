@@ -8,9 +8,9 @@ export const PACKAGES = [
   { dir: "cli", name: "@graftweb/rootstock-cli" },
 ];
 
-// Workspace packages that are never published but depend on the published ones (packages/<dir>): their
-// dependencies on them follow the release's version, so that npm install still resolves them to the workspaces.
-export const PRIVATE = ["conformance"];
+// Workspaces that are never published but depend on the published ones (directories from the repository's root):
+// their dependencies on them follow the release's version, so that npm install still resolves them to the workspaces.
+export const PRIVATE = ["packages/conformance", "examples"];
 
 // Version constants in the sources (packages/<file>), set to the release's version before the build. None yet.
 export const VERSION_CONSTANTS = [];

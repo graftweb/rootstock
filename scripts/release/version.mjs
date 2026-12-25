@@ -14,7 +14,7 @@ if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
 }
 const ours = new Set(PACKAGES.map((p) => p.name));
 const update = (dir, own) => {
-  const file = new URL(`../../packages/${dir}/package.json`, import.meta.url);
+  const file = new URL(`../../${dir}/package.json`, import.meta.url);
   const pkg = JSON.parse(readFileSync(file, "utf8"));
   if (own) pkg.version = version;
   for (const field of ["dependencies", "peerDependencies", "devDependencies"]) {
@@ -23,7 +23,7 @@ const update = (dir, own) => {
   writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
   console.log(own ? `${pkg.name}@${version}` : `${pkg.name} (private): dependencies on ^${version}`);
 };
-for (const { dir } of PACKAGES) update(dir, true);
+for (const { dir } of PACKAGES) update("packages/" + dir, true);
 for (const dir of PRIVATE) update(dir, false);
 for (const [file, line] of VERSION_CONSTANTS) {
   const url = new URL(`../../packages/${file}`, import.meta.url);
