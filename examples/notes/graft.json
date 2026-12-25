@@ -1,0 +1,20 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/npm/@graftweb/protocol@0/schema/graft.v1.json",
+  "graft": 1,
+  "id": "com.example.notes",
+  "name": "Notes",
+  "version": "0.1.0",
+  "entry": "/index.html",
+  "uses": {
+    "methods": [
+      "rootstock.fetch"
+    ]
+  },
+  "backend": {
+    "required": true
+  },
+  "diagnostics": {
+    "errors": true,
+    "console": true
+  }
+}
