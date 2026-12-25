@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { Deployment, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
 
 export interface Target {
@@ -44,18 +44,56 @@ export interface ActiveApp {
   mainModule: string;
 }
 
-/** src/infra */
+/** src/infra. It exports createInfra(env: PlatformEnv, deps?: InfraDeps): Infra. */
 export interface Infra {
   /**
-   * The env an app worker gets for a deployment: one entry per granted resource, secret and var,
-   * each a stub bound with props that fix tenant, app and binding.
+   * The env an app worker gets for a deployment: one entry per granted resource, secret and var.
+   * Resources are stubs bound with props that fix tenant, app and binding; env.__rootstock_bindings
+   * maps each to its kind and env.__rootstock_resources holds the host's decisions (env.RS.resources).
+   * Throws E_SECRET_MISSING when a required secret is not set.
    */
   appEnv(tenantId: string, appId: string, manifest: RootstockManifest, ctx: { exports: Record<string, unknown> }): Promise<Record<string, unknown>>;
-  /** Apply pending migrations of a package before its deployment becomes active. Throws E_MIGRATION_* on failure. */
-  migrate(tenantId: string, appId: string, migrations: { name: string; sql: string }[]): Promise<{ schemaVersion: number }>;
-  /** Handle the resource, secret, usage and export parts of the admin API; undefined when the path is not infra's. */
+  /**
+   * Changes whenever what appEnv returns would change (secrets, vars, decisions, activation).
+   * The runtime puts it in the loader name with the deployment id. Cached for a few seconds per isolate.
+   */
+  envRevision(tenantId: string, appId: string): Promise<string>;
+  /**
+   * Apply the pending migrations of one SQL binding before a deployment becomes active: all of them
+   * in one transaction, so a failure changes nothing. dryRun applies and rolls back (draft promote).
+   * Throws E_MIGRATION_FAILED or E_MIGRATION_CHANGED.
+   */
+  migrate(
+    tenantId: string,
+    appId: string,
+    binding: string,
+    migrations: { name: string; sql: string }[],
+    options?: { dryRun?: boolean },
+  ): Promise<{ schemaVersion: number; applied: string[] }>;
+  /** After the active pointer switched: take over the manifest's schedules and queue settings. */
+  activate(tenantId: string, appId: string, manifest: RootstockManifest): Promise<void>;
+  /** The app was uninstalled: stop its schedules and queue deliveries. Data stays for the retention period. */
+  uninstall(tenantId: string, appId: string): Promise<void>;
+  /** Handle the resource, secret, queue, usage and export parts of the admin API; undefined when the path is not infra's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
 }
+
+/** What infra needs from the other modules. */
+export interface InfraDeps {
+  /** Shared resources (infra:<type>:<name>) are granted through the app's grant. Default: createAuth(env). */
+  auth?: { appPermissions(tenantId: string, appId: string): Promise<Permission[]> };
+}
+
+/**
+ * Platform events into an app worker. The runtime exports a WorkerEntrypoint named
+ * EVENTS_ENTRYPOINT implementing it; infra's schedulers call it through ctx.exports. It resolves
+ * the active deployment, loads the app with appPrincipal and POSTs to /__rootstock/events/<type>.
+ */
+export interface Events {
+  deliver(tenantId: string, appId: string, event: PlatformEvent): Promise<PlatformEventOutcome>;
+}
+
+export const EVENTS_ENTRYPOINT = "EventsEntrypoint";
 
 /** src/runtime */
 export interface Runtime {
