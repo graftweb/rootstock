@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rootstock host example</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "@graftweb/protocol": "/node_modules/@graftweb/protocol/dist/index.js",
+        "@graftweb/host": "/node_modules/@graftweb/host/dist/index.js",
+        "@graftweb/app/storage": "/node_modules/@graftweb/app/dist/storage/index.js",
+        "@graftweb/pack": "/node_modules/@graftweb/pack/dist/index.js",
+        "@graftweb/pack/hash": "/node_modules/@graftweb/pack/dist/hash.js",
+        "@graftweb/rootstock-protocol": "/node_modules/@graftweb/rootstock-protocol/dist/index.js",
+        "@graftweb/rootstock-graft/host": "/node_modules/@graftweb/rootstock-graft/dist/host.js"
+      }
+    }
+  </script>
+  <style>
+    body { font: 14px system-ui, sans-serif; margin: 1rem; }
+    #app { width: 100%; max-width: 40rem; height: 24rem; border: 1px solid #ccc; }
+  </style>
+</head>
+<body>
+  <h1>Rootstock host example</h1>
+  <p>Signed in as <input id="user" value="alice" size="10"> <span id="status">starting…</span></p>
+  <div id="app"></div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

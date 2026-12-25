@@ -1,0 +1,151 @@
+/*
+ * rootstock build: a source directory (rootstock.json, a worker entry, migrations) to a .rootstock package.
+ *
+ *   <dir>/rootstock.json
+ *   <dir>/server/index.ts       the worker entry (or --entry); bundled with esbuild into the manifest's main
+ *   <dir>/migrations/*.sql      for each sql resource, its migrations directory
+ */
+import { existsSync } from "node:fs";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
+import {
+  DEFAULT_MAIN,
+  DEFAULT_MIGRATIONS,
+  MANIFEST_FILE,
+  MIGRATION_PATTERN,
+  PACKAGE_EXTENSION,
+  packageDigest,
+  validateManifest,
+  type RootstockManifest,
+} from "@graftweb/rootstock-protocol";
+import { CliError, type Issue } from "./report.js";
+import { writeZip, type Files } from "./zip.js";
+
+/** Where the entry is looked for when --entry is not given, in order. */
+export const ENTRY_CANDIDATES = ["server/index.ts", "server/index.js", "server/index.mjs", "src/worker.ts", "src/worker.js"];
+
+export interface BuildOptions {
+  /** The source directory. Default ".". */
+  dir?: string;
+  /** The worker entry, relative to dir. Default: the first of ENTRY_CANDIDATES that exists. */
+  entry?: string;
+  /** Output file. Default <dir>/.rootstock/<id>-<version>.rootstock. Nothing is written with write: false. */
+  out?: string;
+  write?: boolean;
+  minify?: boolean;
+  /** Append an inline source map to the bundle. Default true: stack traces in logs point at the source. */
+  sourcemap?: boolean;
+}
+
+export interface BuildResult {
+  manifest: RootstockManifest;
+  files: Files;
+  digest: string;
+  zip: Uint8Array;
+  /** The written file, if any. */
+  out?: string;
+  issues: Issue[];
+}
+
+export async function readManifest(dir: string): Promise<{ manifest: RootstockManifest; issues: Issue[] }> {
+  const file = join(dir, MANIFEST_FILE);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(file, "utf8"));
+  } catch (e) {
+    const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
+    throw new CliError(missing ? "no " + MANIFEST_FILE + " in " + dir : MANIFEST_FILE + " is not valid JSON: " + (e as Error).message);
+  }
+  const r = validateManifest(raw);
+  const issues: Issue[] = r.issues.map((i) => ({ severity: i.severity, where: MANIFEST_FILE + "#" + i.path, message: i.message }));
+  if (!r.ok) throw new CliError(MANIFEST_FILE + " is invalid", issues, "See https://cdn.jsdelivr.net/npm/@graftweb/rootstock-protocol@0/schema/rootstock.v1.json");
+  return { manifest: r.manifest, issues };
+}
+
+/** Migration directories of the manifest's sql resources, each ending in "/". */
+export function migrationDirs(manifest: RootstockManifest): string[] {
+  const dirs = new Set<string>();
+  for (const r of Object.values(manifest.resources ?? {})) if (r.type === "sql") dirs.add(("migrations" in r && r.migrations) || DEFAULT_MIGRATIONS);
+  return [...dirs];
+}
+
+export function findEntry(dir: string, entry?: string): string {
+  if (entry) {
+    if (!existsSync(resolve(dir, entry))) throw new CliError("the entry " + entry + " does not exist");
+    return entry;
+  }
+  const found = ENTRY_CANDIDATES.find((c) => existsSync(join(dir, c)));
+  if (!found) throw new CliError("no worker entry found", [], "Create server/index.ts, or pass --entry <file>.");
+  return found;
+}
+
+export async function bundle(dir: string, entry: string, manifest: RootstockManifest, opts: { minify?: boolean; sourcemap?: boolean } = {}): Promise<string> {
+  const esbuild = await import("esbuild");
+  const nodejs = manifest.compat?.includes("nodejs") ?? false;
+  try {
+    const r = await esbuild.build({
+      absWorkingDir: resolve(dir),
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      format: "esm",
+      platform: nodejs ? "node" : "neutral",
+      target: "es2022",
+      conditions: ["workerd", "worker", "browser"],
+      mainFields: ["module", "main"],
+      external: ["cloudflare:*", ...(nodejs ? ["node:*"] : [])],
+      minify: opts.minify ?? false,
+      sourcemap: opts.sourcemap === false ? false : "inline",
+      logLevel: "silent",
+      legalComments: "none",
+    });
+    return r.outputFiles[0]!.text;
+  } catch (e) {
+    const errors = (e as { errors?: { text: string; location?: { file: string; line: number; column: number } | null }[] }).errors ?? [];
+    if (!errors.length) throw e;
+    throw new CliError(
+      "the worker does not build",
+      errors.map((m) => ({ severity: "error", where: m.location ? m.location.file + ":" + m.location.line + ":" + m.location.column : entry, message: m.text })),
+      nodejs ? undefined : "Node built-ins need \"compat\": [\"nodejs\"] in rootstock.json.",
+    );
+  }
+}
+
+/** The migrations of a source directory as package files, with warnings for files that are not migrations. */
+export async function readMigrations(dir: string, manifest: RootstockManifest): Promise<{ files: Files; issues: Issue[] }> {
+  const files: Files = new Map();
+  const issues: Issue[] = [];
+  for (const d of migrationDirs(manifest)) {
+    const abs = join(dir, d);
+    if (!existsSync(abs)) continue;
+    for (const ent of await readdir(abs, { withFileTypes: true })) {
+      const path = d + ent.name;
+      if (ent.isFile() && MIGRATION_PATTERN.test(ent.name)) files.set(path, await readFile(join(abs, ent.name)));
+      else if (ent.name.endsWith(".sql") || ent.isDirectory()) issues.push({ severity: "warning", where: path, message: "is not packaged: migrations are " + d + "NNNN_<name>.sql" });
+    }
+  }
+  return { files, issues };
+}
+
+export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
+  const dir = resolve(opts.dir ?? ".");
+  const { manifest, issues } = await readManifest(dir);
+  const entry = findEntry(dir, opts.entry);
+  const code = await bundle(dir, entry, manifest, opts);
+  const files: Files = new Map();
+  files.set(MANIFEST_FILE, await readFile(join(dir, MANIFEST_FILE)));
+  files.set(manifest.main ?? DEFAULT_MAIN, new TextEncoder().encode(code));
+  const migrations = await readMigrations(dir, manifest);
+  issues.push(...migrations.issues);
+  for (const [p, c] of migrations.files) files.set(p, c);
+  const digest = await packageDigest(files);
+  const zip = writeZip(files);
+  const result: BuildResult = { manifest, files, digest, zip, issues };
+  if (opts.write !== false) {
+    const out = resolve(opts.out ?? join(dir, ".rootstock", manifest.id + "-" + manifest.version + PACKAGE_EXTENSION));
+    await mkdir(join(out, ".."), { recursive: true });
+    await writeFile(out, zip);
+    result.out = relative(process.cwd(), out) || out;
+  }
+  return result;
+}

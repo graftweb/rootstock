@@ -1,0 +1,60 @@
+{
+  "name": "@graftweb/rootstock-graft",
+  "version": "0.0.0",
+  "description": "Graft integration for Rootstock: a host proxy that vouches for the calling app, and backend(app).fetch for apps",
+  "keywords": [
+    "rootstock",
+    "graft",
+    "micro-frontends",
+    "serverless",
+    "backend"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftweb/rootstock.git",
+    "directory": "packages/graft"
+  },
+  "homepage": "https://github.com/graftweb/rootstock/tree/main/packages/graft#readme",
+  "bugs": "https://github.com/graftweb/rootstock/issues",
+  "type": "module",
+  "exports": {
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
+    },
+    "./app": {
+      "types": "./dist/app.d.ts",
+      "default": "./dist/app.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@graftweb/rootstock-protocol": "0.0.0"
+  },
+  "peerDependencies": {
+    "@graftweb/host": "^0.2.0",
+    "@graftweb/app": "^0.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@graftweb/host": {
+      "optional": true
+    },
+    "@graftweb/app": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@graftweb/host": "^0.2.0",
+    "@graftweb/app": "^0.2.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/npm/@graftweb/rootstock-protocol@0/schema/rootstock.v1.json",
+  "rootstock": 1,
+  "id": "com.example.notes",
+  "version": "0.1.0",
+  "compatibilityDate": "2026-12-01",
+  "resources": {
+    "DB": {
+      "type": "sql",
+      "migrations": "migrations/"
+    }
+  },
+  "auth": {
+    "scopes": {
+      "notes.read": {
+        "description": "Read your notes",
+        "principals": [
+          "user"
+        ]
+      },
+      "notes.write": {
+        "description": "Add and delete your notes",
+        "principals": [
+          "user"
+        ]
+      }
+    }
+  }
+}

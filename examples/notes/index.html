@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Notes</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 1rem; }
+  li button { margin-left: .5rem; }
+  #error { color: #b00; }
+</style>
+<h1>Notes</h1>
+<form id="add"><input id="text" placeholder="A note, stored by the backend" size="40"> <button>Add</button></form>
+<p id="error"></p>
+<ul id="list"></ul>
+<script type="module">
+  import { connect } from "/__graft/sdk/app.js";
+  // The host adds @graftweb/rootstock-graft's app module to the package as /rootstock-graft/app.js (see host/main.js).
+  import { backend } from "/rootstock-graft/app.js";
+
+  const app = await connect();
+  const api = backend(app);
+  const $ = (id) => document.getElementById(id);
+
+  async function call(path, init) {
+    const res = await api.fetch(path, init);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(res.status + " " + (body.error?.code ?? "") + " " + (body.error?.message ?? ""));
+    }
+    return res.status === 204 ? null : res.json();
+  }
+
+  async function refresh() {
+    try {
+      const { notes } = await call("/notes");
+      $("list").replaceChildren(
+        ...notes.map((n) => {
+          const li = document.createElement("li");
+          li.textContent = n.text;
+          const del = document.createElement("button");
+          del.textContent = "Delete";
+          del.onclick = () => call("/notes/" + n.id, { method: "DELETE" }).then(refresh, show);
+          li.append(del);
+          return li;
+        }),
+      );
+      $("error").textContent = "";
+    } catch (e) {
+      show(e);
+    }
+  }
+  const show = (e) => ($("error").textContent = e.message);
+
+  $("add").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const text = $("text").value;
+    try {
+      await call("/notes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+      $("text").value = "";
+      await refresh();
+    } catch (e) {
+      show(e);
+    }
+  };
+
+  await refresh();
+  app.ready();
+</script>

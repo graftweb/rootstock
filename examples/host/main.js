@@ -1,0 +1,49 @@
+// A minimal host: installs the notes app, proxies its backend calls to Rootstock, and gets tokens from a "host
+// backend". Here that backend is rootstock dev's local host (POST /token); a real host backend checks its own
+// session and signs the assertion with @graftweb/rootstock-host.
+import { createHost } from "@graftweb/host";
+import { rootstockProxy } from "@graftweb/rootstock-graft/host";
+
+const $ = (id) => document.getElementById(id);
+const config = await (await fetch("/config.json")).json();
+
+const host = await createHost({
+  name: "Rootstock host example",
+  runtime: { origin: location.protocol + "//{app}." + location.host },
+});
+
+const proxy = rootstockProxy(host, {
+  // The gateway through this page's server (/rs/ → rootstock dev), so the page needs no CORS from it.
+  gateway: location.origin + "/rs/" + config.tenant,
+  getToken: async ({ azp, target }) => {
+    const res = await fetch(config.tokenUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ app: target, azp, via: "graft", sub: $("user").value || null }),
+    });
+    if (!res.ok) throw new Error("token: " + res.status + " " + (await res.text()));
+    return res.json();
+  },
+});
+
+// The app package, with @graftweb/rootstock-graft's app module added as /rootstock-graft/app.js.
+async function files(base, names) {
+  const out = {};
+  for (const [name, url] of Object.entries(names)) out[name] = new Uint8Array(await (await fetch(base + url)).arrayBuffer());
+  return out;
+}
+const notes = await files("/", {
+  "graft.json": "notes/graft.json",
+  "index.html": "notes/index.html",
+  "rootstock-graft/app.js": "node_modules/@graftweb/rootstock-graft/dist/app.js",
+  "rootstock-graft/wire.js": "node_modules/@graftweb/rootstock-graft/dist/wire.js",
+});
+await host.apps.install({ files: notes });
+let inst = host.mount("com.example.notes", $("app"));
+// Another user: drop the cached tokens and start the app again.
+$("user").onchange = () => {
+  proxy.clear();
+  inst.terminate();
+  inst = host.mount("com.example.notes", $("app"));
+};
+$("status").textContent = "ready";

@@ -1,0 +1,25 @@
+{
+  "name": "rootstock-examples",
+  "private": true,
+  "type": "module",
+  "description": "A Graft Mini App with a Rootstock backend, and a minimal host that proxies its calls",
+  "scripts": {
+    "dev": "rootstock dev notes",
+    "host": "node server.mjs",
+    "check": "rootstock check notes"
+  },
+  "dependencies": {
+    "@graftweb/app": "^0.2.0",
+    "@graftweb/host": "^0.2.0",
+    "@graftweb/pack": "^0.2.0",
+    "@graftweb/protocol": "^0.2.0",
+    "@graftweb/runtime": "^0.2.0",
+    "@graftweb/rootstock": "file:../packages/worker",
+    "@graftweb/rootstock-cli": "file:../packages/cli",
+    "@graftweb/rootstock-graft": "file:../packages/graft",
+    "@graftweb/rootstock-host": "file:../packages/host",
+    "@graftweb/rootstock-protocol": "file:../packages/protocol",
+    "@graftweb/rootstock-server": "file:../packages/server",
+    "workerd": "^1.20261223.1"
+  }
+}
