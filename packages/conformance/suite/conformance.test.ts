@@ -7,7 +7,7 @@
  * CONFORMANCE_SLOW=1 adds the cron check (waits for the next minute).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { Principal } from "@graftweb/rootstock-protocol";
+import { base64urlEncode, signJwt, type Principal } from "@graftweb/rootstock-protocol";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
 
@@ -83,8 +83,12 @@ describe("handler and principal", () => {
     expect(await errorCode(r)).toBe("E_UNAUTHENTICATED");
   });
 
-  it("rejects a forged token", async () => {
-    const r = await t.call(MAIN, "/whoami", { as: "none", headers: { authorization: "Bearer eyJhbGciOiJFZERTQSJ9.e30.AAAA" } });
+  it("rejects a token signed with another key", async () => {
+    const { privateKey } = (await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign"])) as CryptoKeyPair;
+    const now = Math.floor(Date.now() / 1000);
+    const claims = { iss: target.url, aud: "app:" + MAIN, tnt: t.tenantId, sub: "mallory", scope: "*", iat: now, exp: now + 300, jti: base64urlEncode(crypto.getRandomValues(new Uint8Array(16))) };
+    const forged = await signJwt({ alg: "EdDSA", typ: "at+jwt", kid: "forged" }, claims, privateKey);
+    const r = await t.call(MAIN, "/whoami", { as: "none", headers: { authorization: "Bearer " + forged } });
     expect(r.status).toBe(401);
     expect(await errorCode(r)).toBe("E_TOKEN_INVALID");
   });
@@ -98,6 +102,7 @@ describe("handler and principal", () => {
     const p = (await (await t.call(MAIN, "/whoami", { as: "anonymous" })).json()) as Principal;
     expect(p.kind).toBe("client");
     expect(p.userId).toBeUndefined();
+    expect(p.scopes).toEqual(["items.public"]);
   });
 
   it("strips inbound Rootstock-* headers", async () => {
@@ -107,8 +112,8 @@ describe("handler and principal", () => {
     expect(h.authorization).toBeUndefined();
   });
 
-  it("answers unknown apps and tenants with E_NOT_FOUND", async () => {
-    const r = await fetch(`${target.url}/${t.tenantId}/no.such.app/x`);
+  it("answers unknown tenants with E_NOT_FOUND", async () => {
+    const r = await fetch(`${target.url}/no-such-tenant-${t.tenantId}/${MAIN}/hello`);
     expect(r.status).toBe(404);
     expect(await errorCode(r)).toBe("E_NOT_FOUND");
   });
@@ -237,13 +242,13 @@ describe("deployments", () => {
     await expect(t.deploy("secret")).rejects.toMatchObject({ code: "E_SECRET_MISSING" });
     await t.admin.putSecret("conformance.secret", "API_TOKEN", "s3cret");
     await t.deploy("secret");
-    expect(await (await t.call("conformance.secret", "/", { as: "anonymous" })).json()).toEqual({ set: true, length: 6 });
+    await t.grantAll("conformance.secret");
+    expect(await (await t.call("conformance.secret", "/")).json()).toEqual({ set: true, length: 6 });
   });
 
-  it("serves 503 E_NO_DEPLOYMENT for an app without one", async () => {
-    await t.grantAll(MAIN);
+  it("answers an app that was never deployed with E_NOT_FOUND or E_NO_DEPLOYMENT", async () => {
     const r = await t.call("conformance.nothing", "/", { as: "none" });
-    expect([404, 503]).toContain(r.status);
+    expect(["E_NOT_FOUND", "E_NO_DEPLOYMENT"]).toContain(await errorCode(r));
   });
 });
 

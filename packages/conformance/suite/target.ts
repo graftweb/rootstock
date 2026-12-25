@@ -1,12 +1,15 @@
 /*
  * Where the suite runs. With CONFORMANCE_URL and CONFORMANCE_OPERATOR_KEY set, against that
- * deployment (Cloudflare); otherwise against a fresh workerd process with a temporary data directory.
+ * deployment (Cloudflare); otherwise against a fresh workerd process with a temporary data
+ * directory, configured the way rootstock serve configures it.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startWorkerd } from "../../cli/src/serve.js";
 
 export interface Target {
   name: "workerd" | "remote";
@@ -26,24 +29,66 @@ async function freePort(): Promise<number> {
   });
 }
 
-export async function startTarget(): Promise<Target> {
-  const url = process.env.CONFORMANCE_URL;
-  if (url) {
-    const operatorKey = process.env.CONFORMANCE_OPERATOR_KEY;
-    if (!operatorKey) throw new Error("CONFORMANCE_URL needs CONFORMANCE_OPERATOR_KEY");
-    return { name: "remote", url: url.replace(/\/+$/, ""), operatorKey, stop: async () => {} };
-  }
+/** The parts of @graftweb/rootstock-server/workerd the suite uses (imported from the built package). */
+interface ServerWorkerd {
+  workerdConfig(o: WorkerdOptions): string;
+  workerdDirectories(o: WorkerdOptions): string[];
+}
+interface WorkerdOptions {
+  port: number;
+  host: string;
+  dataDir: string;
+  configDir: string;
+  url: string;
+  kek: string;
+  operatorKey: string;
+  workerScript: string;
+}
+
+const load = (specifier: string): Promise<unknown> => import(specifier);
+
+async function startWorkerd(): Promise<Target> {
+  const require = createRequire(import.meta.url);
+  const workerScript = require.resolve("@graftweb/rootstock-server/worker.js");
+  const { workerdConfig, workerdDirectories } = (await load("@graftweb/rootstock-server/workerd")) as ServerWorkerd;
+  const { default: workerdBin } = (await load("workerd")) as { default: string };
   const port = await freePort();
   const dataDir = await mkdtemp(join(tmpdir(), "rootstock-conformance-"));
-  const local = `http://127.0.0.1:${port}`;
-  const running = await startWorkerd({ port, host: "127.0.0.1", dataDir, url: local, quiet: !process.env.CONFORMANCE_VERBOSE });
+  const url = `http://127.0.0.1:${port}`;
+  const operatorKey = "op_" + randomBytes(24).toString("base64url");
+  const opts: WorkerdOptions = { port, host: "127.0.0.1", dataDir, configDir: dataDir, url, kek: randomBytes(32).toString("base64"), operatorKey, workerScript };
+  for (const d of workerdDirectories(opts)) await mkdir(d, { recursive: true });
+  const configFile = join(dataDir, "workerd.capnp");
+  await writeFile(configFile, workerdConfig(opts), { mode: 0o600 });
+  const child = spawn(workerdBin, ["serve", configFile, "--experimental"], { stdio: process.env.CONFORMANCE_VERBOSE ? ["ignore", "inherit", "inherit"] : "ignore" });
+  const until = Date.now() + 20_000;
+  for (;;) {
+    const up = await fetch(url + "/").then(
+      async (r) => ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1,
+      () => false,
+    );
+    if (up) break;
+    if (child.exitCode !== null || Date.now() > until) {
+      child.kill();
+      throw new Error(`workerd did not start (config ${configFile}); rerun with CONFORMANCE_VERBOSE=1`);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
   return {
     name: "workerd",
-    url: local,
-    operatorKey: running.operatorKey,
+    url,
+    operatorKey,
     async stop() {
-      running.stop();
+      child.kill();
       await rm(dataDir, { recursive: true, force: true });
     },
   };
+}
+
+export async function startTarget(): Promise<Target> {
+  const url = process.env.CONFORMANCE_URL;
+  if (!url) return startWorkerd();
+  const operatorKey = process.env.CONFORMANCE_OPERATOR_KEY;
+  if (!operatorKey) throw new Error("CONFORMANCE_URL needs CONFORMANCE_OPERATOR_KEY");
+  return { name: "remote", url: url.replace(/\/+$/, ""), operatorKey, stop: async () => {} };
 }
