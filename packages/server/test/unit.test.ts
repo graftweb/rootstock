@@ -5,6 +5,7 @@ import { egressAllowed, isBlockedHost } from "../src/runtime/egress.js";
 import { take } from "../src/gateway/ratelimit.js";
 import { workerdConfig } from "../src/workerd.js";
 import { LIMIT_ERROR } from "../src/runtime/wrapper.js";
+import { limitBody, readLimited, safeDecode } from "../src/http.js";
 import { storedZip } from "./helpers/zip.js";
 
 const limits = { maxEntries: 10, maxBytes: 1000 };
@@ -45,10 +46,10 @@ describe("zip", () => {
 
 describe("egress", () => {
   it("never reaches private addresses", () => {
-    for (const u of ["http://localhost/", "http://127.0.0.1/", "http://10.1.2.3/", "http://169.254.169.254/latest", "http://[::1]/", "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/", "http://2130706433/", "http://foo.internal/", "ftp://example.com/"]) {
+    for (const u of ["http://localhost/", "http://127.0.0.1/", "http://10.1.2.3/", "http://169.254.169.254/latest", "http://[::1]/", "http://[fd00::1]/", "http://[::ffff:127.0.0.1]/", "http://[::7f00:1]/", "http://[::127.0.0.1]/", "http://[2002:c0a8:101::1]/", "http://[64:ff9b::a00:1]/", "http://[::]/", "http://2130706433/", "http://foo.internal/", "ftp://example.com/"]) {
       expect(isBlockedHost(new URL(u)), u).toBe(true);
     }
-    for (const u of ["https://api.openai.com/v1", "http://8.8.8.8/", "https://[2606:4700::1111]/"]) expect(isBlockedHost(new URL(u)), u).toBe(false);
+    for (const u of ["https://api.openai.com/v1", "http://8.8.8.8/", "https://[2606:4700::1111]/", "http://[2002:808:808::1]/", "http://[::ffff:8.8.8.8]/"]) expect(isBlockedHost(new URL(u)), u).toBe(false);
   });
 
   it("follows net: permissions", () => {
@@ -84,5 +85,20 @@ describe("limit errors", () => {
   it("recognizes the platforms' messages", () => {
     for (const m of ["Too many subrequests.", "Worker exceeded CPU time limit.", "Dynamic worker concurrency limit exceeded", "Exceeded Memory Limit"]) expect(LIMIT_ERROR.test(m), m).toBe(true);
     expect(LIMIT_ERROR.test("boom")).toBe(false);
+  });
+});
+
+describe("bodies and paths", () => {
+  const chunked = (n: number) => new ReadableStream<Uint8Array>({ start(c) { for (let i = 0; i < n; i++) c.enqueue(new Uint8Array(10)); c.close(); } });
+  it("limits bodies without Content-Length", async () => {
+    await expect(new Response(limitBody(chunked(3), 25)).arrayBuffer()).rejects.toThrow(/over 25 bytes/);
+    expect((await new Response(limitBody(chunked(2), 25)).arrayBuffer()).byteLength).toBe(20);
+    const req = (n: number) => new Request("https://x/", { method: "POST", body: chunked(n), duplex: "half" } as RequestInit);
+    await expect(readLimited(req(3), 25)).rejects.toThrow(/over 25 bytes/);
+    expect((await readLimited(req(2), 25)).byteLength).toBe(20);
+  });
+  it("decodes path segments safely", () => {
+    expect(safeDecode("com.acme%2Ex")).toBe("com.acme.x");
+    expect(safeDecode("%E0%A4")).toBeUndefined();
   });
 });

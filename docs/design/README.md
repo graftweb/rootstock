@@ -120,8 +120,8 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 ### 8.1 网关
 
 - 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
-- App 请求：`EVENTS_PATH` 前缀从外部一律 404；查活动部署（无则 `E_NO_DEPLOYMENT`）；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB。
-- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以响应中的 `Set-Cookie` 被删除（否则一个 App 的 Cookie 会发给所有 App）。
+- App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
+- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
 
 ### 8.2 控制面
 
@@ -135,16 +135,16 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.3 运行时
 
-- 加载：`LOADER.get("<tenant>/<appId>/<deploymentId>/<envRevision>", …)`，冷加载时才调用 `infra.appEnv`。模块 = 包内 `.js/.mjs`（文本）、`.json`（`{ json }`）、`.wasm`（`{ wasm }`），加上平台的 `__rootstock/main.js`（包装模块，为 mainModule）与 `__rootstock/bindings.js`（infra 的 shim，导出 `wrapEnv`）。`compat: ["nodejs"]` → `nodejs_compat`。`globalOutbound` = `EgressEntrypoint`（props 固定 tenant、app）。`limits`：`subRequests` 默认 50（清单可要求更少），`cpuMs` 照传但不生效。
-- 调用：网关（或 `env.RS.app`、事件）调用包装模块导出的 `RootstockEntry.handle(request, rs)`，`rs` = `ctx.exports.PlatformEntrypoint({ props: { tenantId, appId, deployment, principal, exp } })`。包装模块：`env = wrapEnv(原始 env)`（每个 isolate 一次）加上 `env.RS`（同步字段 `tenantId/appId/deployment/resources`，`app()/host()/asUser()` 委托给 `rs`）；`ctx` 带 `principal` 与 `waitUntil`；`POST /__rootstock/events/scheduled|queue` 且 App 导出了 `scheduled`/`queue` 时调用它们（否则交给 `fetch`）；未捕获的异常 → 500 `E_INTERNAL`，`detail.cause` 为异常消息（供自我修正）；带 `toResponse()` 的错误（SDK 的 `RootstockError`）按其响应返回。
-- `env.RS` stub 在 2 × 墙钟上限后拒绝调用，留到请求之外（`waitUntil`、全局变量）不能再用。
-- `PlatformEntrypoint.appFetch`：目标的活动部署 → `auth.delegate`（默认传播用户委托、`{ as: "app" }`、`asUser`）→ 同一 `runtime.invoke`，请求 id 沿用；不能到达事件路径；转发时去掉 `Authorization`、`Cookie`、`Rootstock-*`。`hostFetch`：`auth.hostToken` → `Authorization: Bearer` 发往租户的 `hostUrl` + 路径。
-- 事件：`EventsEntrypoint.deliver(tenantId, appId, event)`（infra 的调度器经 `ctx.exports` 调用）以 `auth.appPrincipal` POST 到事件路径，墙钟 15 分钟，返回 `PlatformEventOutcome`。queue：未显式处理的消息在 handler 成功时 ack；单条 `ack()/retry()` 优先于 `ackAll()/retryAll()`；handler 抛出时返回 500，只有显式 ack 的列在 `ack` 中。
+- 加载：`LOADER.get("<tenant>/<appId>/<deploymentId>/<envRevision>", …)`，冷加载时才调用 `infra.appEnv`。模块 = 包内 `.js/.mjs`（文本）、`.json`（`{ json }`）、`.wasm`（`{ wasm }`），加上平台的 `__rootstock/main.js`（包装模块，为 mainModule）与 `__rootstock/bindings.js`（infra 的 `BINDINGS_SHIM_SOURCE`，导出 `wrapEnv`）。App 看到的 env 中不含 `__rootstock_` 开头的平台内部键。`compat: ["nodejs"]` → `nodejs_compat`。`globalOutbound` = `EgressEntrypoint`（props 固定 tenant、app）。`limits`：`subRequests` 默认 50（清单可要求更少），`cpuMs` 照传但不生效。
+- 调用：网关（或 `env.RS.app`、事件）调用包装模块导出的 `RootstockEntry.handle(request, rs)`，`rs` = `ctx.exports.PlatformEntrypoint({ props: { tenantId, appId, deployment, principal, exp } })`。包装模块：`env = wrapEnv(原始 env)`（每个 isolate 一次）加上 `env.RS`（同步字段 `tenantId/appId/deployment/resources`，`app()/host()/asUser()` 委托给 `rs`）；`ctx` 带 `principal` 与 `waitUntil`；`handle()` 只服务请求，路径在事件前缀下一律 404；平台事件走单独的 RPC 方法 `RootstockEntry.event(type, body, principal, rs)`，只有事件入口调用它：App 导出了 `scheduled`/`queue` 时调用它们，否则以 `POST /__rootstock/events/<type>` 交给 `fetch`。因此任何请求（无论路径如何编码）都到不了 `scheduled()`/`queue()`；未捕获的异常 → 500 `E_INTERNAL`，`detail.cause` 为异常消息（供自我修正）；带 `toResponse()` 的错误（SDK 的 `RootstockError`）按其响应返回。
+- `env.RS` stub 在该请求的墙钟上限（请求 30 s、事件 15 min）后拒绝调用，留到请求之外（`waitUntil`、全局变量）不能延长调用方的委托。
+- `PlatformEntrypoint.appFetch`：目标的活动部署 → `auth.delegate`（默认传播用户委托、`{ as: "app" }`、`asUser`）→ 同一 `runtime.invoke`，请求 id 沿用；URL 的构造与事件路径检查同网关；转发时去掉 `Authorization`、`Cookie`、`Rootstock-*`。`hostFetch`：`auth.hostToken` → `Authorization: Bearer` 发往租户的 `hostUrl` + 路径。
+- 事件：`EventsEntrypoint.deliver(tenantId, appId, event)`（infra 的调度器经 `ctx.exports` 调用）以 `auth.appPrincipal` 调用包装模块的 `event()`，墙钟 15 分钟，返回 `PlatformEventOutcome`。queue：未显式处理的消息在 handler 成功时 ack；单条 `ack()/retry()` 优先于 `ackAll()/retryAll()`；handler 抛出时返回 500，只有显式 ack 的列在 `ack` 中。
 
 ### 8.4 限额与 egress
 
 - 墙钟：请求 30 s（到响应头为止），事件 15 min，超时 `E_LIMIT_EXCEEDED`。平台自身的限额错误（子请求数、CPU、内存、并发；按两端的错误消息识别）无论是 App 未捕获地抛出、还是 isolate 被终止，都变为 503 `E_LIMIT_EXCEEDED`（`detail.cause` 为原消息）。CPU：Worker Loader 的 `cpuMs` 在 workerd 与 CF 上都不强制；workerd 上一个死循环会占住它所在的线程，自部署多租户需要进程级看门狗（已知限制）。
-- egress：`isBlockedHost` 拒绝非 http(s)、`localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`、私网/回环/链路本地/CGNAT/组播等 IPv4 字面量与 `::1`、`fc00::/7`、`fe80::/10`、IPv4 映射地址；其余要求 Grant 的 `appPermissions` 有 `{ resource: "net:<origin>", access: ["fetch"] }`（isolate 内缓存 5 s）。解析到私网的域名由下层网络拦截：workerd 上 `PUBLIC_NET` 是只允许公网地址的 network 服务；CF 本身不路由到私网。
+- egress：`isBlockedHost` 拒绝非 http(s)、`localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`、私网/回环/链路本地/CGNAT/组播等 IPv4 字面量与 `::`、`::1`、`fc00::/7`、`fe80::/10`、`ff00::/8`，以及内嵌 IPv4 的 IPv6（IPv4 映射、IPv4 兼容、NAT64 `64:ff9b::/96`、6to4 `2002::/16`）按内嵌地址判断；其余要求 Grant 的 `appPermissions` 有 `{ resource: "net:<origin>", access: ["fetch"] }`（isolate 内缓存 5 s）。重定向由 egress 入口自己逐跳跟随（最多 5 跳），每一跳重新检查；`redirect: "manual"` 原样返回 3xx；带请求体的 307/308 交还给 App；跨源时去掉 `Authorization`。解析到私网的域名由下层网络拦截：workerd 上 `PUBLIC_NET` 是只允许公网地址的 network 服务；CF 本身不路由到私网（wrangler 配置 `ROOTSTOCK_EGRESS: "direct"`，允许直接用平台的 fetch）。两者都没有时 egress 一律拒绝。
 - workerd 配置：`@graftweb/rootstock-server/workerd` 的 `workerdConfig(opts)` 生成 capnp 文本，`workerdDirectories(opts)` 是启动前须存在的目录；传 `configDir` 时 embed 用相对路径（capnp 的 embed 只认相对配置文件的路径，否则需 `--import-path=/`）。平台 Worker 的单文件 bundle 是 `@graftweb/rootstock-server/worker.js`。
 
 ### 8.5 Worker SDK

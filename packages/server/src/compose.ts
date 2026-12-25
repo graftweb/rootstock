@@ -4,24 +4,25 @@
  * module-level caches and in Durable Objects.
  */
 import { createAuth } from "./auth/index.js";
-import { createControl } from "./control/index.js";
+import { createControl, type PlatformControl } from "./control/index.js";
 import type { PlatformEnv } from "./env.js";
-import { standInInfra } from "./gateway/stand-ins.js";
-import type { Auth, Control, Infra, Runtime } from "./internal.js";
-import { createRuntime } from "./runtime/index.js";
+import { BINDINGS_SHIM_SOURCE, createInfra } from "./infra/index.js";
+import type { Auth, Infra } from "./internal.js";
+import { createRuntime, type PlatformRuntime } from "./runtime/index.js";
 
 export interface Modules {
   auth: Auth;
-  control: Control;
+  control: PlatformControl;
   infra: Infra;
-  runtime: Runtime;
+  runtime: PlatformRuntime;
 }
 
 export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
   const exports = ctx as { exports: Record<string, unknown> };
-  const infra = standInInfra();
-  const control = createControl(env, { infra });
+  // auth asks control for manifests lazily, so control can be created after it.
   const auth = createAuth(env, { manifest: async (tenantId, appId) => (await control.active(tenantId, appId))?.manifest });
-  const runtime = createRuntime(env, exports, { infra, auth, control });
+  const infra = createInfra(env, { auth });
+  const control = createControl(env, { infra });
+  const runtime = createRuntime(env, exports, { infra, auth, control }, { bindingsShim: BINDINGS_SHIM_SOURCE });
   return { auth, control, infra, runtime };
 }
