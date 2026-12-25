@@ -25,6 +25,12 @@ export interface PlatformEnv {
   ROOTSTOCK_ADMIN_KEYS?: string;
   /** The operator API key (PUT/GET/DELETE /v1/tenants/{id}). Without it the operator API is closed. */
   ROOTSTOCK_OPERATOR_KEY?: string;
+  /**
+   * Where app workers' granted egress goes: a network that reaches public addresses only (workerd: a
+   * network service with allow ["public"]). Without it the platform's own fetch() is used, as on
+   * Cloudflare, where workers cannot reach private networks anyway.
+   */
+  PUBLIC_NET?: Fetcher;
 }
 
 /**
