@@ -25,6 +25,21 @@ export interface PlatformEnv {
   ROOTSTOCK_ADMIN_KEYS?: string;
 }
 
+/**
+ * Class names of the platform's Durable Objects, exported from the server's entry module. The
+ * workerd config generator and the wrangler configuration both use these names; on Cloudflare a
+ * rename needs a renamed_classes migration. All are SQLite-backed.
+ */
+export const DURABLE_OBJECT_CLASSES = {
+  REGISTRY: "RegistryObject",
+  AUTH: "AuthObject",
+  SQL: "SqlObject",
+  KV: "KvObject",
+  APPSTATE: "AppStateObject",
+} as const satisfies Record<DurableObjectBinding, string>;
+
+export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE";
+
 /** The subset of the Worker Loader binding Rootstock uses (workerd `workerLoader`, Cloudflare Dynamic Worker Loader). */
 export interface WorkerLoader {
   get(name: string, getCode: () => Promise<WorkerCode> | WorkerCode): WorkerStub;
