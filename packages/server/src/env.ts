@@ -23,6 +23,8 @@ export interface PlatformEnv {
   ROOTSTOCK_KEK: string;
   /** Development and single-tenant deployments: "tenant:key" pairs, comma separated, accepted as admin API keys. */
   ROOTSTOCK_ADMIN_KEYS?: string;
+  /** The operator API key (PUT/GET/DELETE /v1/tenants/{id}). Without it the operator API is closed. */
+  ROOTSTOCK_OPERATOR_KEY?: string;
 }
 
 /**

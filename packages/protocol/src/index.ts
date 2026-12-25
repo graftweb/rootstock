@@ -10,3 +10,4 @@ export * from "./package.js";
 export { manifestSchema, MANIFEST_SCHEMA_URL } from "./schema.js";
 export { checkSchema, validateManifest } from "./validate.js";
 export type { ManifestIssue, ValidateResult } from "./validate.js";
+export * from "./jose.js";

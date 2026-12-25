@@ -12,10 +12,18 @@ export interface UserAssertion {
   /** exp - iat ≤ 300. */
   exp: number;
   jti: string;
-  /** The user's ceiling, space separated; "*" means no ceiling (the host trusts silently). */
+  /**
+   * The user's ceiling, space separated; "*" means no ceiling (the host trusts silently). Entries
+   * are full names ("app:<appId>:<scope>", "app:<appId>:*", "host:<scope>", "host:*") or bare scope
+   * names, which mean scopes of the exchange's target app.
+   */
   scope: string;
   /** The source app. A Graft host proxy takes it from the router's caller, never from the app. */
   azp?: string;
+  /**
+   * Who presents the token. Absent, with no azp and with a sub: the host backend itself acting for
+   * the user (principal kind "user-delegated"). Otherwise a front end (kind "client"), "direct" when absent.
+   */
   via?: "graft" | "direct";
   /** The target app id, when the host wants the assertion bound to one. */
   target?: string;
@@ -33,7 +41,7 @@ export interface TokenExchangeRequest {
   subject_token_type: typeof JWT_TOKEN_TYPE;
   /** "app:<appId>" */
   audience: string;
-  /** Optional narrowing, space separated. */
+  /** Optional narrowing of the ceiling, space separated, in the same names as UserAssertion.scope. */
   scope?: string;
 }
 
@@ -42,6 +50,7 @@ export interface TokenResponse {
   issued_token_type: "urn:ietf:params:oauth:token-type:access_token";
   token_type: "Bearer";
   expires_in: number;
+  /** The effective scopes on the target at issue time, local names. */
   scope: string;
 }
 
@@ -57,6 +66,10 @@ export interface AccessTokenClaims {
   via?: "graft" | "direct";
   /** RFC 8693 actor. */
   act?: { sub: string; act?: unknown };
+  /**
+   * aud "app:<appId>": the user's ceiling in full names (the gateway intersects it again on every
+   * request). aud "host": the effective host scopes, local names.
+   */
   scope: string;
   claims?: Record<string, unknown>;
   iat: number;

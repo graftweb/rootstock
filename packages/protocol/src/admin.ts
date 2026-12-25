@@ -1,3 +1,4 @@
+import type { PublicJwk } from "./jose.js";
 import type { AppGrant, Permission, TenantAuthPolicy, UserConsent } from "./grant.js";
 import type { ScopeDeclaration } from "./manifest.js";
 
@@ -26,9 +27,46 @@ import type { ScopeDeclaration } from "./manifest.js";
  *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms }
  *   PUT    /v1/host-scopes                              scopes the host backend offers to apps
  *   PUT    /v1/policy                                   TenantAuthPolicy
+ *   GET    /v1/host-scopes
+ *   GET    /v1/policy
+ *   GET    /v1/apps/{appId}/grant
+ *   GET    /v1/users/{userId}/consents/{appId}
  *   POST   /v1/token                                    token exchange (no admin credentials; the assertion authenticates)
  *   GET    /.well-known/jwks.json                       Rootstock's public keys
+ *
+ * The operator API registers tenants (Authorization: Bearer <ROOTSTOCK_OPERATOR_KEY>). In
+ * self-hosted and development deployments the operator is the host itself.
+ *
+ *   PUT    /v1/tenants/{tenantId}                       TenantRegistration; creates or replaces
+ *   GET    /v1/tenants/{tenantId}
+ *   DELETE /v1/tenants/{tenantId}
+ *
+ * private_key_jwt: Authorization: Bearer <JWT signed with a key of the tenant's JWKS>, claims
+ * iss = sub = tenantId, aud = the gateway URL, exp - iat ≤ 300, and a fresh jti.
  */
+
+/** What the operator registers for a tenant: the host's issuer and keys. */
+export interface TenantRegistration {
+  /** The iss of the host's user assertions; unique across tenants. */
+  issuer: string;
+  /** Inline keys, or jwksUri; exactly one. */
+  jwks?: { keys: PublicJwk[] };
+  jwksUri?: string;
+  /** Base URL of the host backend's API, for env.RS.host(). */
+  hostUrl?: string;
+  policy?: Partial<TenantAuthPolicy>;
+}
+
+export interface Tenant extends TenantRegistration {
+  tenantId: string;
+  policy: TenantAuthPolicy;
+  /** Epoch milliseconds. */
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** PUT /v1/host-scopes: the scopes the host backend offers to apps, by local name ("profile.read"). */
+export type HostScopes = Record<string, ScopeDeclaration>;
 
 export type DeploymentStatus = "pending" | "migrating" | "activating" | "active" | "superseded" | "failed";
 
@@ -95,5 +133,11 @@ export interface AppDescription {
   /** An API description the package ships (an OpenAPI document, or Markdown), if any. */
   api?: { format: "openapi"; document: Record<string, unknown> } | { format: "markdown"; text: string };
 }
+
+/** PUT /v1/apps/{appId}/grant: the fields the host decides; the rest is Rootstock's. */
+export type AppGrantInput = Pick<AppGrant, "appPermissions" | "delegable" | "offline"> & Partial<Pick<AppGrant, "basedOnManifest" | "note" | "decidedBy">>;
+
+/** PUT /v1/users/{userId}/consents/{appId}. */
+export type UserConsentInput = Pick<UserConsent, "scopes" | "offline"> & Partial<Pick<UserConsent, "expiresAt">>;
 
 export type { AppGrant, UserConsent, TenantAuthPolicy, Permission };

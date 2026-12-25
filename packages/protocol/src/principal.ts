@@ -31,6 +31,12 @@ export interface Principal {
   chain?: string[];
   /** Non-authorization claims the host passed through (roles, org, locale…). The platform does not interpret them. */
   claims?: Record<string, unknown>;
+  /**
+   * The user's ceiling the gateway carries for delegated calls (client, user-delegated): full
+   * permission names ("app:<appId>:<scope>", "app:<appId>:*", "host:<scope>", "*"). An app checks
+   * `scopes`, never this.
+   */
+  ceiling?: string[];
   requestId: string;
 }
 
