@@ -75,6 +75,12 @@ export interface Infra {
    */
   envRevision(tenantId: string, appId: string): Promise<string>;
   /**
+   * Before a deployment begins (control calls it before migrating): refuse a manifest whose infra
+   * parts are invalid or over the limits (E_MANIFEST_INVALID) or whose required secrets are not set
+   * (E_SECRET_MISSING), so nothing is migrated or switched.
+   */
+  preflight(tenantId: string, appId: string, manifest: RootstockManifest): Promise<void>;
+  /**
    * Apply the pending migrations of one SQL binding before a deployment becomes active: all of them
    * in one transaction, so a failure changes nothing. dryRun applies and rolls back (draft promote).
    * Throws E_MIGRATION_FAILED or E_MIGRATION_CHANGED.
