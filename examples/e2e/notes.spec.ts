@@ -1,0 +1,60 @@
+import { expect, test, type FrameLocator, type Page } from "@playwright/test";
+
+/** The host page with the notes app mounted, signed in as user. */
+async function open(page: Page, user: string): Promise<FrameLocator> {
+  await page.goto("/host/");
+  await expect(page.locator("#status")).toHaveText(/^ready: /);
+  if (user !== (await page.locator("#user").inputValue())) await switchUser(page, user);
+  return notes(page);
+}
+
+function notes(page: Page): FrameLocator {
+  return page.frameLocator("#app iframe");
+}
+
+/** Sign in as another user: the host starts the app again, and says so once the new instance is ready. */
+async function switchUser(page: Page, user: string): Promise<void> {
+  await page.locator("#user").fill(user);
+  await page.locator("#user").dispatchEvent("change");
+  await expect(page.locator("#status")).toHaveText("ready: " + user);
+}
+
+async function add(app: FrameLocator, text: string): Promise<void> {
+  await app.locator("#text").fill(text);
+  await expect(app.locator("#text")).toHaveValue(text);
+  await app.locator("#add button").click();
+  await expect(app.locator("#list li", { hasText: text })).toHaveCount(1);
+}
+
+test("an app adds, lists and deletes notes through the host proxy", async ({ page }) => {
+  const app = await open(page, "alice");
+  const text = "note " + Date.now();
+  await add(app, text);
+  await expect(app.locator("#error")).toHaveText("");
+
+  // A fresh instance reads them back from the backend.
+  await page.reload();
+  await expect(page.locator("#status")).toHaveText("ready: alice");
+  await expect(notes(page).locator("#list li", { hasText: text })).toHaveCount(1);
+
+  await notes(page).locator("#list li", { hasText: text }).getByRole("button", { name: "Delete" }).click();
+  await expect(notes(page).locator("#list li", { hasText: text })).toHaveCount(0);
+  await expect(notes(page).locator("#error")).toHaveText("");
+});
+
+test("each user sees only their own notes", async ({ page }) => {
+  const app = await open(page, "alice");
+  const text = "alice only " + Date.now();
+  await add(app, text);
+
+  await switchUser(page, "bob");
+  const bob = notes(page);
+  await expect(bob.locator("#text")).toBeVisible();
+  await expect(bob.locator("#error")).toHaveText("");
+  await expect(bob.locator("#list li", { hasText: text })).toHaveCount(0);
+  await add(bob, "bob's " + Date.now());
+
+  await switchUser(page, "alice");
+  await expect(notes(page).locator("#list li", { hasText: text })).toHaveCount(1);
+  await expect(notes(page).locator("#list li", { hasText: "bob's" })).toHaveCount(0);
+});

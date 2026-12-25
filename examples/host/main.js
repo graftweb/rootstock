@@ -40,10 +40,17 @@ const notes = await files("/", {
   "rootstock-graft/wire.js": "node_modules/@graftweb/rootstock-graft/dist/wire.js",
 });
 await host.apps.install({ files: notes });
-let inst = host.mount("com.example.notes", $("app"));
-// Another user: start the app again (tokens are cached per user).
-$("user").onchange = () => {
-  inst.terminate();
+// The app runs for one user at a time: on a change of user, start it again (tokens are cached per user).
+let inst;
+let user;
+async function start() {
+  if ($("user").value === user) return;
+  user = $("user").value;
+  await inst?.terminate();
+  $("status").textContent = "starting…";
   inst = host.mount("com.example.notes", $("app"));
-};
-$("status").textContent = "ready";
+  await inst.ready;
+  $("status").textContent = "ready: " + user;
+}
+$("user").onchange = start;
+await start();
