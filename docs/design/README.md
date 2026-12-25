@@ -121,7 +121,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
 - App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
-- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
+- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404，把连续的 `/` 合并、`%2F`/`%5F`（不分大小写）解码后落在其下的也 404（App 自己的路由可能做同样的归一化）；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
 
 ### 8.2 控制面
 

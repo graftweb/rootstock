@@ -146,13 +146,15 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /**
  * The URL an app worker sees for a path: the gateway's origin with exactly this path. Built by
  * assignment, so a path such as "//host/x" stays a path and cannot change the host. Platform event
- * paths are refused.
+ * paths are refused, and so are look-alikes (repeated slashes, encoded "/" or "_") that an app's own
+ * router might normalize into one.
  */
 export function appRequestUrl(base: string, pathname: string, search: string): URL {
   const url = new URL(base);
   url.pathname = pathname;
   url.search = search;
-  if (url.pathname.startsWith(EVENTS_PATH)) throw new RootstockError("E_NOT_FOUND", "platform event paths are not reachable by requests");
+  const folded = url.pathname.replace(/%2f/gi, "/").replace(/%5f/gi, "_").replace(/\/{2,}/g, "/");
+  if (folded.startsWith(EVENTS_PATH)) throw new RootstockError("E_NOT_FOUND", "platform event paths are not reachable by requests");
   return url;
 }
 

@@ -193,9 +193,14 @@ describe("gateway, control and runtime on workerd", () => {
   it("never turns a request into a platform event", async () => {
     const auth = { authorization: "Bearer " + ADMIN };
     const queue = JSON.stringify({ queue: "JOBS", messages: [{ id: "x", body: "retry", attempts: 1, timestamp: 0 }] });
-    for (const path of ["//x/__rootstock/events/queue", "/%2F__rootstock/events/queue", "//__rootstock/events/queue"]) {
+    for (const path of ["//x/__rootstock/events/queue", "/x/__rootstock/events/queue"]) {
       const res = await fetch(base + "/acme/com.acme.hello" + path, { method: "POST", headers: auth, body: queue });
       expect(await res.text(), path).toMatch(/^v1\.0\.0 \//);
+    }
+    for (const path of ["/%2F__rootstock/events/queue", "//__rootstock/events/queue", "/%5F_rootstock/events/queue", "/__rootstock%2fevents/queue", "///__rootstock//events/queue"]) {
+      const res = await fetch(base + "/acme/com.acme.hello" + path, { method: "POST", headers: auth, body: queue });
+      expect(res.status, path).toBe(404);
+      expect(await res.text(), path).not.toContain('"ack"');
     }
     for (const path of ["//x/__rootstock/events/queue", "/__rootstock/events/queue"]) {
       const res = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello&path=" + encodeURIComponent(path), { headers: auth });
