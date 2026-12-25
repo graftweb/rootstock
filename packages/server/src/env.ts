@@ -11,7 +11,7 @@ export interface PlatformEnv {
   AUTH: DurableObjectNamespace;
   /** Per (tenant, app, binding): an app's SQL database (infra). */
   SQL: DurableObjectNamespace;
-  /** Per (tenant, app, binding) or per shared name: key-value (infra). */
+  /** Per (tenant, app, binding) or per shared name: key-value, and the metadata of blob bindings (infra). */
   KV: DurableObjectNamespace;
   /** Per (tenant, app): queues, schedules and their alarms; secrets (infra). */
   APPSTATE: DurableObjectNamespace;
