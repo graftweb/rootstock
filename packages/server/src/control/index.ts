@@ -1,0 +1,335 @@
+/*
+ * The control plane: package upload, deployments (migrate, then switch the active pointer),
+ * rollback with a schema guard, draft promotion, uninstall, history and describe.
+ */
+import {
+  DEFAULT_MAIN,
+  DEFAULT_MIGRATIONS,
+  DIGEST_PATTERN,
+  MANIFEST_FILE,
+  RootstockError,
+  draftBase,
+  isAppId,
+  listMigrations,
+  packageDigest,
+  schemaVersion,
+  validateManifest,
+  type AppDescription,
+  type Deployment,
+  type DeployRequest,
+  type RollbackRequest,
+  type RootstockManifest,
+} from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "../env.js";
+import type { ActiveApp, Control, ControlDeps } from "../internal.js";
+import type { RegistryObject, Result, StoredPackage } from "./registry.js";
+import { readZip } from "./zip.js";
+
+export { RegistryObject } from "./registry.js";
+
+/** Upload limits. */
+export const PACKAGE_LIMITS = { maxUploadBytes: 10 << 20, maxEntries: 1000, maxBytes: 50 << 20 };
+/** How long an isolate trusts its copy of an active pointer: the switch window. */
+export const POINTER_TTL_MS = 1000;
+/** Files the loader gets as modules. */
+const MODULE_PATTERN = /\.(m?js|json|wasm)$/;
+/** Package paths the runtime uses for its own modules. */
+const RESERVED_PREFIX = "__rootstock/";
+/** Optional API descriptions a package can ship for describe. */
+const API_FILES = { openapi: "api/openapi.json", markdown: "api/README.md" } as const;
+
+type Registry = DurableObjectStub<RegistryObject>;
+
+interface PointerEntry {
+  at: number;
+  value: { deployment: Deployment; manifest: RootstockManifest } | null;
+}
+
+// Isolate caches. Pointers expire quickly; package content never changes for a digest.
+const pointers = new Map<string, PointerEntry>();
+const contents = new Map<string, { modules: ActiveApp["modules"]; mainModule: string }>();
+const MAX_CONTENTS = 64;
+
+export function createControl(env: PlatformEnv, deps: ControlDeps): Control {
+  const registry = (tenantId: string): Registry => env.REGISTRY.get(env.REGISTRY.idFromName(tenantId)) as unknown as Registry;
+
+  async function pointer(tenantId: string, appId: string, fresh = false) {
+    const key = tenantId + "/" + appId;
+    const hit = pointers.get(key);
+    if (!fresh && hit && Date.now() - hit.at < POINTER_TTL_MS) return hit.value;
+    const value = (await registry(tenantId).active(appId)) as PointerEntry["value"];
+    pointers.set(key, { at: Date.now(), value });
+    return value;
+  }
+
+  async function content(tenantId: string, digest: string, manifest: RootstockManifest) {
+    const key = tenantId + "/" + digest;
+    let hit = contents.get(key);
+    if (!hit) {
+      const files = (await registry(tenantId).packageFiles(digest)) as Record<string, Uint8Array>;
+      hit = toModules(files, manifest);
+      if (contents.size >= MAX_CONTENTS) contents.delete(contents.keys().next().value!);
+      contents.set(key, hit);
+    }
+    return hit;
+  }
+
+  async function active(tenantId: string, appId: string): Promise<ActiveApp | undefined> {
+    const p = await pointer(tenantId, appId);
+    if (!p) return undefined;
+    const { modules, mainModule } = await content(tenantId, p.deployment.digest, p.manifest);
+    return { deployment: p.deployment, manifest: p.manifest, modules, mainModule };
+  }
+
+  async function upload(request: Request, tenantId: string, appId: string, digest: string): Promise<Response> {
+    if (!DIGEST_PATTERN.test(digest)) throw new RootstockError("E_INVALID_REQUEST", "the digest must be 64 lowercase hex digits");
+    const reg = registry(tenantId);
+    const existing = (await reg.hasPackage(digest)) as StoredPackage | null;
+    if (existing) {
+      checkOwner(existing.manifest, appId);
+      return Response.json(describePackage(existing), { status: 200 });
+    }
+    const length = Number(request.headers.get("content-length") ?? "0");
+    if (length > PACKAGE_LIMITS.maxUploadBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the package is over " + PACKAGE_LIMITS.maxUploadBytes + " bytes");
+    const body = new Uint8Array(await request.arrayBuffer());
+    if (body.byteLength > PACKAGE_LIMITS.maxUploadBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the package is over " + PACKAGE_LIMITS.maxUploadBytes + " bytes");
+    const files = await readZip(body, PACKAGE_LIMITS);
+    let actual: string;
+    try {
+      actual = await packageDigest(files);
+    } catch (e) {
+      throw new RootstockError("E_PACKAGE_INVALID", (e as Error).message);
+    }
+    if (actual !== digest) throw new RootstockError("E_PACKAGE_INVALID", "the digest does not match the package's files", { expected: digest, actual });
+    for (const [path, data] of files) {
+      if (path.startsWith(RESERVED_PREFIX)) throw new RootstockError("E_PACKAGE_INVALID", "paths under " + RESERVED_PREFIX + " are reserved for the platform", { path });
+      if (path.endsWith(".json") && path !== MANIFEST_FILE) {
+        try {
+          JSON.parse(new TextDecoder().decode(data));
+        } catch {
+          throw new RootstockError("E_PACKAGE_INVALID", path + " is not valid JSON", { path });
+        }
+      }
+    }
+    const manifest = parseManifest(files);
+    checkOwner(manifest, appId);
+    const main = manifest.main ?? DEFAULT_MAIN;
+    if (!files.has(main)) throw new RootstockError("E_PACKAGE_INVALID", "the entry module " + main + " is not in the package");
+    for (const [binding, dir] of sqlBindings(manifest)) {
+      try {
+        listMigrations(files.keys(), dir);
+      } catch (e) {
+        throw new RootstockError("E_PACKAGE_INVALID", (e as Error).message, { binding });
+      }
+    }
+    const stored = (await reg.putPackage(digest, manifest, [...files])) as StoredPackage;
+    return Response.json(describePackage(stored), { status: 201 });
+  }
+
+  /**
+   * Deploy a stored package to an app: begin (E_CONFLICT while another deployment runs), apply
+   * each SQL binding's pending migrations, then switch the pointer by compare-and-swap. A failure
+   * before the switch leaves the active deployment as it was.
+   */
+  async function deploy(
+    tenantId: string,
+    appId: string,
+    digest: string,
+    options: { expectedActive?: string | null; migrate: boolean; dryRunFirst?: boolean },
+  ): Promise<Deployment> {
+    const reg = registry(tenantId);
+    const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
+    if (!pkg) throw new RootstockError("E_NOT_FOUND", "no package with this digest; upload it first with PUT /v1/apps/{appId}/packages/{digest}", { digest });
+    checkOwner(pkg.manifest, appId, true);
+    const all = await migrationsOf(reg, pkg);
+    const version = Math.max(0, ...all.map((m) => m.schemaVersion));
+    const migrations = options.migrate ? all : [];
+
+    if (options.dryRunFirst) {
+      for (const m of migrations) await deps.infra.migrate(tenantId, appId, m.binding, m.files, { dryRun: true });
+    }
+    const deployment = unwrap((await reg.begin({ appId, digest, version: pkg.manifest.version, schemaVersion: version, expectedActive: options.expectedActive })) as Result<Deployment>);
+    try {
+      for (const m of migrations) await deps.infra.migrate(tenantId, appId, m.binding, m.files);
+    } catch (e) {
+      const error = e instanceof RootstockError ? e : new RootstockError("E_MIGRATION_FAILED", (e as Error).message);
+      await reg.fail(appId, deployment.id, { code: error.code, message: error.message });
+      throw error;
+    }
+    const activated = unwrap((await reg.activate(appId, deployment.id)) as Result<Deployment>);
+    pointers.delete(tenantId + "/" + appId);
+    await deps.infra.activate(tenantId, appId, pkg.manifest);
+    return activated;
+  }
+
+  async function rollback(tenantId: string, appId: string, body: RollbackRequest): Promise<Deployment> {
+    if (typeof body?.to !== "string") throw new RootstockError("E_INVALID_REQUEST", "rollback needs { to: <deployment id> }");
+    const reg = registry(tenantId);
+    const target = (await reg.deployment(appId, body.to)) as Deployment | null;
+    if (!target) throw new RootstockError("E_NOT_FOUND", "no such deployment of this app", { deployment: body.to });
+    if (target.status !== "superseded" && target.status !== "active") throw new RootstockError("E_CONFLICT", "only a deployment that was active can be rolled back to", { status: target.status });
+    const current = await pointer(tenantId, appId, true);
+    // Migrations only move forward, so the database is at the highest version any deployment reached.
+    const dbVersion = (await reg.schemaHighWater(appId)) as number;
+    if (target.schemaVersion < dbVersion && !body.allowSchemaMismatch) {
+      throw new RootstockError("E_SCHEMA_MISMATCH", "the target expects schema " + target.schemaVersion + ", the database is at " + dbVersion, {
+        target: target.schemaVersion,
+        database: dbVersion,
+      });
+    }
+    // The schema stays where it is: rollback switches code only.
+    return deploy(tenantId, appId, target.digest, { expectedActive: current?.deployment.id ?? null, migrate: false });
+  }
+
+  async function promote(tenantId: string, draftId: string, body: { expectedActive?: string | null }): Promise<Deployment> {
+    const base = draftBase(draftId);
+    if (!base) throw new RootstockError("E_INVALID_REQUEST", draftId + " is not a draft id (<appId>--draft-<n>)");
+    const draft = await pointer(tenantId, draftId, true);
+    if (!draft) throw new RootstockError("E_NO_DEPLOYMENT", "the draft has no active deployment to promote");
+    return deploy(tenantId, base, draft.deployment.digest, { expectedActive: body?.expectedActive, migrate: true, dryRunFirst: true });
+  }
+
+  async function describe(tenantId: string, appId: string): Promise<AppDescription> {
+    const p = await pointer(tenantId, appId, true);
+    if (!p) throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment");
+    const out: AppDescription = {
+      appId,
+      version: p.manifest.version,
+      deployment: { id: p.deployment.id, digest: p.deployment.digest, schemaVersion: p.deployment.schemaVersion },
+      scopes: p.manifest.auth?.scopes ?? {},
+    };
+    if (p.manifest.auth?.public?.length) out.public = p.manifest.auth.public;
+    const files = (await registry(tenantId).packageFiles(p.deployment.digest, Object.values(API_FILES))) as Record<string, Uint8Array>;
+    const text = (path: string) => (files[path] ? new TextDecoder().decode(files[path]) : undefined);
+    const openapi = text(API_FILES.openapi);
+    const markdown = text(API_FILES.markdown);
+    if (openapi !== undefined) {
+      try {
+        out.api = { format: "openapi", document: JSON.parse(openapi) as Record<string, unknown> };
+      } catch {
+        // An unreadable document is left out rather than failing describe.
+      }
+    } else if (markdown !== undefined) out.api = { format: "markdown", text: markdown };
+    return out;
+  }
+
+  async function handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined> {
+    const m = /^\/v1\/apps\/([^/]+)(\/.*)?$/.exec(url.pathname);
+    if (!m) return undefined;
+    const appId = decodeURIComponent(m[1]!);
+    const rest = m[2] ?? "";
+    const method = request.method;
+    const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
+    const known = rest === "" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest.startsWith("/packages/");
+    if (!known) return undefined;
+    if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
+
+    if (route(/^\/packages\/[^/]+$/, "PUT")) return upload(request, tenantId, appId, rest.slice("/packages/".length));
+    if (route("/deployments", "POST")) {
+      const body = await json<DeployRequest>(request);
+      if (typeof body.digest !== "string") throw new RootstockError("E_INVALID_REQUEST", "a deployment needs { digest }");
+      return Response.json(await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true }), { status: 201 });
+    }
+    if (route("/deployments", "GET")) {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "50") || 50));
+      return Response.json(await registry(tenantId).deployments(appId, limit));
+    }
+    if (route("/rollback", "POST")) return Response.json(await rollback(tenantId, appId, await json<RollbackRequest>(request)), { status: 201 });
+    if (route("/promote", "POST")) return Response.json(await promote(tenantId, appId, await json<{ expectedActive?: string | null }>(request, true)), { status: 201 });
+    if (route("/describe", "GET")) return Response.json(await describe(tenantId, appId));
+    if (route("", "DELETE")) {
+      const known = (await registry(tenantId).uninstall(appId)) as boolean;
+      pointers.delete(tenantId + "/" + appId);
+      if (!known) throw new RootstockError("E_NOT_FOUND", "no such app", { appId });
+      await deps.infra.uninstall(tenantId, appId);
+      return new Response(null, { status: 204 });
+    }
+    if (rest === "") return undefined; // other methods on the app itself belong to other modules
+    return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: allowFor(rest) } });
+  }
+
+  return { active, handle };
+}
+
+function allowFor(rest: string): string {
+  if (rest.startsWith("/packages/")) return "PUT";
+  if (rest === "/deployments") return "GET, POST";
+  if (rest === "/describe") return "GET";
+  return "POST";
+}
+
+async function json<T>(request: Request, optional = false): Promise<T> {
+  const text = await request.text();
+  if (!text && optional) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new RootstockError("E_INVALID_REQUEST", "the request body must be JSON");
+  }
+}
+
+function unwrap<T>(result: Result<T>): T {
+  if (result.ok) return result.value;
+  throw new RootstockError(result.error.code, result.error.message, result.error.detail);
+}
+
+function parseManifest(files: Map<string, Uint8Array>): RootstockManifest {
+  const raw = files.get(MANIFEST_FILE);
+  if (!raw) throw new RootstockError("E_PACKAGE_INVALID", MANIFEST_FILE + " is missing from the package");
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder().decode(raw));
+  } catch {
+    throw new RootstockError("E_MANIFEST_INVALID", MANIFEST_FILE + " is not JSON");
+  }
+  const result = validateManifest(value);
+  if (!result.ok) throw new RootstockError("E_MANIFEST_INVALID", MANIFEST_FILE + " has errors", { issues: result.issues });
+  return result.manifest;
+}
+
+/** A package belongs to the app its manifest names; promote also deploys a draft's package to its app. */
+function checkOwner(manifest: RootstockManifest, appId: string, allowDraft = false): void {
+  if (manifest.id === appId) return;
+  if (allowDraft && draftBase(manifest.id) === appId) return;
+  throw new RootstockError("E_PACKAGE_INVALID", "the package is for " + manifest.id + ", not " + appId, { id: manifest.id, appId });
+}
+
+function sqlBindings(manifest: RootstockManifest): [binding: string, dir: string][] {
+  return Object.entries(manifest.resources ?? {}).flatMap(([name, r]) => (r.type === "sql" ? [[name, r.migrations ?? DEFAULT_MIGRATIONS] as [string, string]] : []));
+}
+
+async function migrationsOf(reg: Registry, pkg: StoredPackage) {
+  const bindings = sqlBindings(pkg.manifest);
+  if (!bindings.length) return [];
+  const files = (await reg.packageFiles(pkg.digest, bindings.map(([, dir]) => (dir.endsWith("/") ? dir : dir + "/")))) as Record<string, Uint8Array>;
+  return bindings.map(([binding, dir]) => {
+    const list = listMigrations(Object.keys(files), dir);
+    return {
+      binding,
+      schemaVersion: schemaVersion(list),
+      files: list.map((m) => ({ name: m.path.slice(m.path.lastIndexOf("/") + 1), sql: new TextDecoder().decode(files[m.path]) })),
+    };
+  });
+}
+
+/** Loader modules: JavaScript as text, JSON as a parsed value, WebAssembly as bytes. */
+function toModules(files: Record<string, Uint8Array>, manifest: RootstockManifest): { modules: ActiveApp["modules"]; mainModule: string } {
+  const modules: ActiveApp["modules"] = {};
+  const decoder = new TextDecoder();
+  for (const [path, data] of Object.entries(files)) {
+    if (path === MANIFEST_FILE || !MODULE_PATTERN.test(path)) continue;
+    if (path.endsWith(".wasm")) modules[path] = { wasm: data.slice().buffer };
+    else if (path.endsWith(".json")) {
+      try {
+        modules[path] = { json: JSON.parse(decoder.decode(data)) as unknown };
+      } catch {
+        // Checked at upload; a package stored before that check simply lacks the module.
+      }
+    } else modules[path] = decoder.decode(data);
+  }
+  return { modules, mainModule: manifest.main ?? DEFAULT_MAIN };
+}
+
+function describePackage(p: StoredPackage) {
+  return { digest: p.digest, appId: p.manifest.id, version: p.manifest.version, size: p.size, createdAt: p.createdAt };
+}

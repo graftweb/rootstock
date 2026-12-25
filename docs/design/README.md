@@ -13,9 +13,9 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 | 积木 | 用途 |
 |---|---|
-| Worker Loader（`workerLoader` 绑定，`env.LOADER.get(name, () => ({ mainModule, modules, env, globalOutbound }))`） | 按 `(tenant, app, deployment)` 动态加载 App Worker；名字含部署 id，切换部署即换名，旧实例自然回收；`limits.memoryMb` 限内存 |
+| Worker Loader（`workerLoader` 绑定，`env.LOADER.get(name, () => ({ mainModule, modules, env, globalOutbound }))`） | 按 `(tenant, app, deployment)` 动态加载 App Worker；名字含部署 id 与 infra 的 envRevision，切换部署或 secrets/裁决变化即换名，旧实例自然回收。`limits` 只有 `subRequests` 生效，`cpuMs` 在 workerd 与 CF 上都不强制（见 §8.4） |
 | `globalOutbound: null` 或指向 egress 入口 | App Worker 的全局 `fetch` 默认断网；出站只经平台的 egress 入口（按 Grant 的 `net:*` 判定） |
-| `ctx.exports.<Entrypoint>({ props })`（compat flag `enable_ctx_exports`） | 把平台的 `WorkerEntrypoint` 作为绑定交给 App Worker，`props` 由网关在加载时固定（tenant、app、binding、principal 句柄）。App 代码无法改写 props，因此无法冒充别的 App 或租户 |
+| `ctx.exports.<Entrypoint>({ props })`（compat flag `enable_ctx_exports`） | 把平台的 `WorkerEntrypoint` 作为绑定交给 App Worker，`props` 由平台固定（绑定：tenant、app、binding；`env.RS`：每请求一个 stub，props 含该请求的 principal）。App 代码无法改写 props，因此无法冒充别的 App 或租户 |
 | SQLite Durable Object（`enableSql`，`ctx.storage.sql`；workerd 用 `localDisk` 落盘） | 每 (租户, App, 绑定) 一个 SQL 库；注册表、Grant、调度、队列状态也存于 DO |
 | DO alarm | Cron 与队列投递，两端同一实现 |
 
@@ -45,7 +45,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - 平台 Worker 之间用 `WorkerEntrypoint` RPC；对外只有 HTTP（网关）。
 - App Worker 拿到的绑定全部是平台入口的 RPC stub，`props` 固定身份；共享物理资源的隔离在入口内强制（键规范化、前缀），不在 App 代码中。
-- principal 经 `Rootstock-Principal` 头传给 App Worker（网关先剥离所有入站 `Rootstock-*` 头）。需要按调用者判定的绑定操作（共享资源、`env.RS.app/host/asUser`）由入口按 `props` 中网关写入的请求句柄关联已验证的 principal，不信任 App 传回的对象。
+- principal 经 `Rootstock-Principal` 头（principal UTF-8 JSON 的 base64url，`encodePrincipal`）传给 App Worker（网关先剥离所有入站 `Rootstock-*` 头）。需要按调用者判定的操作（`env.RS.app/host/asUser`）不信任 App 传回的任何对象：运行时每个请求创建一个 `PlatformEntrypoint` stub，其 `props` 固定该请求已验证的 principal，作为 RPC 参数交给 App Worker 的包装模块（§8.3）。
 - 错误一律 `RootstockError` → `{ error: { code, message, hint, detail, requestId } }`。新错误码先加进 `packages/protocol/src/errors.ts`。
 - 时间一律 epoch 毫秒，选项时长以 `Ms`/`Seconds` 结尾。
 
@@ -103,3 +103,39 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 **appPrincipal**（cron、queue 等平台事件）：`kind: "app"`，`scopes: ["*"]`——App 对自己的后端不受限。
 
 **Host 库**（`@graftweb/rootstock-host`）：`generateSigningKey` / `importSigningKey`（kid 缺省为 RFC 7638 指纹）、`signAssertion`、`signAdminJwt`、`createTokenClient`（按请求参数缓存到过期前 30 s；`scope` 是断言里的用户上限，`narrow` 是交换时的进一步收窄）、`createAdminClient`（每次调用签一个新的管理 JWT，或用静态 Key）、`createOperatorClient`、`createHostVerifier`（Host 后端验证 App 经 `env.RS.host()` 发来的令牌，取 `/.well-known/jwks.json` 并缓存）。只用 WebCrypto 与 fetch。JWS 的签名与验证在 `@graftweb/rootstock-protocol` 的 `jose` 中，服务端与 Host 库共用。
+
+## 8. 网关、控制面与运行时（`src/gateway`、`src/control`、`src/runtime`、`@graftweb/rootstock`）
+
+### 8.1 网关
+
+- 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
+- App 请求：`EVENTS_PATH` 前缀从外部一律 404；查活动部署（无则 `E_NO_DEPLOYMENT`）；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB。
+- App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以响应中的 `Set-Cookie` 被删除（否则一个 App 的 Cookie 会发给所有 App）。
+
+### 8.2 控制面
+
+- `RegistryObject`：每租户一个 SQLite DO，存包（按 digest 去重，文件按 1 MB 分块存行）、App、部署与活动指针。指针切换是 DO 内的本地事务，即部署状态机依赖的 CAS。DO 的方法用 `{ ok, value | error }` 返回可预期的失败（RPC 不保留错误码）。
+- 上传 `PUT /v1/apps/{appId}/packages/{digest}`：≤ 10 MB、≤ 1000 个文件、解压后 ≤ 50 MB；ZIP（stored/deflate，无 ZIP64、无加密，逐项校验 CRC）；按 §4 重算 digest；`validateManifest`；清单 `id` 须为该 App；入口模块须存在；`__rootstock/` 前缀保留给平台；JSON 文件须可解析；迁移目录不得有重号。已存在的 digest 直接 200。
+- 部署 `POST /deployments { digest, expectedActive? }`：`begin`（同一 App 有进行中的部署、或 `expectedActive` 不符 → `E_CONFLICT`；卡住超过 15 分钟的不再阻塞）→ 各 SQL 绑定的待执行迁移（infra，一个事务）→ `activate` 以 begin 时看到的指针做 CAS → `infra.activate`。迁移失败或 CAS 失败时部署记为 `failed`，指针不动。`schemaVersion` = 各 SQL 绑定迁移最大序号中的最大者。
+- 回滚 `POST /rollback { to, allowSchemaMismatch? }`：目标须曾经活动过；数据库的版本取任何激活过的部署的最大 `schemaVersion`（迁移只前进），目标更低时 `E_SCHEMA_MISMATCH`，除非显式允许。回滚产生一条新部署（同一 digest），不执行迁移。
+- promote `POST /v1/apps/{draftId}/promote`：草稿当前活动部署的 digest 部署到正式 App：先对正式库 dry-run 全部待执行迁移，再正式部署。包清单 `id` 为草稿 id 时也接受（仅 promote）。
+- `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`；历史与包保留。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
+- `control.active` 在 isolate 内缓存指针 1 s（即切换窗口；本 isolate 部署后立即失效），包内容按 digest 永久缓存（≤ 64 个）。
+
+### 8.3 运行时
+
+- 加载：`LOADER.get("<tenant>/<appId>/<deploymentId>/<envRevision>", …)`，冷加载时才调用 `infra.appEnv`。模块 = 包内 `.js/.mjs`（文本）、`.json`（`{ json }`）、`.wasm`（`{ wasm }`），加上平台的 `__rootstock/main.js`（包装模块，为 mainModule）与 `__rootstock/bindings.js`（infra 的 shim，导出 `wrapEnv`）。`compat: ["nodejs"]` → `nodejs_compat`。`globalOutbound` = `EgressEntrypoint`（props 固定 tenant、app）。`limits`：`subRequests` 默认 50（清单可要求更少），`cpuMs` 照传但不生效。
+- 调用：网关（或 `env.RS.app`、事件）调用包装模块导出的 `RootstockEntry.handle(request, rs)`，`rs` = `ctx.exports.PlatformEntrypoint({ props: { tenantId, appId, deployment, principal, exp } })`。包装模块：`env = wrapEnv(原始 env)`（每个 isolate 一次）加上 `env.RS`（同步字段 `tenantId/appId/deployment/resources`，`app()/host()/asUser()` 委托给 `rs`）；`ctx` 带 `principal` 与 `waitUntil`；`POST /__rootstock/events/scheduled|queue` 且 App 导出了 `scheduled`/`queue` 时调用它们（否则交给 `fetch`）；未捕获的异常 → 500 `E_INTERNAL`，`detail.cause` 为异常消息（供自我修正）；带 `toResponse()` 的错误（SDK 的 `RootstockError`）按其响应返回。
+- `env.RS` stub 在 2 × 墙钟上限后拒绝调用，留到请求之外（`waitUntil`、全局变量）不能再用。
+- `PlatformEntrypoint.appFetch`：目标的活动部署 → `auth.delegate`（默认传播用户委托、`{ as: "app" }`、`asUser`）→ 同一 `runtime.invoke`，请求 id 沿用；不能到达事件路径；转发时去掉 `Authorization`、`Cookie`、`Rootstock-*`。`hostFetch`：`auth.hostToken` → `Authorization: Bearer` 发往租户的 `hostUrl` + 路径。
+- 事件：`EventsEntrypoint.deliver(tenantId, appId, event)`（infra 的调度器经 `ctx.exports` 调用）以 `auth.appPrincipal` POST 到事件路径，墙钟 15 分钟，返回 `PlatformEventOutcome`。queue：未显式处理的消息在 handler 成功时 ack；单条 `ack()/retry()` 优先于 `ackAll()/retryAll()`；handler 抛出时返回 500，只有显式 ack 的列在 `ack` 中。
+
+### 8.4 限额与 egress
+
+- 墙钟：请求 30 s（到响应头为止），事件 15 min，超时 `E_LIMIT_EXCEEDED`。CPU：Worker Loader 的 `cpuMs` 在 workerd 与 CF 上都不强制；workerd 上一个死循环会占住它所在的线程，自部署多租户需要进程级看门狗（已知限制）。
+- egress：`isBlockedHost` 拒绝非 http(s)、`localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`、私网/回环/链路本地/CGNAT/组播等 IPv4 字面量与 `::1`、`fc00::/7`、`fe80::/10`、IPv4 映射地址；其余要求 Grant 的 `appPermissions` 有 `{ resource: "net:<origin>", access: ["fetch"] }`（isolate 内缓存 5 s）。解析到私网的域名由下层网络拦截：workerd 上 `PUBLIC_NET` 是只允许公网地址的 network 服务；CF 本身不路由到私网。
+- workerd 配置：`@graftweb/rootstock-server/workerd` 的 `workerdConfig(opts)` 生成 capnp 文本，`workerdDirectories(opts)` 是启动前须存在的目录；传 `configDir` 时 embed 用相对路径（capnp 的 embed 只认相对配置文件的路径，否则需 `--import-path=/`）。平台 Worker 的单文件 bundle 是 `@graftweb/rootstock-server/worker.js`。
+
+### 8.5 Worker SDK
+
+`defineWorker<Env>({ fetch, scheduled, queue })`：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部，缺则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。

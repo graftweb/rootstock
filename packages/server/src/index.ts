@@ -2,15 +2,15 @@
  * The platform worker: gateway (default export), plus the entrypoints and Durable Objects each
  * module exports. Modules add their exports here as they land.
  */
-import { RootstockError } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
+import { gatewayFetch } from "./gateway/index.js";
 
 export type { PlatformEnv } from "./env.js";
 export { AuthObject } from "./auth/object.js";
 export { createAuth } from "./auth/index.js";
+export { RegistryObject } from "./control/index.js";
+export { EgressEntrypoint, EventsEntrypoint, PlatformEntrypoint } from "./runtime/index.js";
 
 export default {
-  async fetch(_request: Request, _env: PlatformEnv, _ctx: ExecutionContext): Promise<Response> {
-    return new RootstockError("E_NOT_FOUND", "not implemented yet").toResponse();
-  },
+  fetch: gatewayFetch,
 } satisfies ExportedHandler<PlatformEnv>;

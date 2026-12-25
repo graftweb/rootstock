@@ -22,13 +22,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./workerd": {
+      "types": "./dist/workerd.d.ts",
+      "default": "./dist/workerd.js"
+    },
+    "./worker.js": "./dist/worker.js"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node scripts/bundle.mjs",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs"
   },
   "dependencies": {
@@ -39,6 +44,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261223.1",
+    "esbuild": "^0.28.2",
+    "workerd": "^1.20261223.1",
     "wrangler": "^4.177.0"
   }
 }
