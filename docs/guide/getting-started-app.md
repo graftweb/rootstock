@@ -112,10 +112,11 @@ export default defineWorker<Env>({
 });
 ```
 
-- `ctx.principal` is who the request is from, as the gateway established it: `kind`, `userId`, `appId` (the source or acting app), `scopes` (already the final intersection), `claims` (what the host passed through). The worker never sees a token; `Authorization`, `Cookie` and `Rootstock-*` request headers are removed, and `Set-Cookie` is removed from responses (all apps share the gateway's origin).
+- `ctx.principal` is who the request is from, as the gateway established it: `kind`, `userId`, `appId` (the source or acting app), `scopes` (already the final intersection), `claims` (what the host passed through). The worker never sees a token; `Authorization`, `Cookie` and `Rootstock-*` request headers are removed, and `Set-Cookie` is removed from responses (all apps share the gateway's origin). Responses also get `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`: a page an app serves runs in an opaque origin, so serve front ends from the host, not from the gateway.
 - `requireScope(ctx, ...scopes)` throws `E_FORBIDDEN` (`detail.missing`), `requireUser(ctx)` throws `E_UNAUTHENTICATED` and returns the user id, `hasScope(principal, scope)` only tests. `defineWorker` turns a thrown `RootstockError` into its JSON error response; any other uncaught error is a 500 `E_INTERNAL`.
 - **Data belongs to the app, not to the user.** Rootstock separates tenants and apps; scoping rows to `userId` is the worker's job, as above.
-- `ctx.waitUntil(promise)` keeps work going after the response; `env.RS` is not usable there (its per-request handle ends with the request).
+- `ctx.waitUntil(promise)` keeps work going after the response; do not rely on `env.RS` there (its per-request handle stops working at the request's time limit).
+- Platform events go to `scheduled` and `queue`. A worker without those handlers gets them in `fetch` as `POST /__rootstock/events/<type>`; if you handle them there, check `ctx.principal.kind === "app"` and `ctx.principal.appId` is your own app, because the path alone proves nothing.
 - A request has 30 s of wall-clock time until its response headers, scheduled and queue handlers 15 minutes (`E_LIMIT_EXCEEDED`); request bodies are at most 100 MB; each app has a request rate limit (`E_RATE_LIMITED`).
 
 ## 4. Bindings
