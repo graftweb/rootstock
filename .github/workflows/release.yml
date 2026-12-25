@@ -2,12 +2,9 @@ name: Release
 # Builds and checks every npm package (scripts/release/build-assets.sh), runs the conformance suite on workerd, and,
 # for a tag vX.Y.Z, makes a GitHub release with the tarballs and SHA256SUMS. npm publishing is publish.yml, by hand,
 # after the release (docs/contributing/release.md).
-#
-# Not enabled yet: only workflow_dispatch builds and checks a version (the assets are a workflow artifact). To make
-# releases from tags, uncomment the push trigger.
 on:
-  # push:
-  #   tags: ["v*"]
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:

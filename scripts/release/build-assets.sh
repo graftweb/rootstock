@@ -10,6 +10,14 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 
 node scripts/release/version.mjs "$version"
+# npm trusted publishing and provenance check that each package says it comes from this repository.
+node -e '
+  import("./scripts/release/packages.mjs").then(({ PACKAGES }) => {
+    const fs = require("node:fs");
+    const bad = PACKAGES.filter(({ dir }) => !/^(git\+)?https:\/\/github\.com\/graftweb\/rootstock(\.git)?$/.test(JSON.parse(fs.readFileSync("packages/" + dir + "/package.json", "utf8")).repository?.url ?? ""));
+    if (bad.length) { console.error("repository.url is not github.com/graftweb/rootstock in: " + bad.map((p) => p.name).join(", ")); process.exit(1); }
+  });
+'
 npm install --no-audit --no-fund
 npm run build
 npm run typecheck

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Publishes a release from a maintainer's machine (npm with two-factor authentication) instead of publish.yml, for
-// example the first release (docs/contributing/release.md). It builds the release in a git worktree of HEAD, so the
+// The first publication of a release from a maintainer's machine (npm with two-factor authentication), before the
+// packages trust publish.yml (docs/contributing/release.md). It builds the release in a git worktree of HEAD, so the
 // working tree is left alone, then publishes every package in dependency order, asking for a one-time password when
 // npm wants one (again when it has expired). Versions already on npm are skipped, so it can be stopped and run again.
 //
-//   node scripts/release/publish-local.mjs [--version 0.1.0] [--dry-run] [--assets <dir>] [--otp <code>]
+//   node scripts/release/first-publish.mjs [--version 0.1.0] [--dry-run] [--assets <dir>] [--otp <code>]
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -22,7 +22,7 @@ const opt = (name, fallback) => {
 const dryRun = args.includes("--dry-run");
 const version = (opt("--version", "0.1.0") ?? "").replace(/^v/, "");
 if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
-  console.error("usage: publish-local.mjs [--version X.Y.Z] [--dry-run] [--assets <dir>] [--otp <code>]");
+  console.error("usage: first-publish.mjs [--version X.Y.Z] [--dry-run] [--assets <dir>] [--otp <code>]");
   process.exit(2);
 }
 const tag = version.includes("-") ? "next" : "latest";
@@ -125,4 +125,4 @@ for (const { name } of PACKAGES) {
 }
 rl.close();
 say(dryRun ? "Dry run: " + done.length + " packages would be published" : done.length + " published, " + skipped.length + " already there");
-if (!dryRun) console.log("Next: tag the published commit v" + version + " and push the tag (docs/contributing/release.md).");
+if (!dryRun) console.log("Next: node scripts/release/trust.mjs, so that publish.yml publishes the next releases; then tag this commit v" + version + " (docs/contributing/release.md).");

@@ -1,8 +1,8 @@
 name: Publish
 # Publishes a release's npm packages: the tarballs of its GitHub release (release.yml), checked against its
-# SHA256SUMS. By hand only, once the release is made (docs/contributing/release.md). Needs the repository secret
-# NPM_TOKEN (an npm automation or granular token that may publish @graftweb/rootstock*); npm adds provenance.
-# A dry run unless publish is set.
+# SHA256SUMS. By hand, once the release is made (docs/contributing/release.md). npm trusted publishing (OIDC): each
+# package on npmjs.com trusts this workflow (scripts/release/trust.mjs), so there is no token, and npm adds
+# provenance. A dry run unless publish is set.
 on:
   workflow_dispatch:
     inputs:
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read # the release's assets (gh release download)
-      id-token: write # npm provenance
+      id-token: write # npm trusted publishing
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -37,8 +37,13 @@ jobs:
           case "$version" in *-*) echo "tag=next" >> "$GITHUB_OUTPUT" ;; *) echo "tag=latest" >> "$GITHUB_OUTPUT" ;; esac
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: npm
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
       - name: The release's tarballs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,9 +53,7 @@ jobs:
       - name: npm publish
         env:
           PUBLISH: ${{ inputs.publish }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ "$PUBLISH" = true ] && [ -z "$NODE_AUTH_TOKEN" ]; then echo "the repository secret NPM_TOKEN is not set"; exit 1; fi
           set -- --access public --tag "${{ steps.v.outputs.tag }}" --provenance
           [ "$PUBLISH" = true ] || set -- "$@" --dry-run
           # Dependency order (scripts/release/packages.mjs); versions already on npm are skipped, so a failed run can be repeated.
