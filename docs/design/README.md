@@ -157,6 +157,23 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
 - **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
+- **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 80/s 节流以避开网关的每 App 限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：
+
+  机器：Intel Xeon（4 核，16 GiB，云沙箱虚拟机），Linux 6.18，Node 22.24，workerd 1.20261223.1。
+
+  | 操作 | n | 平均 ms | p50 | p90 | p99 |
+  |---|---|---|---|---|---|
+  | 冷加载（新部署的第一个请求） | 5 | 9.3 | 9.2 | 10.1 | 10.1 |
+  | 热请求（GET /ping） | 200 | 2.1 | 2.0 | 2.5 | 3.9 |
+  | SQL 读（按主键取一行） | 200 | 2.5 | 2.5 | 2.9 | 5.2 |
+  | SQL 写（UPDATE 一行） | 200 | 2.6 | 2.5 | 2.9 | 5.1 |
+  | KV put | 200 | 2.9 | 2.8 | 3.3 | 5.6 |
+  | KV get | 200 | 2.5 | 2.4 | 2.8 | 6.9 |
+  | blob put 1 MiB | 50 | 13.0 | 12.2 | 16.3 | 17.7 |
+  | blob get 1 MiB | 50 | 4.2 | 3.8 | 5.9 | 11.1 |
+  | App → App 一跳 | 200 | 3.0 | 2.9 | 3.5 | 6.7 |
+
+  解读：平台本身（网关 + 认证 + 加载好的 App）约 2 ms；一次绑定调用（入口 → DO）加约 0.3–0.8 ms；App → App 一跳约 1 ms；冷加载约 7 ms（App 很小，加载以模块编译为主）。1 MiB blob 写入要经过 shim → 入口 → disk 服务三段流式传输加元数据提交。这些数字只说明本地 workerd 的量级，不代表 Cloudflare 上的延迟（那里还有网络与 DO 的地理位置）。
 
 ## 10. 基础设施服务（`src/infra`）
 
