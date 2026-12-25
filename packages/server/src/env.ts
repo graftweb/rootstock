@@ -53,8 +53,16 @@ export interface WorkerCode {
   env?: Record<string, unknown>;
   /** null: no network from global fetch(); a Fetcher: every global fetch() goes to it. */
   globalOutbound?: Fetcher | null;
+  /** Per-invocation limits; on Cloudflare these are the only ones a loader can set. */
+  limits?: WorkerLimits;
+}
+
+export interface WorkerLimits {
+  cpuMs?: number;
+  subRequests?: number;
 }
 
 export interface WorkerStub {
-  getEntrypoint(name?: string, options?: { props?: unknown }): Fetcher;
+  /** With limits in both the code and here, the lower of each applies. */
+  getEntrypoint(name?: string | null, options?: { props?: unknown; limits?: WorkerLimits }): Fetcher;
 }
