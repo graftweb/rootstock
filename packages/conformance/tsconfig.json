@@ -6,10 +6,12 @@
       "ES2022"
     ],
     "types": [
-      "@cloudflare/workers-types"
+      "@cloudflare/workers-types",
+      "node"
     ]
   },
   "include": [
-    "probe/src"
+    "probe/src",
+    "test"
   ]
 }
