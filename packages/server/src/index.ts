@@ -6,6 +6,8 @@ import { RootstockError } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
 
 export type { PlatformEnv } from "./env.js";
+export { AuthObject } from "./auth/object.js";
+export { createAuth } from "./auth/index.js";
 
 export default {
   async fetch(_request: Request, _env: PlatformEnv, _ctx: ExecutionContext): Promise<Response> {

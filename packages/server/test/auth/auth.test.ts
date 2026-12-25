@@ -1,0 +1,389 @@
+import { describe, expect, it } from "vitest";
+import { decodeJwt, importJwk, signJwt, verifyJwtSignature } from "@graftweb/rootstock-protocol";
+import type { AccessTokenClaims, AppGrant, Principal } from "@graftweb/rootstock-protocol";
+import { ISSUER, URL_BASE, errorCode, hostKey, manifests, setup } from "./helpers.js";
+
+const crmGrant = {
+  appPermissions: [{ resource: "app:com.acme.mail", access: ["send"] }, { resource: "host:profile.read", access: ["call"] }, { resource: "public:/webhooks/", access: ["anonymous"] }],
+  delegable: [{ resource: "app:com.acme.mail", access: ["send", "outbox.read"] }, { resource: "host:*", access: ["call"] }],
+  offline: true,
+};
+
+describe("tenant registration", () => {
+  it("needs the operator key and a unique issuer", async () => {
+    const s = await setup();
+    expect((await s.call("GET", "/v1/tenants/acme")).status).toBe(401);
+    const t = await (await s.call("GET", "/v1/tenants/acme", { token: "op-key" })).json();
+    expect(t).toMatchObject({ tenantId: "acme", issuer: ISSUER, hostUrl: "https://erp.acme.test/api", policy: { accessTokenTtl: 300 } });
+    const other = await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: ISSUER, jwks: { keys: [s.host.publicJwk] } } });
+    expect(other.status).toBe(409);
+    const bad = await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: "x", jwks: { keys: [s.host.publicJwk] }, jwksUri: "https://x/jwks" } });
+    expect(bad.status).toBe(400);
+    const priv = await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: "x", jwks: { keys: [{ ...s.host.publicJwk, d: "secret" }] } } });
+    expect(priv.status).toBe(400);
+    expect((await s.call("PUT", "/v1/tenants/Bad_Id", { token: "op-key", body: { issuer: "y", jwksUri: "https://y/jwks" } })).status).toBe(400);
+  });
+  it("re-registering with a new issuer frees the old one; delete frees it too", async () => {
+    const s = await setup();
+    await s.call("PUT", "/v1/tenants/acme", { token: "op-key", body: { issuer: "https://new.acme.test", jwks: { keys: [s.host.publicJwk] } } });
+    expect((await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: ISSUER, jwks: { keys: [s.host.publicJwk] } } })).status).toBe(200);
+    expect((await s.call("DELETE", "/v1/tenants/other", { token: "op-key" })).status).toBe(204);
+    expect((await s.call("GET", "/v1/tenants/other", { token: "op-key" })).status).toBe(404);
+    expect(await s.backend.platform().tenantByIssuer(ISSUER)).toBeUndefined();
+  });
+});
+
+describe("token exchange", () => {
+  it("issues a token for the app's own front end through a Graft host", async () => {
+    const s = await setup();
+    const res = await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft", claims: { roles: ["sales"] } }, "com.acme.crm");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { access_token: string; scope: string; expires_in: number; token_type: string };
+    expect(body).toMatchObject({ token_type: "Bearer", expires_in: 300, scope: "contacts.read contacts.write status.read" });
+    const c = decodeJwt(body.access_token);
+    expect(c.header.typ).toBe("at+jwt");
+    expect(c.payload).toMatchObject({ iss: URL_BASE, aud: "app:com.acme.crm", tnt: "acme", sub: "u1", azp: "com.acme.crm", via: "graft", scope: "*" });
+    const p = await s.authenticate(body.access_token, "com.acme.crm");
+    expect(p).toMatchObject({ tenantId: "acme", kind: "client", appId: "com.acme.crm", userId: "u1", via: "graft", scopes: ["contacts.read", "contacts.write", "status.read"], claims: { roles: ["sales"] }, ceiling: ["*"] });
+  });
+
+  it("narrows by the user's ceiling and by the requested scope", async () => {
+    const s = await setup();
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "contacts.read contacts.write app:com.acme.mail:send" }, "com.acme.crm", "contacts.read");
+    expect((await s.authenticate(tok, "com.acme.crm")).scopes).toEqual(["contacts.read"]);
+    expect(decodeJwt(tok).payload.scope).toBe("app:com.acme.crm:contacts.read");
+  });
+
+  it("refuses bad assertions", async () => {
+    const s = await setup();
+    const code = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
+    const form = (subject: string, audience = "app:com.acme.crm") =>
+      new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", subject_token: subject, subject_token_type: "urn:ietf:params:oauth:token-type:jwt", audience }).toString();
+    const post = (body: string) => s.call("POST", "/v1/token", { body, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    // replay
+    const a = await s.assertion({ sub: "u1" });
+    expect((await post(form(a))).status).toBe(200);
+    expect(await code(await post(form(a)))).toBe("E_ASSERTION_INVALID");
+    // too long
+    const iat = Math.floor(s.clock.now() / 1000);
+    expect(await code(await post(form(await s.assertion({ sub: "u1", iat, exp: iat + 301 }))))).toBe("E_ASSERTION_INVALID");
+    // expired
+    expect(await code(await post(form(await s.assertion({ sub: "u1", iat: iat - 400, exp: iat - 100 }))))).toBe("E_ASSERTION_INVALID");
+    // wrong key
+    const other = await hostKey();
+    const forged = await signJwt({ alg: "EdDSA", kid: "h1" }, { iss: ISSUER, aud: "rootstock", sub: "u1", iat, exp: iat + 60, jti: "f1", scope: "*" }, other.privateKey);
+    expect(await code(await post(form(forged)))).toBe("E_ASSERTION_INVALID");
+    // unknown issuer, wrong aud, bound to another target
+    expect(await code(await post(form(await s.assertion({ sub: "u1", iss: "https://evil.test" }))))).toBe("E_ASSERTION_INVALID");
+    expect(await code(await post(form(await s.assertion({ sub: "u1", aud: "someone-else" }))))).toBe("E_ASSERTION_INVALID");
+    expect(await code(await post(form(await s.assertion({ sub: "u1", target: "com.acme.mail" }))))).toBe("E_ASSERTION_INVALID");
+    // request shape
+    expect(await code(await post(form(await s.assertion({ sub: "u1" }), "com.acme.crm")))).toBe("E_INVALID_REQUEST");
+    expect(await code(await post("grant_type=password"))).toBe("E_INVALID_REQUEST");
+    expect(await code(await post(form("not-a-jwt")))).toBe("E_ASSERTION_INVALID");
+    // no deployment
+    expect(await code(await post(form(await s.assertion({ sub: "u1" }), "app:com.acme.none")))).toBe("E_NO_DEPLOYMENT");
+  });
+
+  it("another app's front end needs a delegable grant; revoking it applies to live tokens", async () => {
+    const s = await setup();
+    const denied = await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail");
+    expect(((await denied.json()) as { error: { code: string } }).error.code).toBe("E_SCOPE_NOT_GRANTED");
+    expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant)).status).toBe(200);
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail");
+    const p = await s.authenticate(tok, "com.acme.mail");
+    expect(p).toMatchObject({ kind: "client", appId: "com.acme.crm", scopes: ["send", "outbox.read"] });
+    expect(p.grantId).toBeDefined();
+    expect((await s.admin("DELETE", "/v1/apps/com.acme.crm/grant")).status).toBe(204);
+    expect(await errorCode(s.authenticate(tok, "com.acme.mail"))).toBe("E_SCOPE_NOT_GRANTED");
+  });
+
+  it("the host backend acting for a user is user-delegated", async () => {
+    const s = await setup();
+    const tok = await s.token({ sub: "u1" }, "com.acme.crm");
+    expect(decodeJwt(tok).payload.act).toEqual({ sub: "host" });
+    const p = await s.authenticate(tok, "com.acme.crm");
+    expect(p).toMatchObject({ kind: "user-delegated", userId: "u1", scopes: ["contacts.read", "contacts.write", "status.read"] });
+    expect(p.appId).toBeUndefined();
+    expect(p.via).toBeUndefined();
+  });
+
+  it("anonymous clients only when the policy allows, with anonymous scopes only", async () => {
+    const s = await setup();
+    const denied = await s.exchange({ via: "direct" }, "com.acme.crm");
+    expect(((await denied.json()) as { error: { code: string } }).error.code).toBe("E_FORBIDDEN");
+    expect((await s.admin("PUT", "/v1/policy", { allowAnonymousClients: true })).status).toBe(200);
+    const tok = await s.token({ via: "direct" }, "com.acme.crm");
+    const p = await s.authenticate(tok, "com.acme.crm");
+    expect(p).toMatchObject({ kind: "client", scopes: ["status.read"], via: "direct" });
+    expect(p.userId).toBeUndefined();
+  });
+
+  it("policy: direct clients and clients without a source app can be refused", async () => {
+    const s = await setup({ policy: { allowDirectClients: false, allowClientsWithoutApp: false } });
+    const code = async (claims: Record<string, unknown>) => (((await (await s.exchange(claims, "com.acme.crm")).json()) as { error?: { code: string } }).error?.code ?? "ok");
+    expect(await code({ sub: "u1", azp: "com.acme.crm" })).toBe("E_FORBIDDEN");
+    expect(await code({ sub: "u1", via: "graft" })).toBe("E_FORBIDDEN");
+    expect(await code({ sub: "u1", azp: "com.acme.crm", via: "graft" })).toBe("ok");
+    expect(await code({ sub: "u1" })).toBe("ok");
+  });
+
+  it("requireConsentForClient intersects with the user's consent for the source app", async () => {
+    const s = await setup({ policy: { requireConsentForClient: true } });
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    const bad = await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail");
+    expect(bad.status).toBe(403);
+    await s.admin("PUT", "/v1/users/u1/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["outbox.read"] }], offline: false });
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail");
+    expect((await s.authenticate(tok, "com.acme.mail")).scopes).toEqual(["outbox.read"]);
+    // the app's own front end needs no consent
+    expect((await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.mail", via: "graft" }, "com.acme.mail"), "com.acme.mail")).scopes).toEqual(["send", "outbox.read"]);
+  });
+});
+
+describe("authenticate", () => {
+  it("rejects tokens for another app, another tenant, expired or revoked", async () => {
+    const s = await setup();
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.crm");
+    expect(await errorCode(s.authenticate(tok, "com.acme.mail"))).toBe("E_TOKEN_INVALID");
+    const req = new Request(URL_BASE + "/other/com.acme.crm/", { headers: { authorization: "Bearer " + tok } });
+    expect(await errorCode(s.auth.authenticate(req, { tenantId: "other", appId: "com.acme.crm", path: "/" }, manifests["com.acme.crm"]!))).toBe("E_TOKEN_INVALID");
+    s.clock.advance(1000);
+    await s.admin("POST", "/v1/users/u1/revoke");
+    expect(await errorCode(s.authenticate(tok, "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+    const fresh = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.crm");
+    expect((await s.authenticate(fresh, "com.acme.crm")).userId).toBe("u1");
+    s.clock.advance(400_000);
+    expect(await errorCode(s.authenticate(fresh, "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+  });
+
+  it("a tampered token does not verify", async () => {
+    const s = await setup();
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "contacts.read" }, "com.acme.crm");
+    const [h, , sig] = tok.split(".");
+    const payload = btoa(JSON.stringify({ ...decodeJwt(tok).payload, scope: "*" })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+    expect(await errorCode(s.authenticate(`${h}.${payload}.${sig}`, "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+  });
+
+  it("public paths need the declaration and the grant; other paths need credentials", async () => {
+    const s = await setup();
+    expect(await errorCode(s.authenticate(undefined, "com.acme.crm", "/webhooks/pay"))).toBe("E_UNAUTHENTICATED");
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    expect(await s.authenticate(undefined, "com.acme.crm", "/webhooks/pay")).toMatchObject({ kind: "anonymous", scopes: [] });
+    expect(await errorCode(s.authenticate(undefined, "com.acme.crm", "/contacts"))).toBe("E_UNAUTHENTICATED");
+  });
+
+  it("admin credentials make a host principal of their own tenant only", async () => {
+    const s = await setup();
+    expect(await s.authenticate("dev-admin-key", "com.acme.crm")).toMatchObject({ kind: "host", scopes: ["*"] });
+    expect(await errorCode(s.authenticate("other-key", "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+    expect(await errorCode(s.authenticate("nope", "com.acme.crm"))).toBe("E_UNAUTHENTICATED");
+  });
+
+  it("an app without declared scopes cannot be reached with a token", async () => {
+    const s = await setup();
+    const res = await s.exchange({ sub: "u1", azp: "com.acme.dash", via: "graft" }, "com.acme.dash");
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("admin API", () => {
+  it("accepts private_key_jwt once per jti", async () => {
+    const s = await setup();
+    const iat = Math.floor(s.clock.now() / 1000);
+    const jwt = await signJwt({ alg: "EdDSA", kid: "h1" }, { iss: "acme", sub: "acme", aud: URL_BASE, iat, exp: iat + 60, jti: "adm1" }, s.host.privateKey);
+    expect((await s.call("GET", "/v1/policy", { token: jwt })).status).toBe(200);
+    expect((await s.call("GET", "/v1/policy", { token: jwt })).status).toBe(401);
+    const wrongAud = await signJwt({ alg: "EdDSA", kid: "h1" }, { iss: "acme", sub: "acme", aud: "https://elsewhere", iat, exp: iat + 60, jti: "adm2" }, s.host.privateKey);
+    expect((await s.call("GET", "/v1/policy", { token: wrongAud })).status).toBe(401);
+    expect((await s.call("GET", "/v1/policy")).headers.get("www-authenticate")).toBe("Bearer");
+  });
+
+  it("writes grants with If-Match on the revision", async () => {
+    const s = await setup();
+    const first = await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    const g = (await first.json()) as AppGrant;
+    expect(g).toMatchObject({ tenantId: "acme", appId: "com.acme.crm", revision: 1, offline: true });
+    expect(first.headers.get("etag")).toBe('"1"');
+    expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant)).status).toBe(409);
+    expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant, { "if-match": '"2"' })).status).toBe(409);
+    const second = (await (await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, note: "ok" }, { "if-match": '"1"' })).json()) as AppGrant;
+    expect(second).toMatchObject({ revision: 2, grantId: g.grantId, note: "ok" });
+    expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { appPermissions: "all" }, { "if-match": "2" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/apps/Not%20An%20App/grant", crmGrant)).status).toBe(400);
+    expect(await s.auth.appPermissions("acme", "com.acme.crm")).toEqual(crmGrant.appPermissions);
+    expect(await s.auth.appPermissions("acme", "com.acme.mail")).toEqual([]);
+  });
+
+  it("reports auth requests against the grant", async () => {
+    const s = await setup();
+    const r = (await (await s.admin("GET", "/v1/apps/com.acme.crm/auth-requests")).json()) as { missing: { app: unknown[]; offline: boolean; public: string[] } };
+    expect(r.missing).toMatchObject({ app: [{ resource: "app:com.acme.mail", access: ["send"] }], offline: true, public: ["/webhooks/"] });
+    expect((await s.admin("GET", "/v1/apps/com.acme.none/auth-requests")).status).toBe(503);
+  });
+
+  it("stores consents, host scopes and policy", async () => {
+    const s = await setup();
+    const c = await (await s.admin("PUT", "/v1/users/user%2F1/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["send"] }], offline: true })).json();
+    expect(c).toMatchObject({ tenantId: "acme", userId: "user/1", appId: "com.acme.crm", offline: true });
+    expect(c).not.toHaveProperty("recordedAt");
+    expect((await s.admin("GET", "/v1/users/user%2F1/consents/com.acme.crm")).status).toBe(200);
+    expect((await s.admin("DELETE", "/v1/users/user%2F1/consents/com.acme.crm")).status).toBe(204);
+    expect((await s.admin("DELETE", "/v1/users/user%2F1/consents/com.acme.crm")).status).toBe(404);
+    expect(await (await s.admin("PUT", "/v1/host-scopes", { "profile.read": { description: "Profile" } })).json()).toEqual({ "profile.read": { description: "Profile" } });
+    expect((await s.admin("PUT", "/v1/host-scopes", { "bad scope": {} })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/host-scopes", { ok: { principals: ["root"] } })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/policy", { accessTokenTtl: "long" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/policy", { nope: true })).status).toBe(400);
+    expect(await (await s.admin("PUT", "/v1/policy", { accessTokenTtl: 60 })).json()).toMatchObject({ accessTokenTtl: 60, allowDirectClients: true });
+    expect((await (await s.exchange({ sub: "u1" }, "com.acme.crm")).json()) as object).toMatchObject({ expires_in: 60 });
+  });
+
+  it("leaves other paths alone", async () => {
+    const s = await setup();
+    const req = new Request(URL_BASE + "/v1/apps/com.acme.crm/deployments");
+    expect(await s.auth.handle(req, new URL(req.url))).toBeUndefined();
+  });
+});
+
+describe("delegation", () => {
+  async function withUser() {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "app:com.acme.crm:* app:com.acme.mail:send host:profile.read", claims: { org: "o1" } }, "com.acme.crm");
+    const from = await s.authenticate(tok, "com.acme.crm");
+    return { s, from };
+  }
+  const mail = { appId: "com.acme.mail", manifest: manifests["com.acme.mail"]! };
+  const crm = { tenantId: "acme", appId: "com.acme.crm" };
+
+  it("propagates the user by default: ceiling ∩ caller's delegable grant", async () => {
+    const { s, from } = await withUser();
+    const p = await s.auth.delegate(from, crm, mail, {});
+    expect(p).toMatchObject({ kind: "user-delegated", appId: "com.acme.crm", userId: "u1", scopes: ["send"], chain: ["com.acme.crm"], claims: { org: "o1" } });
+    expect(p.ceiling).toEqual(from.ceiling);
+  });
+
+  it("uses the app's own permissions only when asked, or without a user", async () => {
+    const { s, from } = await withUser();
+    expect(await s.auth.delegate(from, crm, mail, { as: "app" })).toMatchObject({ kind: "app", appId: "com.acme.crm", scopes: ["send"] });
+    const cron = s.auth.appPrincipal("acme", "com.acme.crm", "r1");
+    expect(cron).toEqual({ tenantId: "acme", kind: "app", appId: "com.acme.crm", scopes: ["*"], requestId: "r1" });
+    expect((await s.auth.delegate(cron, crm, mail, {})).kind).toBe("app");
+    const self = await s.auth.delegate(cron, crm, { appId: "com.acme.crm", manifest: manifests["com.acme.crm"]! }, {});
+    expect(self.scopes).toEqual(["contacts.read", "admin.reindex"]);
+  });
+
+  it("refuses what the caller's grant lacks", async () => {
+    const { s } = await withUser();
+    const mailCaller = { tenantId: "acme", appId: "com.acme.mail" };
+    const tok = await s.token({ sub: "u1", azp: "com.acme.mail", via: "graft" }, "com.acme.mail");
+    const from = await s.authenticate(tok, "com.acme.mail");
+    expect(await errorCode(s.auth.delegate(from, mailCaller, { appId: "com.acme.crm", manifest: manifests["com.acme.crm"]! }, {}))).toBe("E_SCOPE_NOT_GRANTED");
+    expect(await errorCode(s.auth.delegate({ ...from, tenantId: "other" }, mailCaller, mail, {}))).toBe("E_FORBIDDEN");
+  });
+
+  it("acts offline only with the offline grant and an unexpired, unrevoked consent", async () => {
+    const { s, from } = await withUser();
+    const cron = s.auth.appPrincipal("acme", "com.acme.crm", "r2");
+    expect(await errorCode(s.auth.delegate(cron, crm, mail, { userId: "u2" }))).toBe("E_CONSENT_REQUIRED");
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["outbox.read"] }], offline: true });
+    const p = await s.auth.delegate(cron, crm, mail, { userId: "u2" });
+    expect(p).toMatchObject({ kind: "user-delegated", userId: "u2", scopes: ["outbox.read"] });
+    expect(p.consentId).toBeDefined();
+    s.clock.advance(91 * 86_400_000);
+    expect(await errorCode(s.auth.delegate(cron, crm, mail, { userId: "u2" }))).toBe("E_CONSENT_REQUIRED");
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["*"] }], offline: true, expiresAt: s.clock.now() + 365 * 86_400_000 });
+    expect((await s.auth.delegate(cron, crm, mail, { userId: "u2" })).scopes).toEqual(["send", "outbox.read"]);
+    s.clock.advance(1000);
+    await s.admin("POST", "/v1/users/u2/revoke");
+    expect(await errorCode(s.auth.delegate(cron, crm, mail, { userId: "u2" }))).toBe("E_CONSENT_REQUIRED");
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, offline: false }, { "if-match": "1" });
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["*"] }], offline: true });
+    expect(await errorCode(s.auth.delegate(cron, crm, mail, { userId: "u2" }))).toBe("E_CONSENT_REQUIRED");
+    void from;
+  });
+
+  it("limits the chain", async () => {
+    const { s, from } = await withUser();
+    const long: Principal = { ...from, chain: ["a.a.a", "b.b.b", "c.c.c", "d.d.d"] };
+    expect(await errorCode(s.auth.delegate(long, crm, mail, {}))).toBe("E_CHAIN_TOO_LONG");
+    expect((await s.auth.delegate({ ...from, chain: ["a.a.a", "b.b.b"] }, crm, mail, {})).chain).toEqual(["a.a.a", "b.b.b", "com.acme.crm"]);
+  });
+
+  it("issues host tokens the host verifies with the published keys", async () => {
+    const { s, from } = await withUser();
+    await s.admin("PUT", "/v1/host-scopes", { "profile.read": {}, "orders.write": {} });
+    const { token, url } = await s.auth.hostToken(from, crm, {});
+    expect(url).toBe("https://erp.acme.test/api");
+    const jwt = decodeJwt(token);
+    const c = jwt.payload as unknown as AccessTokenClaims;
+    expect(c).toMatchObject({ iss: URL_BASE, aud: "host", tnt: "acme", sub: "u1", azp: "com.acme.crm", act: { sub: "app:com.acme.crm" }, scope: "profile.read" });
+    const jwks = (await (await s.call("GET", "/.well-known/jwks.json")).json()) as { keys: JsonWebKey[] };
+    const key = jwks.keys.find((k) => (k as { kid?: string }).kid === jwt.header.kid)!;
+    expect(key).not.toHaveProperty("d");
+    expect(await verifyJwtSignature(jwt, (await importJwk(key, "verify")).key)).toBe(true);
+    const asApp = decodeJwt((await s.auth.hostToken(from, crm, { as: "app" })).token).payload;
+    expect(asApp.scope).toBe("profile.read");
+    expect(asApp.sub).toBeUndefined();
+  });
+});
+
+describe("signing keys", () => {
+  it("rotate after 30 days and keep the previous key published", async () => {
+    const s = await setup();
+    const t1 = await s.token({ sub: "u1" }, "com.acme.crm");
+    const kid1 = decodeJwt(t1).header.kid;
+    s.clock.advance(31 * 86_400_000);
+    const t2 = await s.token({ sub: "u1" }, "com.acme.crm");
+    const kid2 = decodeJwt(t2).header.kid;
+    expect(kid2).not.toBe(kid1);
+    const kids = ((await (await s.call("GET", "/.well-known/jwks.json")).json()) as { keys: { kid: string }[] }).keys.map((k) => k.kid);
+    expect(kids).toEqual([kid2, kid1]);
+    expect((await s.authenticate(t2, "com.acme.crm")).userId).toBe("u1");
+  });
+
+  it("keeps private keys sealed in storage", async () => {
+    const s = await setup();
+    await s.token({ sub: "u1" }, "com.acme.crm");
+    const stored = await s.backend.platform().signingKeys();
+    expect(stored).toHaveLength(1);
+    expect(JSON.stringify(stored)).not.toContain('"d"');
+  });
+});
+
+describe("jwksUri tenants", () => {
+  it("fetches, caches and refetches on an unknown kid", async () => {
+    const { AuthImpl } = await import("../../src/auth/auth.js");
+    const { memoryBackend, testEnv } = await import("./helpers.js");
+    const k1 = await hostKey();
+    const k2 = await hostKey();
+    let served = [k1.publicJwk];
+    let fetches = 0;
+    let now = Date.UTC(2026, 11, 25);
+    const fetcher = (async () => {
+      fetches++;
+      return Response.json({ keys: served });
+    }) as unknown as typeof fetch;
+    const auth = new AuthImpl(testEnv(), { backend: memoryBackend(), now: () => now, fetch: fetcher, manifest: async (_t, id) => manifests[id] });
+    const put = new Request(URL_BASE + "/v1/tenants/acme", { method: "PUT", headers: { authorization: "Bearer op-key", "content-type": "application/json" }, body: JSON.stringify({ issuer: ISSUER, jwksUri: "https://erp.acme.test/jwks" }) });
+    expect((await auth.handle(put, new URL(put.url)))!.status).toBe(200);
+    let jti = 0;
+    const exchange = async (key: CryptoKey, kid: string) => {
+      const iat = Math.floor(now / 1000);
+      const subject = await signJwt({ alg: "EdDSA", kid }, { iss: ISSUER, aud: "rootstock", sub: "u", iat, exp: iat + 60, jti: "x" + ++jti, scope: "*" }, key);
+      const body = new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", subject_token: subject, subject_token_type: "urn:ietf:params:oauth:token-type:jwt", audience: "app:com.acme.crm" });
+      const req = new Request(URL_BASE + "/v1/token", { method: "POST", body });
+      return (await auth.handle(req, new URL(req.url)))!.status;
+    };
+    expect(await exchange(k1.privateKey, "h1")).toBe(200);
+    expect(await exchange(k1.privateKey, "h1")).toBe(200);
+    expect(fetches).toBe(1);
+    served = [{ ...k2.publicJwk, kid: "h2" }];
+    expect(await exchange(k2.privateKey, "h2")).toBe(400);
+    expect(fetches).toBe(1);
+    now += 31_000;
+    expect(await exchange(k2.privateKey, "h2")).toBe(200);
+    expect(fetches).toBe(2);
+  });
+});

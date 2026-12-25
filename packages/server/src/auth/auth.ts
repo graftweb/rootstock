@@ -1,0 +1,483 @@
+/*
+ * The auth module: verifies host assertions and admin credentials, issues and verifies Rootstock
+ * tokens, and computes every principal. See docs/design §4.
+ */
+import {
+  REQUEST_ID_HEADER,
+  RootstockError,
+  decodeJwt,
+  isAppId,
+  isJwt,
+  signJwt,
+  verifyJwtSignature,
+  JWT_TOKEN_TYPE,
+  TENANT_ID_PATTERN,
+  TOKEN_EXCHANGE_GRANT,
+} from "@graftweb/rootstock-protocol";
+import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "../env.js";
+import type { Auth, AuthDeps, Target } from "../internal.js";
+import { handleApi } from "./api.js";
+import { TenantKeys } from "./jwks.js";
+import { KeyRing } from "./keys.js";
+import { effectiveAppScopes, effectiveHostScopes, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
+import type { Effective } from "./scopes.js";
+import type { RemoteAuthState, StoredConsent, TenantContext } from "./store.js";
+
+/** Longest a host assertion or admin JWT may live (exp - iat), seconds. */
+export const MAX_ASSERTION_SECONDS = 300;
+/** Clock skew tolerated on iat and exp, seconds. */
+export const CLOCK_SKEW_SECONDS = 60;
+/** Most app ids an app-to-app request may have gone through. */
+export const MAX_CHAIN = 4;
+/** Name of the platform's auth object (tenant ids cannot contain "_"). */
+export const PLATFORM_OBJECT = "__platform";
+/** Bounds on TenantAuthPolicy.accessTokenTtl, seconds. */
+export const TOKEN_TTL_MIN = 30;
+export const TOKEN_TTL_MAX = 3600;
+
+export interface AuthBackend {
+  tenant(tenantId: string): RemoteAuthState;
+  platform(): RemoteAuthState;
+}
+
+export interface AuthOptions extends AuthDeps {
+  backend?: AuthBackend;
+  now?: () => number;
+  fetch?: typeof fetch;
+}
+
+/** The AuthObject stubs of env.AUTH, as an AuthBackend. */
+export function durableBackend(env: PlatformEnv): AuthBackend {
+  const stub = (name: string): RemoteAuthState => {
+    const s = env.AUTH.get(env.AUTH.idFromName(name)) as unknown as { run(method: string, args: unknown[]): Promise<unknown> };
+    return new Proxy({} as RemoteAuthState, { get: (_t, method: string) => (...args: unknown[]) => s.run(method, args) });
+  };
+  return { tenant: (id) => stub(id), platform: () => stub(PLATFORM_OBJECT) };
+}
+
+// Isolate-wide caches, so that every createAuth in an isolate shares keys and JWKS.
+const rings = new Map<string, KeyRing>();
+const tenantKeyCaches = new Map<string, TenantKeys>();
+
+export function createAuth(env: PlatformEnv, deps: AuthOptions = {}): Auth {
+  return new AuthImpl(env, deps);
+}
+
+export function bearer(request: Request): string | undefined {
+  const h = request.headers.get("authorization");
+  const m = h ? /^Bearer\s+(\S+)\s*$/i.exec(h) : null;
+  return m?.[1];
+}
+
+export function requestIdOf(request: Request): string {
+  return request.headers.get(REQUEST_ID_HEADER) ?? crypto.randomUUID();
+}
+
+/** Constant-time string equality. */
+export function safeEqual(a: string, b: string): boolean {
+  const x = new TextEncoder().encode(a);
+  const y = new TextEncoder().encode(b);
+  let diff = x.length ^ y.length;
+  for (let i = 0; i < Math.max(x.length, y.length); i++) diff |= (x[i] ?? 0) ^ (y[i] ?? 0);
+  return diff === 0;
+}
+
+function isAccessToken(token: string): boolean {
+  if (!isJwt(token)) return false;
+  try {
+    return decodeJwt(token).header.typ === "at+jwt";
+  } catch {
+    return false;
+  }
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v !== "" ? v : undefined;
+}
+
+function audienceIncludes(aud: unknown, accepted: string[]): boolean {
+  return typeof aud === "string" ? accepted.includes(aud) : Array.isArray(aud) && aud.some((a) => typeof a === "string" && accepted.includes(a));
+}
+
+function scopeError(e: Effective, what: string): RootstockError {
+  return e.notGranted.length > 0
+    ? new RootstockError("E_SCOPE_NOT_GRANTED", `${what}: the source app's grant does not include ${e.notGranted.join(", ")}`, { notGranted: e.notGranted })
+    : new RootstockError("E_FORBIDDEN", `${what}: no scope of the target is allowed`);
+}
+
+type Mode = { kind: "app" } | { kind: "propagate"; ceiling: string[]; userId?: string } | { kind: "offline"; userId: string };
+
+export class AuthImpl implements Auth {
+  readonly url: string;
+  readonly now: () => number;
+  readonly backend: AuthBackend;
+  readonly keys: KeyRing;
+  readonly tenantKeys: TenantKeys;
+  readonly manifestOf: (tenantId: string, appId: string) => Promise<RootstockManifest | undefined>;
+
+  constructor(
+    readonly env: PlatformEnv,
+    options: AuthOptions,
+  ) {
+    this.url = env.ROOTSTOCK_URL.replace(/\/+$/, "");
+    this.now = options.now ?? Date.now;
+    this.backend = options.backend ?? durableBackend(env);
+    this.manifestOf = options.manifest ?? (async () => undefined);
+    if (options.backend || options.now || options.fetch) {
+      this.keys = new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
+      this.tenantKeys = new TenantKeys(options.fetch ?? fetch, this.now);
+    } else {
+      this.keys = rings.get(this.url) ?? new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
+      rings.set(this.url, this.keys);
+      this.tenantKeys = tenantKeyCaches.get(this.url) ?? new TenantKeys(fetch, this.now);
+      tenantKeyCaches.set(this.url, this.tenantKeys);
+    }
+  }
+
+  nowSeconds(): number {
+    return Math.floor(this.now() / 1000);
+  }
+
+  // ---- credentials ----
+
+  /** Verify a host-signed JWT (assertion or admin JWT): signature by the tenant's keys, lifetime, jti once. */
+  async verifyHostJwt(jwt: DecodedJwt, tenant: Tenant, state: RemoteAuthState, code: "E_ASSERTION_INVALID" | "E_UNAUTHENTICATED"): Promise<void> {
+    const p = jwt.payload;
+    const key = await this.tenantKeys.keyFor(tenant, jwt);
+    if (!key || !(await verifyJwtSignature(jwt, key))) throw new RootstockError(code, "signature does not verify with the tenant's keys");
+    const now = this.nowSeconds();
+    const iat = p.iat;
+    const exp = p.exp;
+    if (typeof iat !== "number" || typeof exp !== "number") throw new RootstockError(code, "iat and exp are required");
+    if (iat > now + CLOCK_SKEW_SECONDS) throw new RootstockError(code, "iat is in the future");
+    if (exp <= now - CLOCK_SKEW_SECONDS) throw new RootstockError(code, "expired");
+    if (exp - iat > MAX_ASSERTION_SECONDS) throw new RootstockError(code, `exp - iat must be at most ${MAX_ASSERTION_SECONDS} s`);
+    const jti = str(p.jti);
+    if (!jti || jti.length > 256) throw new RootstockError(code, "a jti of at most 256 characters is required");
+    if (!(await state.useJti(jti, (exp + CLOCK_SKEW_SECONDS) * 1000, this.now()))) throw new RootstockError(code, "jti was already used");
+  }
+
+  staticAdminTenant(token: string): string | undefined {
+    for (const pair of (this.env.ROOTSTOCK_ADMIN_KEYS ?? "").split(",")) {
+      const i = pair.indexOf(":");
+      if (i <= 0) continue;
+      const tenant = pair.slice(0, i).trim();
+      const key = pair.slice(i + 1).trim();
+      if (key !== "" && safeEqual(key, token)) return tenant;
+    }
+    return undefined;
+  }
+
+  async admin(request: Request): Promise<{ tenantId: string }> {
+    const token = bearer(request);
+    if (!token) throw new RootstockError("E_UNAUTHENTICATED", "admin credentials are required");
+    if (!isJwt(token)) {
+      const tenantId = this.staticAdminTenant(token);
+      if (!tenantId) throw new RootstockError("E_UNAUTHENTICATED", "unknown admin key");
+      return { tenantId };
+    }
+    let jwt: DecodedJwt;
+    try {
+      jwt = decodeJwt(token);
+    } catch {
+      throw new RootstockError("E_UNAUTHENTICATED", "malformed admin JWT");
+    }
+    const tenantId = str(jwt.payload.iss);
+    if (!tenantId || !TENANT_ID_PATTERN.test(tenantId) || jwt.payload.sub !== tenantId) throw new RootstockError("E_UNAUTHENTICATED", "an admin JWT has iss = sub = the tenant id");
+    if (!audienceIncludes(jwt.payload.aud, [this.url])) throw new RootstockError("E_UNAUTHENTICATED", `an admin JWT has aud ${this.url}`);
+    const state = this.backend.tenant(tenantId);
+    const tenant = await state.getTenant();
+    if (!tenant) throw new RootstockError("E_UNAUTHENTICATED", "unknown tenant");
+    await this.verifyHostJwt(jwt, tenant, state, "E_UNAUTHENTICATED");
+    return { tenantId };
+  }
+
+  operator(request: Request): void {
+    const key = this.env.ROOTSTOCK_OPERATOR_KEY;
+    const token = bearer(request);
+    if (!key || !token || !safeEqual(key, token)) throw new RootstockError("E_UNAUTHENTICATED", "the operator key is required");
+  }
+
+  /** Verify a Rootstock access token for `aud`. */
+  async verifyAccessToken(token: string, aud: string, tenantId: string): Promise<AccessTokenClaims> {
+    let jwt: DecodedJwt;
+    try {
+      jwt = decodeJwt(token);
+    } catch {
+      throw new RootstockError("E_TOKEN_INVALID", "malformed token");
+    }
+    if (jwt.header.typ !== "at+jwt") throw new RootstockError("E_TOKEN_INVALID", "not a Rootstock access token");
+    const key = await this.keys.verifier(jwt.header.kid);
+    if (!key || !(await verifyJwtSignature(jwt, key))) throw new RootstockError("E_TOKEN_INVALID", "signature does not verify");
+    const c = jwt.payload as unknown as AccessTokenClaims;
+    const now = this.nowSeconds();
+    if (c.iss !== this.url) throw new RootstockError("E_TOKEN_INVALID", "wrong issuer");
+    if (c.aud !== aud) throw new RootstockError("E_TOKEN_INVALID", `the token is for ${String(c.aud)}, not ${aud}`);
+    if (c.tnt !== tenantId) throw new RootstockError("E_TOKEN_INVALID", "the token is for another tenant");
+    if (typeof c.exp !== "number" || c.exp <= now - CLOCK_SKEW_SECONDS) throw new RootstockError("E_TOKEN_INVALID", "expired");
+    if (typeof c.iat !== "number" || c.iat > now + CLOCK_SKEW_SECONDS) throw new RootstockError("E_TOKEN_INVALID", "iat is in the future");
+    if (typeof c.scope !== "string") throw new RootstockError("E_TOKEN_INVALID", "no scope");
+    return c;
+  }
+
+  async signAccessToken(claims: Omit<AccessTokenClaims, "iss" | "iat" | "exp" | "jti">, ttlSeconds: number): Promise<{ token: string; exp: number }> {
+    const { kid, key } = await this.keys.signer();
+    const iat = this.nowSeconds();
+    const exp = iat + ttlSeconds;
+    const payload: AccessTokenClaims = { iss: this.url, ...claims, iat, exp, jti: crypto.randomUUID() };
+    return { token: await signJwt({ alg: "EdDSA", kid, typ: "at+jwt" }, payload, key), exp };
+  }
+
+  tokenTtl(ctx: TenantContext): number {
+    return Math.min(TOKEN_TTL_MAX, Math.max(TOKEN_TTL_MIN, Math.floor(ctx.policy.accessTokenTtl)));
+  }
+
+  // ---- effective scopes ----
+
+  /** Policy checks for a client token, at exchange and on every request. */
+  checkClient(ctx: TenantContext, c: { sub?: string; azp?: string; via: "graft" | "direct" }): void {
+    if (c.sub === undefined && !ctx.policy.allowAnonymousClients) throw new RootstockError("E_FORBIDDEN", "the tenant does not accept anonymous clients");
+    if (c.azp === undefined && !ctx.policy.allowClientsWithoutApp) throw new RootstockError("E_FORBIDDEN", "the tenant does not accept clients without a source app");
+    if (c.via === "direct" && !ctx.policy.allowDirectClients) throw new RootstockError("E_FORBIDDEN", "the tenant accepts only clients a Graft host proxy vouches for");
+  }
+
+  /** Scopes of a user (or anonymous client) on `targetAppId`, through `azp` if set. */
+  userScopes(ctx: TenantContext, target: string, manifest: RootstockManifest, c: { ceiling: string[]; sub?: string; azp?: string; consentRequired: boolean }): Effective & { grant?: AppGrant; consent?: StoredConsent } {
+    const who: ScopePrincipal = c.sub === undefined ? "anonymous" : "user";
+    const grant = c.azp !== undefined ? ctx.grants[c.azp] : undefined;
+    const consent = c.azp !== undefined ? ctx.consents[c.azp] : undefined;
+    const e = effectiveAppScopes(target, {
+      declared: manifest.auth?.scopes,
+      who: who === "anonymous" ? "anonymous" : "user",
+      ceiling: c.ceiling,
+      ...(c.azp !== undefined ? { via: { permissions: grant?.delegable, self: c.azp === target } } : {}),
+      ...(c.consentRequired ? { consent: consent?.scopes ?? null } : {}),
+    });
+    return { ...e, ...(grant ? { grant } : {}), ...(c.consentRequired && consent ? { consent } : {}) };
+  }
+
+  // ---- Auth ----
+
+  async authenticate(request: Request, target: Target, manifest: RootstockManifest): Promise<Principal> {
+    const requestId = requestIdOf(request);
+    const token = bearer(request);
+    const state = this.backend.tenant(target.tenantId);
+    if (!token) {
+      const grant = (await state.context(undefined, [target.appId])).grants[target.appId];
+      if (publicPrefixFor(target.path, manifest, grant) !== undefined) return { tenantId: target.tenantId, kind: "anonymous", scopes: [], requestId };
+      throw new RootstockError("E_UNAUTHENTICATED", "credentials are required");
+    }
+    if (isAccessToken(token)) return this.principalFromToken(token, target, manifest, state, requestId);
+    const { tenantId } = await this.admin(request);
+    if (tenantId !== target.tenantId) throw new RootstockError("E_TOKEN_INVALID", "the admin credentials are for another tenant");
+    return { tenantId, kind: "host", scopes: ["*"], requestId };
+  }
+
+  async principalFromToken(token: string, target: Target, manifest: RootstockManifest, state: RemoteAuthState, requestId: string): Promise<Principal> {
+    const c = await this.verifyAccessToken(token, `app:${target.appId}`, target.tenantId);
+    const sub = str(c.sub);
+    const azp = str(c.azp);
+    const ctx = await state.context(sub, azp !== undefined ? [azp] : []);
+    if (!ctx.tenant) throw new RootstockError("E_TOKEN_INVALID", "unknown tenant");
+    if (sub !== undefined && ctx.revokedBefore !== undefined && c.iat * 1000 < ctx.revokedBefore) throw new RootstockError("E_TOKEN_INVALID", "revoked");
+    const hostDelegated = c.act?.sub === "host";
+    const via = c.via ?? "direct";
+    if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });
+    const ceiling = c.scope.split(" ").filter((s) => s !== "");
+    const e = this.userScopes(ctx, target.appId, manifest, {
+      ceiling,
+      ...(sub !== undefined ? { sub } : {}),
+      ...(azp !== undefined ? { azp } : {}),
+      consentRequired: !hostDelegated && ctx.policy.requireConsentForClient && sub !== undefined && azp !== undefined && azp !== target.appId,
+    });
+    if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
+    return {
+      tenantId: target.tenantId,
+      kind: hostDelegated ? "user-delegated" : "client",
+      ...(azp !== undefined ? { appId: azp } : {}),
+      ...(sub !== undefined ? { userId: sub } : {}),
+      scopes: e.scopes,
+      ...(e.grant ? { grantId: e.grant.grantId } : {}),
+      ...(e.consent ? { consentId: e.consent.consentId } : {}),
+      ...(hostDelegated ? {} : { via }),
+      ...(c.claims ? { claims: c.claims } : {}),
+      ceiling,
+      requestId,
+    };
+  }
+
+  /** How a call from inside an app acts: its own identity, the propagated user, or a user offline. */
+  mode(from: Principal, options: { as?: "app"; userId?: string }): Mode {
+    if (options.userId !== undefined) return { kind: "offline", userId: options.userId };
+    if (options.as === "app" || (from.kind !== "client" && from.kind !== "user-delegated")) return { kind: "app" };
+    return { kind: "propagate", ceiling: from.ceiling ?? [], ...(from.userId !== undefined ? { userId: from.userId } : {}) };
+  }
+
+  /** The offline consent of a user for an app, checked against the grant, expiry, policy and revocation. */
+  offlineConsent(ctx: TenantContext, appId: string): StoredConsent {
+    const grant = ctx.grants[appId];
+    const consent = ctx.consents[appId];
+    if (!grant?.offline) throw new RootstockError("E_CONSENT_REQUIRED", `${appId} has no offline grant`);
+    if (!consent?.offline) throw new RootstockError("E_CONSENT_REQUIRED", "the user has no offline consent for this app");
+    const expiresAt = consent.expiresAt ?? consent.recordedAt + ctx.policy.offlineConsentMaxDays * 86_400_000;
+    if (expiresAt <= this.now()) throw new RootstockError("E_CONSENT_REQUIRED", "the user's offline consent has expired");
+    if (ctx.revokedBefore !== undefined && consent.recordedAt < ctx.revokedBefore) throw new RootstockError("E_CONSENT_REQUIRED", "the user's consent was revoked");
+    return consent;
+  }
+
+  async delegate(
+    from: Principal,
+    caller: { tenantId: string; appId: string },
+    target: { appId: string; manifest: RootstockManifest },
+    options: { as?: "app"; userId?: string },
+  ): Promise<Principal> {
+    if (from.tenantId !== caller.tenantId) throw new RootstockError("E_FORBIDDEN", "the principal belongs to another tenant");
+    const chain = [...(from.chain ?? []), caller.appId];
+    if (chain.length > MAX_CHAIN) throw new RootstockError("E_CHAIN_TOO_LONG", `${chain.join(" → ")} → ${target.appId}`, { chain });
+    const mode = this.mode(from, options);
+    const userId = mode.kind === "app" ? undefined : mode.userId;
+    const ctx = await this.backend.tenant(caller.tenantId).context(userId, [caller.appId]);
+    const grant = ctx.grants[caller.appId];
+    const self = caller.appId === target.appId;
+    const base = { tenantId: caller.tenantId, requestId: from.requestId, chain };
+    if (mode.kind === "app") {
+      const e = effectiveAppScopes(target.appId, { declared: target.manifest.auth?.scopes, who: "app", via: { permissions: grant?.appPermissions, self } });
+      if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
+      return { ...base, kind: "app", appId: caller.appId, scopes: e.scopes, ...(grant ? { grantId: grant.grantId } : {}) };
+    }
+    let ceiling: string[];
+    let consentId: string | undefined;
+    if (mode.kind === "offline") {
+      const consent = this.offlineConsent(ctx, caller.appId);
+      ceiling = permissionsToCeiling(consent.scopes);
+      consentId = consent.consentId;
+    } else ceiling = mode.ceiling;
+    const e = effectiveAppScopes(target.appId, {
+      declared: target.manifest.auth?.scopes,
+      who: userId === undefined ? "anonymous" : "user",
+      ceiling,
+      via: { permissions: grant?.delegable, self },
+    });
+    if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
+    return {
+      ...base,
+      kind: "user-delegated",
+      appId: caller.appId,
+      ...(userId !== undefined ? { userId } : {}),
+      scopes: e.scopes,
+      ...(grant ? { grantId: grant.grantId } : {}),
+      ...(consentId !== undefined ? { consentId } : {}),
+      ...(mode.kind === "propagate" && from.claims ? { claims: from.claims } : {}),
+      ceiling,
+    };
+  }
+
+  async hostToken(from: Principal, caller: { tenantId: string; appId: string }, options: { as?: "app"; userId?: string }): Promise<{ token: string; url: string }> {
+    if (from.tenantId !== caller.tenantId) throw new RootstockError("E_FORBIDDEN", "the principal belongs to another tenant");
+    const mode = this.mode(from, options);
+    const userId = mode.kind === "app" ? undefined : mode.userId;
+    const ctx = await this.backend.tenant(caller.tenantId).context(userId, [caller.appId]);
+    const url = ctx.tenant?.hostUrl;
+    if (!url) throw new RootstockError("E_NOT_FOUND", "the tenant registered no hostUrl");
+    const grant = ctx.grants[caller.appId];
+    let scopes: string[];
+    if (mode.kind === "app") {
+      scopes = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.appPermissions, self: false } }).scopes;
+    } else {
+      const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId).scopes) : mode.ceiling;
+      scopes = effectiveHostScopes({
+        declared: ctx.hostScopes,
+        who: userId === undefined ? "anonymous" : "user",
+        ceiling,
+        via: { permissions: grant?.delegable, self: false },
+      }).scopes;
+    }
+    const { token } = await this.signAccessToken(
+      {
+        aud: "host",
+        tnt: caller.tenantId,
+        ...(userId !== undefined ? { sub: userId } : {}),
+        azp: caller.appId,
+        act: { sub: `app:${caller.appId}` },
+        scope: scopes.join(" "),
+        ...(mode.kind === "propagate" && from.claims ? { claims: from.claims } : {}),
+      },
+      Math.min(this.tokenTtl(ctx), MAX_ASSERTION_SECONDS),
+    );
+    return { token, url };
+  }
+
+  appPrincipal(tenantId: string, appId: string, requestId: string): Principal {
+    return { tenantId, kind: "app", appId, scopes: ["*"], requestId };
+  }
+
+  async appPermissions(tenantId: string, appId: string): Promise<Permission[]> {
+    return (await this.backend.tenant(tenantId).getGrant(appId))?.appPermissions ?? [];
+  }
+
+  handle(request: Request, url: URL): Promise<Response | undefined> {
+    return handleApi(this, request, url);
+  }
+
+  // ---- token exchange ----
+
+  async exchange(form: Record<string, string>): Promise<{ access_token: string; expires_in: number; scope: string }> {
+    if (form.grant_type !== TOKEN_EXCHANGE_GRANT) throw new RootstockError("E_INVALID_REQUEST", `grant_type must be ${TOKEN_EXCHANGE_GRANT}`);
+    if (form.subject_token_type !== JWT_TOKEN_TYPE) throw new RootstockError("E_INVALID_REQUEST", `subject_token_type must be ${JWT_TOKEN_TYPE}`);
+    const audience = form.audience ?? "";
+    const appId = audience.startsWith("app:") ? audience.slice(4) : "";
+    if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "audience must be app:<appId>");
+    let jwt: DecodedJwt;
+    try {
+      jwt = decodeJwt(form.subject_token ?? "");
+    } catch {
+      throw new RootstockError("E_ASSERTION_INVALID", "subject_token is not a signed JWT");
+    }
+    const p = jwt.payload;
+    const issuer = str(p.iss);
+    const tenantId = issuer !== undefined ? await this.backend.platform().tenantByIssuer(issuer) : undefined;
+    if (tenantId === undefined) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
+    const state = this.backend.tenant(tenantId);
+    const sub = str(p.sub);
+    const azp = str(p.azp);
+    if (azp !== undefined && !isAppId(azp)) throw new RootstockError("E_ASSERTION_INVALID", "azp is not an app id");
+    if (p.via !== undefined && p.via !== "graft" && p.via !== "direct") throw new RootstockError("E_ASSERTION_INVALID", 'via is "graft" or "direct"');
+    if (p.target !== undefined && p.target !== appId) throw new RootstockError("E_ASSERTION_INVALID", "the assertion is bound to another target");
+    if (typeof p.scope !== "string") throw new RootstockError("E_ASSERTION_INVALID", "scope is required");
+    if (!audienceIncludes(p.aud, ["rootstock", this.url])) throw new RootstockError("E_ASSERTION_INVALID", `aud must be "rootstock" or ${this.url}`);
+    const ctx = await state.context(sub, azp !== undefined ? [azp] : []);
+    if (!ctx.tenant || ctx.tenant.issuer !== issuer) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
+    await this.verifyHostJwt(jwt, ctx.tenant, state, "E_ASSERTION_INVALID");
+    if (sub !== undefined && ctx.revokedBefore !== undefined && (p.iat as number) * 1000 < ctx.revokedBefore) throw new RootstockError("E_ASSERTION_INVALID", "revoked");
+    const hostDelegated = p.via === undefined && azp === undefined && sub !== undefined;
+    const via = (p.via as "graft" | "direct" | undefined) ?? "direct";
+    if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });
+    const manifest = await this.manifestOf(tenantId, appId);
+    if (!manifest) throw new RootstockError("E_NO_DEPLOYMENT", `${appId} has no active deployment`);
+    let ceiling = normalizeCeiling(p.scope, appId);
+    if (form.scope !== undefined) ceiling = intersectCeilings(ceiling, normalizeCeiling(form.scope, appId));
+    const e = this.userScopes(ctx, appId, manifest, {
+      ceiling,
+      ...(sub !== undefined ? { sub } : {}),
+      ...(azp !== undefined ? { azp } : {}),
+      consentRequired: !hostDelegated && ctx.policy.requireConsentForClient && sub !== undefined && azp !== undefined && azp !== appId,
+    });
+    if (e.scopes.length === 0) throw scopeError(e, audience);
+    const claims = p.claims !== null && typeof p.claims === "object" && !Array.isArray(p.claims) ? (p.claims as Record<string, unknown>) : undefined;
+    const ttl = this.tokenTtl(ctx);
+    const { token } = await this.signAccessToken(
+      {
+        aud: audience,
+        tnt: tenantId,
+        ...(sub !== undefined ? { sub } : {}),
+        ...(azp !== undefined ? { azp } : {}),
+        ...(hostDelegated ? { act: { sub: "host" } } : { via }),
+        scope: ceiling.join(" "),
+        ...(claims ? { claims } : {}),
+      },
+      ttl,
+    );
+    return { access_token: token, expires_in: ttl, scope: e.scopes.join(" ") };
+  }
+}

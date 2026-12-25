@@ -1,0 +1,363 @@
+/*
+ * The HTTP part of auth: token exchange, JWKS, the operator API and auth's part of the admin API.
+ */
+import { RootstockError, isAppId, jwkAlg, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
+import type { AppGrant, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import type { AuthImpl } from "./auth.js";
+import { requestIdOf } from "./auth.js";
+import { SCOPE_NAME, authRequests } from "./scopes.js";
+import type { StoredConsent } from "./store.js";
+
+const SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app", "host", "anonymous"];
+
+function invalid(message: string, detail?: Record<string, unknown>): RootstockError {
+  return new RootstockError("E_INVALID_REQUEST", message, detail);
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+async function jsonBody(request: Request): Promise<unknown> {
+  try {
+    return await request.json();
+  } catch {
+    throw invalid("the body must be JSON");
+  }
+}
+
+export function parsePermissions(v: unknown, path: string): Permission[] {
+  if (v === undefined) return [];
+  if (!Array.isArray(v)) throw invalid(`${path} must be an array`);
+  return v.map((p, i) => {
+    if (!isObject(p) || typeof p.resource !== "string" || p.resource === "" || !Array.isArray(p.access) || !p.access.every((a) => typeof a === "string" && a !== "")) {
+      throw invalid(`${path}[${i}] must be { resource: string, access: string[] }`);
+    }
+    return { resource: p.resource, access: [...(p.access as string[])] };
+  });
+}
+
+function optionalString(v: unknown, path: string): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") throw invalid(`${path} must be a string`);
+  return v;
+}
+
+export function parsePolicy(v: unknown): Partial<TenantAuthPolicy> {
+  if (v === undefined) return {};
+  if (!isObject(v)) throw invalid("policy must be an object");
+  const out: Partial<TenantAuthPolicy> = {};
+  for (const [k, val] of Object.entries(v)) {
+    const def = (DEFAULT_TENANT_AUTH_POLICY as unknown as Record<string, unknown>)[k];
+    if (def === undefined) throw invalid(`unknown policy field ${k}`);
+    if (typeof val !== typeof def) throw invalid(`policy.${k} must be a ${typeof def}`);
+    if (typeof val === "number" && !(Number.isFinite(val) && val > 0)) throw invalid(`policy.${k} must be a positive number`);
+    (out as Record<string, unknown>)[k] = val;
+  }
+  return out;
+}
+
+function parseUrl(v: unknown, path: string): string | undefined {
+  const s = optionalString(v, path);
+  if (s === undefined) return undefined;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    throw invalid(`${path} must be a URL`);
+  }
+  const local = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+  if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) throw invalid(`${path} must be https (http only for localhost)`);
+  return s;
+}
+
+export function parseRegistration(v: unknown): TenantRegistration {
+  if (!isObject(v)) throw invalid("the body must be an object");
+  const issuer = optionalString(v.issuer, "issuer");
+  if (!issuer) throw invalid("issuer is required");
+  const jwksUri = parseUrl(v.jwksUri, "jwksUri");
+  const hostUrl = parseUrl(v.hostUrl, "hostUrl");
+  let jwks: TenantRegistration["jwks"];
+  if (v.jwks !== undefined) {
+    if (!isObject(v.jwks) || !Array.isArray(v.jwks.keys)) throw invalid("jwks must be { keys: JWK[] }");
+    const keys = v.jwks.keys.map((k, i) => {
+      if (!isObject(k) || jwkAlg(k as unknown as JsonWebKey) === undefined || "d" in k) throw invalid(`jwks.keys[${i}] must be a public Ed25519 or P-256 key`);
+      return k as unknown as JsonWebKey;
+    });
+    jwks = { keys };
+  }
+  if ((jwks === undefined) === (jwksUri === undefined)) throw invalid("give exactly one of jwks and jwksUri");
+  const policy = parsePolicy(v.policy);
+  return {
+    issuer,
+    ...(jwks ? { jwks } : {}),
+    ...(jwksUri ? { jwksUri } : {}),
+    ...(hostUrl ? { hostUrl } : {}),
+    ...(Object.keys(policy).length > 0 ? { policy } : {}),
+  };
+}
+
+export function parseScopeDeclarations(v: unknown): HostScopes {
+  if (!isObject(v)) throw invalid("the body must be an object of scope declarations");
+  const out: Record<string, ScopeDeclaration> = {};
+  for (const [name, d] of Object.entries(v)) {
+    if (!SCOPE_NAME.test(name)) throw invalid(`${name} is not a scope name`);
+    if (!isObject(d)) throw invalid(`${name} must be an object`);
+    const description = optionalString(d.description, `${name}.description`);
+    let principals: ScopePrincipal[] | undefined;
+    if (d.principals !== undefined) {
+      if (!Array.isArray(d.principals) || !d.principals.every((p) => SCOPE_PRINCIPALS.includes(p as ScopePrincipal))) {
+        throw invalid(`${name}.principals must list ${SCOPE_PRINCIPALS.join(", ")}`);
+      }
+      principals = d.principals as ScopePrincipal[];
+    }
+    out[name] = { ...(description !== undefined ? { description } : {}), ...(principals ? { principals } : {}) };
+  }
+  return out;
+}
+
+/** The If-Match revision: a number, optionally quoted or weak. */
+export function ifMatchRevision(request: Request): number | undefined {
+  const h = request.headers.get("if-match");
+  if (h === null) return undefined;
+  const m = /^(?:W\/)?"?(\d+)"?$/.exec(h.trim());
+  if (!m) throw invalid("If-Match must be the grant's revision");
+  return Number(m[1]);
+}
+
+function json(value: unknown, init: ResponseInit = {}): Response {
+  return Response.json(value, init);
+}
+
+function publicConsent(c: StoredConsent): UserConsent {
+  const { recordedAt: _r, ...rest } = c;
+  return rest;
+}
+
+function segment(s: string): string {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    throw invalid("malformed path");
+  }
+}
+
+function appIdOf(s: string): string {
+  const id = segment(s);
+  if (!isAppId(id)) throw invalid(`${id} is not an app id`);
+  return id;
+}
+
+function userIdOf(s: string): string {
+  const id = segment(s);
+  if (id === "" || id.length > 256) throw invalid("a user id has 1–256 characters");
+  return id;
+}
+
+async function readForm(request: Request): Promise<Record<string, string>> {
+  const type = request.headers.get("content-type") ?? "";
+  if (type.includes("application/json")) {
+    const body = await jsonBody(request);
+    if (!isObject(body)) throw invalid("the body must be an object");
+    return Object.fromEntries(Object.entries(body).filter(([, v]) => typeof v === "string")) as Record<string, string>;
+  }
+  const form = new URLSearchParams(await request.text());
+  return Object.fromEntries(form);
+}
+
+/** Routes auth owns; undefined for any other path. Errors become RootstockError responses. */
+export async function handleApi(auth: AuthImpl, request: Request, url: URL): Promise<Response | undefined> {
+  const route = match(request.method, url.pathname);
+  if (!route) return undefined;
+  const requestId = requestIdOf(request);
+  try {
+    return await route(auth, request);
+  } catch (e) {
+    if (e instanceof RootstockError) {
+      const res = e.toResponse(requestId);
+      if (e.status === 401) res.headers.set("WWW-Authenticate", "Bearer");
+      return res;
+    }
+    throw e;
+  }
+}
+
+type Handler = (auth: AuthImpl, request: Request) => Promise<Response>;
+
+function match(method: string, path: string): Handler | undefined {
+  if (path === "/.well-known/jwks.json") return method === "GET" ? jwksRoute : notAllowed;
+  if (path === "/v1/token") return method === "POST" ? tokenRoute : notAllowed;
+  let m = /^\/v1\/tenants\/([^/]+)$/.exec(path);
+  if (m) return tenantRoute(method, segment(m[1]!));
+  m = /^\/v1\/apps\/([^/]+)\/(grant|auth-requests)$/.exec(path);
+  if (m) return m[2] === "grant" ? grantRoute(method, m[1]!) : method === "GET" ? authRequestsRoute(m[1]!) : notAllowed;
+  m = /^\/v1\/users\/([^/]+)\/consents\/([^/]+)$/.exec(path);
+  if (m) return consentRoute(method, m[1]!, m[2]!);
+  m = /^\/v1\/users\/([^/]+)\/revoke$/.exec(path);
+  if (m) return method === "POST" ? revokeRoute(m[1]!) : notAllowed;
+  if (path === "/v1/host-scopes") return method === "GET" || method === "PUT" ? hostScopesRoute : notAllowed;
+  if (path === "/v1/policy") return method === "GET" || method === "PUT" ? policyRoute : notAllowed;
+  return undefined;
+}
+
+const notAllowed: Handler = async () => json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405 });
+
+const jwksRoute: Handler = async (auth) => json(await auth.keys.jwks(), { headers: { "cache-control": "public, max-age=300" } });
+
+const tokenRoute: Handler = async (auth, request) => {
+  const res = await auth.exchange(await readForm(request));
+  return json(
+    { access_token: res.access_token, issued_token_type: "urn:ietf:params:oauth:token-type:access_token", token_type: "Bearer", expires_in: res.expires_in, scope: res.scope },
+    { headers: { "cache-control": "no-store" } },
+  );
+};
+
+function tenantRoute(method: string, tenantId: string): Handler {
+  return async (auth, request) => {
+    auth.operator(request);
+    if (!TENANT_ID_PATTERN.test(tenantId)) throw invalid(`${tenantId} is not a tenant id`);
+    const state = auth.backend.tenant(tenantId);
+    if (method === "GET") {
+      const t = await state.getTenant();
+      if (!t) throw new RootstockError("E_NOT_FOUND", `no tenant ${tenantId}`);
+      return json(t);
+    }
+    if (method === "PUT") {
+      const reg = parseRegistration(await jsonBody(request));
+      if (!(await auth.backend.platform().claimIssuer(reg.issuer, tenantId))) throw new RootstockError("E_CONFLICT", "another tenant registered this issuer");
+      const { tenant, previousIssuer } = await state.putTenant(tenantId, reg, auth.now());
+      if (previousIssuer !== undefined && previousIssuer !== reg.issuer) await auth.backend.platform().releaseIssuer(previousIssuer, tenantId);
+      return json(tenant);
+    }
+    if (method === "DELETE") {
+      const { issuer } = await state.deleteTenant();
+      if (issuer === undefined) throw new RootstockError("E_NOT_FOUND", `no tenant ${tenantId}`);
+      await auth.backend.platform().releaseIssuer(issuer, tenantId);
+      return new Response(null, { status: 204 });
+    }
+    return notAllowed(auth, request);
+  };
+}
+
+function grantRoute(method: string, rawAppId: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const appId = appIdOf(rawAppId);
+    const state = auth.backend.tenant(tenantId);
+    if (method === "GET") {
+      const g = await state.getGrant(appId);
+      if (!g) throw new RootstockError("E_NOT_FOUND", `no grant for ${appId}`);
+      return json(g, { headers: { etag: `"${g.revision}"` } });
+    }
+    if (method === "PUT") {
+      const body = await jsonBody(request);
+      if (!isObject(body)) throw invalid("the body must be an object");
+      if (body.offline !== undefined && typeof body.offline !== "boolean") throw invalid("offline must be a boolean");
+      const grant: Omit<AppGrant, "grantId" | "revision"> = {
+        tenantId,
+        appId,
+        appPermissions: parsePermissions(body.appPermissions, "appPermissions"),
+        delegable: parsePermissions(body.delegable, "delegable"),
+        offline: body.offline === true,
+      };
+      for (const k of ["basedOnManifest", "note", "decidedBy"] as const) {
+        const v = optionalString(body[k], k);
+        if (v !== undefined) grant[k] = v;
+      }
+      const w = await state.putGrant(grant, ifMatchRevision(request), crypto.randomUUID());
+      if (!w.ok) throw new RootstockError("E_CONFLICT", "the grant changed; send If-Match with its current revision", w.revision !== undefined ? { revision: w.revision } : {});
+      return json(w.grant, { headers: { etag: `"${w.grant.revision}"` } });
+    }
+    if (method === "DELETE") {
+      if (!(await state.deleteGrant(appId))) throw new RootstockError("E_NOT_FOUND", `no grant for ${appId}`);
+      return new Response(null, { status: 204 });
+    }
+    return notAllowed(auth, request);
+  };
+}
+
+function authRequestsRoute(rawAppId: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const appId = appIdOf(rawAppId);
+    const manifest = await auth.manifestOf(tenantId, appId);
+    if (!manifest) throw new RootstockError("E_NO_DEPLOYMENT", `${appId} has no active deployment`);
+    return json(await authRequests(manifest, await auth.backend.tenant(tenantId).getGrant(appId)));
+  };
+}
+
+function consentRoute(method: string, rawUserId: string, rawAppId: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const userId = userIdOf(rawUserId);
+    const appId = appIdOf(rawAppId);
+    const state = auth.backend.tenant(tenantId);
+    if (method === "GET") {
+      const c = await state.getConsent(userId, appId);
+      if (!c) throw new RootstockError("E_NOT_FOUND", "no such consent");
+      return json(publicConsent(c));
+    }
+    if (method === "PUT") {
+      const body = await jsonBody(request);
+      if (!isObject(body)) throw invalid("the body must be an object");
+      if (body.offline !== undefined && typeof body.offline !== "boolean") throw invalid("offline must be a boolean");
+      if (body.expiresAt !== undefined && (typeof body.expiresAt !== "number" || !Number.isFinite(body.expiresAt))) throw invalid("expiresAt must be epoch milliseconds");
+      const c = await state.putConsent(
+        {
+          tenantId,
+          userId,
+          appId,
+          scopes: parsePermissions(body.scopes, "scopes"),
+          offline: body.offline === true,
+          ...(typeof body.expiresAt === "number" ? { expiresAt: body.expiresAt } : {}),
+          recordedAt: auth.now(),
+        },
+        crypto.randomUUID(),
+      );
+      return json(publicConsent(c));
+    }
+    if (method === "DELETE") {
+      if (!(await state.deleteConsent(userId, appId))) throw new RootstockError("E_NOT_FOUND", "no such consent");
+      return new Response(null, { status: 204 });
+    }
+    return notAllowed(auth, request);
+  };
+}
+
+function revokeRoute(rawUserId: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const userId = userIdOf(rawUserId);
+    const text = await request.text();
+    let before = auth.now();
+    if (text.trim() !== "") {
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw invalid("the body must be JSON");
+      }
+      if (!isObject(body)) throw invalid("the body must be an object");
+      if (body.before !== undefined) {
+        if (typeof body.before !== "number" || !Number.isFinite(body.before)) throw invalid("before must be epoch milliseconds");
+        before = body.before;
+      }
+    }
+    await auth.backend.tenant(tenantId).revokeUser(userId, before);
+    return json({ userId, before });
+  };
+}
+
+const hostScopesRoute: Handler = async (auth, request) => {
+  const { tenantId } = await auth.admin(request);
+  const state = auth.backend.tenant(tenantId);
+  if (request.method === "GET") return json(await state.getHostScopes());
+  return json(await state.putHostScopes(parseScopeDeclarations(await jsonBody(request))));
+};
+
+const policyRoute: Handler = async (auth, request) => {
+  const { tenantId } = await auth.admin(request);
+  const state = auth.backend.tenant(tenantId);
+  if (request.method === "GET") return json(await state.getPolicy());
+  return json(await state.putPolicy(parsePolicy(await jsonBody(request))));
+};
