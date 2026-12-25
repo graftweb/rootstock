@@ -42,8 +42,8 @@ function fail(message) {
   process.exit(1);
 }
 
-function run(cmd, cmdArgs, { capture = false, allowFailure = false } = {}) {
-  const r = spawnSync(cmd, cmdArgs, { cwd: serverDir, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit", encoding: "utf8" });
+function run(cmd, cmdArgs, { capture = false, allowFailure = false, cwd = serverDir } = {}) {
+  const r = spawnSync(cmd, cmdArgs, { cwd, stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit", encoding: "utf8" });
   if (r.status !== 0 && !allowFailure) {
     if (capture) process.stderr.write(r.stderr ?? "");
     fail(`${cmd} ${cmdArgs.join(" ")} exited with ${r.status}`);
@@ -68,7 +68,7 @@ const name = args.name ?? /"name"\s*:\s*"([^"]+)"/.exec(config)?.[1];
 const bucket = /"bucket_name"\s*:\s*"([^"]+)"/.exec(config)?.[1];
 if (!name || !bucket) fail("cannot read name and bucket_name from wrangler.jsonc");
 
-if (!args["no-build"]) run("npm", ["run", "build", "-w", "packages/protocol", "-w", "packages/server"]);
+if (!args["no-build"]) run("npm", ["run", "build", "-w", "packages/protocol", "-w", "packages/server"], { cwd: repoDir });
 if (!existsSync(join(serverDir, "dist/worker.js"))) fail("dist/worker.js is missing; build the server first");
 
 const deployArgs = ["deploy", "--name", name, "--var", `ROOTSTOCK_URL:${rootstockUrl}`];

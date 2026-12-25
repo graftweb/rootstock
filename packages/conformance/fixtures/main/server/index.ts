@@ -149,10 +149,11 @@ export default {
     });
 
     // Limits
-    if (path === "/limits/subrequests") return attempt(async () => {
+    // Uncaught on purpose: the platform turns its own limit error into E_LIMIT_EXCEEDED.
+    if (path === "/limits/subrequests") {
       for (let i = 0; i < 40; i++) await env.CACHE.get("limit-" + i);
-      return 40;
-    });
+      return json({ ok: true, value: 40 });
+    }
     if (path === "/limits/cpu") {
       let x = 0;
       for (let i = 0; i < 3e10; i++) x = (x + i) % 1000003;
