@@ -28,7 +28,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 |---|---|---|
 | 加载 App Worker | Worker Loader | Worker Loader，需 Workers Paid 计划。Workers for Platforms 不需要，不做第二个 `RuntimeAdapter` |
 | Blob 存储 | workerd `disk` 服务（可写目录）+ 元数据在 DO | R2 |
-| CPU 限额 | loader 的 `cpuMs` 被忽略，忙循环占住整个进程 | loader 的 `cpuMs` 实测不生效（WorkerCode、`getEntrypoint`、`load()` 与穿插 I/O 四种写法都跑完了约 2 s 的计算）|
+| CPU 限额 | loader 的 `cpuMs` 被忽略，忙循环占住整个进程 | loader 的 `cpuMs` 实测不生效（WorkerCode、`getEntrypoint`、`load()` 与穿插 I/O 四种写法都跑完了约 2 s 的计算）；平台 Worker 自身的 `limits.cpu_ms`（实测 50）也不约束它加载的 dynamic worker |
 | 子请求限额 | 不强制 | `subRequests` 生效：App 调平台入口（绑定 RPC）也计数，超出时调用方收到异常 "Too many subrequests" |
 | 并发 | 不限 | 同一个请求上下文里最多 4 个不同的 dynamic worker 同时在途（DO 内 10），第 5 个抛 "Dynamic worker concurrency limit exceeded"。每次进入平台入口是新的上下文，所以链式调用不受此限（6 层实测通过）；受限的是单个上下文内的扇出 |
 | 计费 | — | 按每日唯一的 (名字, 代码) 计数：名字含部署 id，不用 `load()` 或随机名字 |
@@ -36,7 +36,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 由此：
 
-- **CPU 兜底**：两端都不能依赖 loader 的 CPU 限额。网关对每次 App 调用设墙钟超时，超时返回 `E_LIMIT_EXCEEDED` 并不再等待；自部署另需进程级看门狗（忙循环会阻塞同一线程上的其他请求）。Cloudflare 上平台 Worker 自身的 CPU 上限仍然兜底整个请求。
+- **CPU 兜底**：两端都没有可用的 CPU 硬上限（loader 的 `cpuMs` 与平台 Worker 的 `cpu_ms` 都不约束 App）。网关对每次 App 调用设墙钟超时，超时返回 `E_LIMIT_EXCEEDED` 并不再等待（§8.4）；自部署另需进程级看门狗（忙循环会阻塞同一线程上的其他请求）。
 - **子请求**：清单的 `limits.subrequests` 映射到 loader 的 `subRequests`；Cloudflare 上 RPC 绑定调用也计入，取值要留出绑定调用的余量。自部署由平台入口自行计数才能得到同样的 `E_LIMIT_EXCEEDED`。
 - **扇出**：一个 App 请求里并行调用多个不同 App（`Promise.all` 多个 `env.RS.app()`）在 Cloudflare 上最多 4 个同时在途；chain 上限 4 跳与此无关。
 
@@ -155,5 +155,5 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
-- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求与 CPU 限额的 `E_LIMIT_EXCEEDED`（CPU 只在远端目标上测，见 §1）。
+- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（忙循环只在远端目标上测，见 §1、§8.4）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。

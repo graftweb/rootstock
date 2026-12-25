@@ -260,8 +260,9 @@ describe("limits", () => {
     expect(JSON.parse(body).error.code).toBe("E_LIMIT_EXCEEDED");
   });
 
-  // workerd does not enforce CPU limits: a busy loop holds its thread (docs/design §1).
-  it.runIf(remote)("stops a worker over its CPU budget with E_LIMIT_EXCEEDED", async () => {
+  // Neither platform bounds an app's CPU; the gateway's wall clock does. On workerd a busy loop
+  // holds the thread the gateway runs on, so this runs against remote targets only (docs/design §1).
+  it.runIf(remote)("answers a busy loop past the wall clock with E_LIMIT_EXCEEDED", async () => {
     const r = await t.call(MAIN, "/limits/cpu");
     expect(r.status).toBe(503);
     expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
