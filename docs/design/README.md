@@ -175,17 +175,17 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.2 授权、配额与生效时间
 
-- 私有资源没有裁决时默认授予，配额 100 MiB（与 Graft 的私有存储一致）；`PUT /v1/apps/{id}/resources` 可拒绝或改配额。共享资源（清单 `shared`）只在 grant 含 `infra:<type>:<name>` 时可用：`["r"]` 只读，`["r","w"]` 且清单申请 `rw` 时可写；裁决的 `access: "r"` 可以再收紧。
+- 私有资源没有裁决时默认授予。未裁决配额的存储资源（sql、kv、blob，不含共享）**合计** 100 MiB（与 Graft 的私有存储一致）：清单申请的配额加起来放得下时各得所请，否则各得均分份额与所请的较小者；所以多声明绑定拿不到更多空间。`PUT /v1/apps/{id}/resources` 可拒绝或为单个资源指定配额（指定后该资源不再占默认份额）。一个清单至多 32 个资源、32 个调度、64 个 secrets、64 个 vars。共享资源（清单 `shared`）只在 grant 含 `infra:<type>:<name>` 时可用：`["r"]` 只读，`["r","w"]` 且清单申请 `rw` 时可写；裁决的 `access: "r"` 可以再收紧。
 - 入口每次调用现查裁决与 grant（isolate 内 5 s 缓存），所以裁决、配额、grant 的变化最多 5 s 生效，不需要重新部署或重新加载。
 - secrets 与 vars 是 env 里的字符串，加载时固定。`envRevision` 在 secrets、裁决、激活或共享资源 grant 变化时改变，runtime 把它放进 loader 名，于是 App 以新 env 重新加载（同样最多约 5 s）。
-- 配额：SQL 在库大小已达配额时拒绝写语句；KV 与 blob 按写入后的总量判断（blob 流式写入在提交时复核）。超出报 `E_QUOTA`，读不受影响。
+- 配额：SQL 在库大小已达配额时拒绝写语句——这是软上限，单条语句（`INSERT … SELECT`、递归 CTE）可以越过配额，之后的写才被拒绝；KV 与 blob 按写入后的总量判断（字节数，blob 流式写入在提交时复核）。超出报 `E_QUOTA`，读不受影响。
 
 ### 10.3 SQL
 
 - 接口是 D1 子集。唯一的事务是 `batch()`（`transactionSync`）。执行前用一个小词法器检查语句：`BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE` → `E_SQL_TX_UNSUPPORTED`；`ATTACH/DETACH/VACUUM`、白名单外的 PRAGMA、以 `_rootstock_` 或 `_cf_` 开头的名字 → `E_SQL`；`prepare()` 只接受一条语句。触发器的 `BEGIN … END` 与 `CASE … END` 不会被当作事务语句。
 - 平台自己的记录（已执行迁移、用量计数）存在 DO 的同步 KV（`ctx.storage.kv`）里而不是表里，App 的 schema 里只有 App 自己的对象（`sqlite_master` 还会列出运行时的 `_cf_` 表）。
 - 用量计数在内存中累计、至多每 10 s 落盘一次，读请求不因此变成写。
-- 已知限制（来自 SQLite DO）：单行或单个 BLOB 最大 2 MB；单库大小受平台限制。
+- 已知限制（来自 SQLite DO）：单行或单个 BLOB 最大 2 MB；单库大小受平台限制。查询没有时间上限：无界查询（如不终止的递归 CTE）在 Cloudflare 上由 DO 自身的 CPU 上限终止，在 workerd 上会占住它所在的线程，影响同一进程的所有租户——与 §8.4 的 CPU 限额一样，自部署需要进程级看门狗（workerd 不暴露 SQLite 的 progress 回调）。
 
 ### 10.4 迁移
 
@@ -206,7 +206,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.7 Secrets
 
-值由 Host 经 `PUT /v1/apps/{id}/secrets/{name}`（`{ value }`，≤ 64 KiB）写入，不可读回；列表只给 `set`、`updatedAt` 与 `fingerprint`（租户密钥的 HMAC 前 6 字节，不能用来猜短 secret）。存储为 AES-256-GCM，密钥由 `ROOTSTOCK_KEK` 经 HKDF 按租户派生，AAD = 租户、App、名字，密文不能挪给别的 App 或名字。只注入清单声明了的 secrets；必需的未设置时 `appEnv` 报 `E_SECRET_MISSING`，App 无法加载。
+值由 Host 经 `PUT /v1/apps/{id}/secrets/{name}`（`{ value }`，≤ 64 KiB）写入，不可读回；列表只给 `set`、`updatedAt` 与 `fingerprint`（租户密钥的 HMAC 前 6 字节，不能用来猜短 secret）。存储为 AES-256-GCM，密钥由 `ROOTSTOCK_KEK` 经 HKDF 按租户派生，AAD = 租户、App、名字，密文不能挪给别的 App 或名字。只注入清单声明了的 secrets。必需的未设置时，`preflight`（control 在迁移前调用）报 `E_SECRET_MISSING`，部署失败、活动指针不动；之后删除必需 secret 时 `appEnv` 报同一错误，App 无法加载。
 
 ### 10.8 用量与导出
 

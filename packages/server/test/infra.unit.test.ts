@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { nextRun, parseCron } from "../src/infra/cron.js";
 import { fingerprint, openSecret, sealSecret } from "../src/infra/crypto.js";
+import { parseQuota } from "../src/infra/names.js";
 import { BINDINGS_SHIM_SOURCE } from "../src/infra/shim.js";
 import { checkSingle, checkSql } from "../src/infra/sql-guard.js";
 import { crc32, zipStream } from "../src/infra/zip.js";
@@ -187,5 +188,18 @@ describe("bindings shim", () => {
     expect(await env.KV.get("k", "json")).toEqual({ a: 1 });
     expect(await env.KV.getWithMetadata("k", "json")).toEqual({ value: { a: 1 }, metadata: { m: 1 } });
     await expect(env.KV.get("k", "stream")).rejects.toMatchObject({ code: "E_INVALID_REQUEST" });
+  });
+});
+
+describe("quota", () => {
+  it("reads bytes, decimal and binary units", () => {
+    expect(parseQuota(1024)).toBe(1024);
+    expect(parseQuota("1024")).toBe(1024);
+    expect(parseQuota("200MB")).toBe(200_000_000);
+    expect(parseQuota("64MiB")).toBe(64 * 1024 * 1024);
+    expect(parseQuota("1.5 k")).toBe(1500);
+    expect(parseQuota("2Gi")).toBe(2 * 1024 ** 3);
+    expect(code(() => parseQuota("lots"))).toBe("E_MANIFEST_INVALID");
+    expect(code(() => parseQuota(-1))).toBe("E_MANIFEST_INVALID");
   });
 });

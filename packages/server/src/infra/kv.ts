@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type BlobConditional, type BlobMeta } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { contentStore } from "./content.js";
-import { checkKey } from "./names.js";
+import { byteLength, checkKey } from "./names.js";
 import { capture, type Result } from "./result.js";
 
 /*
@@ -106,7 +106,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
         }
         expiration = Date.now() + Math.floor(options.ttlSeconds * 1000);
       }
-      const size = value.byteLength + key.length + (metadata?.length ?? 0);
+      const size = value.byteLength + byteLength(key) + (metadata === null ? 0 : byteLength(metadata));
       if (quota !== null) {
         const used = this.kvBytes() - this.kvSizeOf(key);
         if (used + size > quota) throw new RootstockError("E_QUOTA", "the KV namespace is over its quota", { bytes: used, quota });

@@ -48,7 +48,8 @@ export interface Identity {
 }
 
 export interface ActiveConfig {
-  resources: { binding: string; type: "sql" | "kv" | "blob" | "queue"; shared?: string; access?: "r" | "rw" }[];
+  /** quota: bytes the manifest asked for. */
+  resources: { binding: string; type: "sql" | "kv" | "blob" | "queue"; shared?: string; access?: "r" | "rw"; quota?: number }[];
   queues: { binding: string; maxRetries: number; deadLetter: boolean }[];
   schedules: { name: string; cron: string; timezone: string }[];
 }

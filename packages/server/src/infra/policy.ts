@@ -14,8 +14,12 @@ import { unwrap } from "./result.js";
  */
 
 export const CACHE_MS = 5000;
-/** Quota of a resource the host has not decided on (as Graft's default app storage). */
-export const DEFAULT_QUOTA = 100 * 1024 * 1024;
+/**
+ * What an app's undecided storage resources (sql, kv, blob; not shared) get together, as Graft's
+ * default app storage. Each gets what its manifest asked for while the asks fit; otherwise an
+ * equal share. A host decision with a quota replaces this for that resource.
+ */
+export const DEFAULT_APP_QUOTA = 100 * 1024 * 1024;
 
 export interface BindingProps {
   tenantId: string;
@@ -75,13 +79,30 @@ export function decisionFor(state: AppStateSnapshot, binding: string): ResourceD
   return state.decisions.find((d) => d.binding === binding);
 }
 
+/**
+ * The quota in force: the host's decision; without one, what the manifest asked for, but never
+ * more than the default (asking for more needs the host).
+ */
+export function quotaFor(state: AppStateSnapshot, binding: string): number {
+  const decided = decisionFor(state, binding)?.quota;
+  if (decided !== undefined) return decided;
+  const undecided = (state.active?.resources ?? []).filter(
+    (r) => r.type !== "queue" && !r.shared && decisionFor(state, r.binding)?.quota === undefined,
+  );
+  const share = Math.floor(DEFAULT_APP_QUOTA / Math.max(1, undecided.length));
+  const asked = undecided.find((r) => r.binding === binding)?.quota;
+  const askedTotal = undecided.reduce((n, r) => (r.quota === undefined || n === Infinity ? Infinity : n + r.quota), 0);
+  if (asked !== undefined && askedTotal <= DEFAULT_APP_QUOTA) return asked;
+  return asked === undefined ? share : Math.min(asked, share);
+}
+
 export async function allowance(env: PlatformEnv, deps: InfraDeps, props: BindingProps): Promise<Allowance> {
   const state = await snapshot(env, props.tenantId, props.appId);
   const decision = decisionFor(state, props.binding);
   if (decision && !decision.granted) {
     throw new RootstockError("E_FORBIDDEN", `the host has not granted ${props.binding}`, { binding: props.binding, reason: decision.reason });
   }
-  const quota = props.type === "queue" ? null : (decision?.quota ?? DEFAULT_QUOTA);
+  const quota = props.type === "queue" ? null : quotaFor(state, props.binding);
   if (!props.shared) return { write: true, quota };
   const type = props.type as "kv" | "blob";
   const access = sharedAccess(await permissions(env, deps, props.tenantId, props.appId), type, props.shared.name, props.shared.access);

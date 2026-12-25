@@ -55,3 +55,16 @@ export function checkKey(key: unknown, maxBytes: number): string {
   }
   return key;
 }
+
+const UNITS: Record<string, number> = { "": 1, k: 1e3, m: 1e6, g: 1e9, t: 1e12, ki: 1024, mi: 1024 ** 2, gi: 1024 ** 3, ti: 1024 ** 4 };
+
+/** "200MB" (decimal), "64MiB" (binary), "1024" or 1024: bytes. */
+export function parseQuota(value: string | number): number {
+  if (typeof value === "number") {
+    if (!Number.isInteger(value) || value < 0) throw new RootstockError("E_MANIFEST_INVALID", `invalid quota ${value}`);
+    return value;
+  }
+  const match = /^([0-9]+(?:\.[0-9]+)?)\s*([kmgt]i?)?b?$/i.exec(value.trim());
+  if (!match) throw new RootstockError("E_MANIFEST_INVALID", `invalid quota "${value}"`);
+  return Math.floor(Number(match[1]) * UNITS[(match[2] ?? "").toLowerCase()]!);
+}

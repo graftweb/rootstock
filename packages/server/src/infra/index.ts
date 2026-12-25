@@ -14,9 +14,9 @@ import { QUEUE_LIMITS } from "./appstate.js";
 import { checkTimeZone, parseCron } from "./cron.js";
 import { fingerprint, openSecret, sealSecret } from "./crypto.js";
 import { exportApp } from "./export.js";
-import { BINDING_PATTERN, checkBinding, checkSharedName, type ResourceType } from "./names.js";
+import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, type ResourceType } from "./names.js";
 import { ownKv, ownSql } from "./objects.js";
-import { appState, cached, DEFAULT_QUOTA, decisionFor, invalidate, permissions, sharedAccess, type BindingProps } from "./policy.js";
+import { appState, cached, decisionFor, invalidate, permissions, quotaFor, sharedAccess, type BindingProps } from "./policy.js";
 import { unwrap } from "./result.js";
 import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
 
@@ -25,6 +25,9 @@ export { KvObject } from "./kv.js";
 export { AppStateObject } from "./appstate.js";
 export { SqlBinding, KvBinding, BlobBinding, QueueBinding } from "./bindings.js";
 export { BINDINGS_SHIM_MODULE, BINDINGS_SHIM_SOURCE, BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
+
+/** Most resources, schedules, secrets and vars one manifest may declare. */
+export const MANIFEST_LIMITS = { resources: 32, schedules: 32, secrets: 64, vars: 64 } as const;
 
 /** Largest secret value. */
 export const MAX_SECRET_BYTES = 64 * 1024;
@@ -55,6 +58,15 @@ function resources(manifest: RootstockManifest): ResolvedResource[] {
  * names, shared names, cron expressions and time zones. Control and the CLI call it before upload.
  */
 export function checkManifestInfra(manifest: RootstockManifest): void {
+  const counts = {
+    resources: Object.keys(manifest.resources ?? {}).length,
+    schedules: (manifest.schedules ?? []).length,
+    secrets: (manifest.secrets ?? []).length,
+    vars: Object.keys(manifest.vars ?? {}).length,
+  };
+  for (const [what, n] of Object.entries(counts) as [keyof typeof MANIFEST_LIMITS, number][]) {
+    if (n > MANIFEST_LIMITS[what]) throw new RootstockError("E_MANIFEST_INVALID", `at most ${MANIFEST_LIMITS[what]} ${what}`, { [what]: n });
+  }
   const names = new Set<string>();
   const claim = (name: string, what: string) => {
     if (!BINDING_PATTERN.test(name) || name === "RS" || name.startsWith("__rootstock")) {
@@ -63,7 +75,10 @@ export function checkManifestInfra(manifest: RootstockManifest): void {
     if (names.has(name)) throw new RootstockError("E_MANIFEST_INVALID", `${name} is used twice in env`, { name });
     names.add(name);
   };
-  for (const r of resources(manifest)) claim(r.binding, "binding");
+  for (const r of resources(manifest)) {
+    claim(r.binding, "binding");
+    if ("quota" in r.request && r.request.quota !== undefined) parseQuota(r.request.quota);
+  }
   for (const s of manifest.secrets ?? []) claim(s.name, "secret");
   for (const name of Object.keys(manifest.vars ?? {})) claim(name, "var");
   const schedules = new Set<string>();
@@ -79,7 +94,10 @@ function activeConfig(manifest: RootstockManifest): ActiveConfig {
   checkManifestInfra(manifest);
   const list = resources(manifest);
   return {
-    resources: list.map((r) => ({ binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared.name, access: r.shared.access } : {}) })),
+    resources: list.map((r) => {
+      const asked = "quota" in r.request && r.request.quota !== undefined ? parseQuota(r.request.quota) : undefined;
+      return { binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared.name, access: r.shared.access } : {}), ...(asked !== undefined ? { quota: asked } : {}) };
+    }),
     queues: list
       .filter((r) => r.request.type === "queue")
       .map((r) => {
@@ -150,6 +168,15 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(shared)));
         return `${state.revision}-${[...digest.slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
       });
+    },
+
+    async preflight(tenantId, appId, manifest) {
+      checkManifestInfra(manifest);
+      const required = (manifest.secrets ?? []).filter((s) => s.required).map((s) => s.name);
+      if (required.length === 0) return;
+      const set = new Set(unwrap(await appState(env, tenantId, appId).secretList()).map((s) => s.name));
+      const missing = required.filter((name) => !set.has(name));
+      if (missing.length > 0) throw new RootstockError("E_SECRET_MISSING", `required secrets not set: ${missing.join(", ")}`, { secrets: missing });
     },
 
     async migrate(tenantId, appId, binding, migrations, options = {}) {
@@ -263,7 +290,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         type: r.type,
         ...(r.shared ? { shared: `infra:${r.type}:${r.shared}`, access: decision?.access === "r" ? "r" : (sharedOk ?? r.access) } : {}),
         granted: ok,
-        ...(r.type !== "queue" ? { quota: decision?.quota ?? DEFAULT_QUOTA } : {}),
+        ...(r.type !== "queue" ? { quota: quotaFor(state, r.binding) } : {}),
         ...(decision?.reason !== undefined ? { reason: decision.reason } : {}),
         decided: decision !== undefined,
       };
@@ -285,7 +312,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       (state.active?.resources ?? [])
         .filter((r) => !r.shared)
         .map(async (r) => {
-          const quota = decisionFor(state, r.binding)?.quota ?? DEFAULT_QUOTA;
+          const quota = quotaFor(state, r.binding);
           if (r.type === "sql") {
             const u = unwrap(await sqlObject(tenantId, appId, r.binding).usage());
             out.resources[r.binding] = { type: "sql", bytes: u.bytes, quota, reads: u.rowsRead, writes: u.rowsWritten };

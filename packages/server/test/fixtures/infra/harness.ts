@@ -93,7 +93,8 @@ export default {
       if (!tenantId || !appId) throw new RootstockError("E_NOT_FOUND", "no app");
       const infra = createInfra(env);
       if (action === "install") {
-        const body = (await request.json()) as Installed & { migrations?: Record<string, { name: string; sql: string }[]>; dryRun?: boolean };
+        const body = (await request.json()) as Installed & { migrations?: Record<string, { name: string; sql: string }[]>; dryRun?: boolean; skipPrepare?: boolean };
+        if (!body.skipPrepare) await infra.preflight(tenantId, appId, body.manifest);
         for (const [binding, list] of Object.entries(body.migrations ?? {})) {
           await infra.migrate(tenantId, appId, binding, list, { dryRun: body.dryRun });
         }
