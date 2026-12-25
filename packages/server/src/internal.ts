@@ -3,7 +3,7 @@
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
 import type { Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
-import type { PlatformEnv } from "./env.js";
+import type { PlatformEnv, WorkerCode } from "./env.js";
 
 export interface Target {
   tenantId: string;
@@ -55,8 +55,8 @@ export interface ControlDeps {
 export interface ActiveApp {
   deployment: Deployment;
   manifest: RootstockManifest;
-  /** Loader code, without env and globalOutbound (the runtime adds them). */
-  modules: Record<string, string>;
+  /** Loader modules by package path (JavaScript as text, JSON and WebAssembly as typed objects), without env and globalOutbound (the runtime adds them). */
+  modules: WorkerCode["modules"];
   mainModule: string;
 }
 
