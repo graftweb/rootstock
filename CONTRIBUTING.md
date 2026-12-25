@@ -8,9 +8,11 @@ See [docs/design](docs/design/README.md) §2 for the packages and the directorie
 
 ```sh
 npm install
-npm run build       # every package, protocol first
+npm run build       # every package, protocol first; then links the rootstock command (npm skips it while dist/ is missing)
 npm run typecheck   # the whole repository, sources and tests
-npm test            # unit tests (vitest)
+npm test            # unit tests (vitest), and the server's tests in a real workerd process
+npm run conformance # the conformance suite against a fresh workerd process (packages/conformance)
+npm run test:e2e    # the examples in Chromium (examples/e2e; first: npx playwright install chromium in examples/)
 ```
 
 ## Conventions
