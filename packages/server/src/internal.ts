@@ -38,10 +38,18 @@ export interface AuthDeps {
 
 /** src/control */
 export interface Control {
-  /** The active deployment of an app and what the loader needs to run it. */
+  /**
+   * The active deployment of an app and what the loader needs to run it. The pointer is cached in
+   * the isolate for about a second (the switch window); package content is cached by digest.
+   */
   active(tenantId: string, appId: string): Promise<ActiveApp | undefined>;
   /** Handle the deployment part of the admin API; undefined when the path is not control's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
+}
+
+/** What control needs from the other modules. src/control exports createControl(env: PlatformEnv, deps: ControlDeps): Control. */
+export interface ControlDeps {
+  infra: Infra;
 }
 
 export interface ActiveApp {
@@ -67,6 +75,20 @@ export interface Infra {
 
 /** src/runtime */
 export interface Runtime {
-  /** Run a request on an app's active deployment with the given principal. */
-  invoke(env: PlatformEnv, app: ActiveApp, appEnv: Record<string, unknown>, request: Request, principal: Principal): Promise<Response>;
+  /**
+   * Run a request on an app's active deployment with the given principal. The runtime loads the
+   * worker on first use (and asks infra for its env then, not per request), strips nothing and
+   * adds the principal and request id headers.
+   */
+  invoke(app: ActiveApp, request: Request, principal: Principal): Promise<Response>;
+}
+
+/**
+ * What the runtime needs from the other modules. src/runtime exports
+ * createRuntime(env: PlatformEnv, ctx: { exports: Record<string, unknown> }, deps: RuntimeDeps): Runtime.
+ */
+export interface RuntimeDeps {
+  infra: Infra;
+  auth: Auth;
+  control: Control;
 }
