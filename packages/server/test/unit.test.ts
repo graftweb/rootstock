@@ -4,6 +4,7 @@ import { readZip } from "../src/control/zip.js";
 import { egressAllowed, isBlockedHost } from "../src/runtime/egress.js";
 import { take } from "../src/gateway/ratelimit.js";
 import { workerdConfig } from "../src/workerd.js";
+import { LIMIT_ERROR } from "../src/runtime/wrapper.js";
 import { storedZip } from "./helpers/zip.js";
 
 const limits = { maxEntries: 10, maxBytes: 1000 };
@@ -76,5 +77,12 @@ describe("workerd config", () => {
     }
     expect(text).not.toContain("ROOTSTOCK_OPERATOR_KEY");
     expect(workerdConfig({ port: 1, dataDir: "/d", url: "u", kek: "k", workerScript: "/opt/x/worker.js", configDir: "/d" })).toContain('embed "../opt/x/worker.js"');
+  });
+});
+
+describe("limit errors", () => {
+  it("recognizes the platforms' messages", () => {
+    for (const m of ["Too many subrequests.", "Worker exceeded CPU time limit.", "Dynamic worker concurrency limit exceeded", "Exceeded Memory Limit"]) expect(LIMIT_ERROR.test(m), m).toBe(true);
+    expect(LIMIT_ERROR.test("boom")).toBe(false);
   });
 });
