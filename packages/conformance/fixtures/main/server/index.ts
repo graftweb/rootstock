@@ -155,7 +155,7 @@ export default {
     });
     if (path === "/limits/cpu") {
       let x = 0;
-      for (let i = 0; i < 2e9; i++) x = (x + i) % 1000003;
+      for (let i = 0; i < 3e10; i++) x = (x + i) % 1000003;
       return json({ ok: true, value: x });
     }
 

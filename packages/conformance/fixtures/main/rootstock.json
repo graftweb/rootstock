@@ -51,6 +51,13 @@
         "principals": [
           "user"
         ]
+      },
+      "items.public": {
+        "description": "Read public items",
+        "principals": [
+          "anonymous",
+          "user"
+        ]
       }
     },
     "public": [
