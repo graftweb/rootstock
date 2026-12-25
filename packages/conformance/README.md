@@ -16,7 +16,7 @@ CONFORMANCE_OPERATOR_KEY=<ROOTSTOCK_OPERATOR_KEY> \
 npm run conformance -w packages/conformance
 ```
 
-`CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_VERBOSE=1` shows workerd's output.
+`CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_VERBOSE=1` shows workerd's output. Node's `fetch` ignores proxy variables: behind a proxy, run remote targets with `NODE_USE_ENV_PROXY=1` and `https_proxy` set.
 
 ## Platform probe
 
