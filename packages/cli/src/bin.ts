@@ -31,6 +31,10 @@ Commands:
       --host <addr>         Default 127.0.0.1
       --data <dir>          Default .rootstock/data
       --url <url>           Public URL (default http://localhost:<port>)
+      --watchdog-interval <s>  Probe every s seconds (default 5); also for dev
+      --watchdog-timeout <s>   A probe slower than s seconds fails (default 5)
+      --watchdog-failures <n>  Restart workerd after n failed rounds (default 3)
+      --no-watchdog         Do not probe or restart workerd
   dev [dir]               serve, plus deploy dir on every change and a local host
       --tenant <id>         Default dev
       --host-port <n>       The local host, default 8788
