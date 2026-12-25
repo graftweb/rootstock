@@ -7,14 +7,14 @@ import { createAuth } from "./auth/index.js";
 import { createControl } from "./control/index.js";
 import type { PlatformEnv } from "./env.js";
 import { standInInfra } from "./gateway/stand-ins.js";
-import type { Auth, Control, Infra, Runtime } from "./internal.js";
-import { createRuntime } from "./runtime/index.js";
+import type { Auth, Control, Infra } from "./internal.js";
+import { createRuntime, type PlatformRuntime } from "./runtime/index.js";
 
 export interface Modules {
   auth: Auth;
   control: Control;
   infra: Infra;
-  runtime: Runtime;
+  runtime: PlatformRuntime;
 }
 
 export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {

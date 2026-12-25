@@ -48,14 +48,23 @@ export interface EgressProps {
 }
 
 type Exports = Record<string, (options: { props: unknown }) => Fetcher>;
-type Entry = { handle(request: Request, rs: Fetcher): Promise<Response> };
+type Entry = {
+  handle(request: Request, rs: Fetcher): Promise<Response>;
+  event(type: PlatformEvent["type"], body: unknown, principal: Principal, rs: Fetcher): Promise<Response>;
+};
+
+/** The runtime with what only the platform's own entrypoints use. */
+export interface PlatformRuntime extends Runtime {
+  /** A platform event into an app worker, by RPC: never reachable as an HTTP path. */
+  deliver(app: ActiveApp, event: PlatformEvent, principal: Principal): Promise<Response>;
+}
 
 export interface RuntimeOptions {
   /** Source of the binding shim module (export function wrapEnv(env)); infra provides it. */
   bindingsShim?: string;
 }
 
-export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, unknown> }, deps: RuntimeDeps, options: RuntimeOptions = {}): Runtime {
+export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, unknown> }, deps: RuntimeDeps, options: RuntimeOptions = {}): PlatformRuntime {
   const exports = ctx.exports as Exports;
 
   function load(tenantId: string, app: ActiveApp, revision: string) {
@@ -82,25 +91,24 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     });
   }
 
-  async function invoke(app: ActiveApp, request: Request, principal: Principal, wallMs = REQUEST_WALL_MS): Promise<Response> {
+  async function start(app: ActiveApp, principal: Principal, wallMs: number): Promise<{ entry: Entry; rs: Fetcher }> {
     const tenantId = principal.tenantId;
     const revision = await deps.infra.envRevision(tenantId, app.deployment.appId);
     const worker = load(tenantId, app, revision);
-    const headers = new Headers(request.headers);
-    headers.set(PRINCIPAL_HEADER, encodePrincipal(principal));
-    headers.set(REQUEST_ID_HEADER, principal.requestId);
-    const forwarded = new Request(request, { headers });
     const props: PlatformProps = {
       tenantId,
       appId: app.deployment.appId,
       deployment: { id: app.deployment.id, digest: app.deployment.digest, version: app.deployment.version },
       principal,
-      exp: Date.now() + 2 * wallMs,
+      // The stub dies with the request's time budget: kept beyond it, it cannot act for the caller.
+      exp: Date.now() + wallMs,
     };
-    const rs = exports.PlatformEntrypoint!({ props });
-    const entry = worker.getEntrypoint(WRAPPER_ENTRYPOINT) as unknown as Entry;
+    return { entry: worker.getEntrypoint(WRAPPER_ENTRYPOINT) as unknown as Entry, rs: exports.PlatformEntrypoint!({ props }) };
+  }
+
+  async function run(call: Promise<Response>, wallMs: number): Promise<Response> {
     try {
-      return await withTimeout(entry.handle(forwarded, rs), wallMs);
+      return await withTimeout(call, wallMs);
     } catch (e) {
       // The isolate itself was stopped (CPU, memory, concurrency): the app gets the limit error.
       const message = e instanceof Error ? e.message : String(e);
@@ -109,12 +117,20 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     }
   }
 
-  return { invoke };
-}
+  async function invoke(app: ActiveApp, request: Request, principal: Principal): Promise<Response> {
+    const { entry, rs } = await start(app, principal, REQUEST_WALL_MS);
+    const headers = new Headers(request.headers);
+    headers.set(PRINCIPAL_HEADER, encodePrincipal(principal));
+    headers.set(REQUEST_ID_HEADER, principal.requestId);
+    return run(entry.handle(new Request(request, { headers }), rs), REQUEST_WALL_MS);
+  }
 
-/** The runtime's invoke with a longer wall-clock limit, for events. */
-async function invokeEvent(m: ReturnType<typeof compose>, app: ActiveApp, request: Request, principal: Principal): Promise<Response> {
-  return (m.runtime.invoke as (a: ActiveApp, r: Request, p: Principal, wallMs?: number) => Promise<Response>)(app, request, principal, EVENT_WALL_MS);
+  async function deliver(app: ActiveApp, event: PlatformEvent, principal: Principal): Promise<Response> {
+    const { entry, rs } = await start(app, principal, EVENT_WALL_MS);
+    return run(entry.event(event.type, event.event, principal, rs), EVENT_WALL_MS);
+  }
+
+  return { invoke, deliver };
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -125,6 +141,19 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
+}
+
+/**
+ * The URL an app worker sees for a path: the gateway's origin with exactly this path. Built by
+ * assignment, so a path such as "//host/x" stays a path and cannot change the host. Platform event
+ * paths are refused.
+ */
+export function appRequestUrl(base: string, pathname: string, search: string): URL {
+  const url = new URL(base);
+  url.pathname = pathname;
+  url.search = search;
+  if (url.pathname.startsWith(EVENTS_PATH)) throw new RootstockError("E_NOT_FOUND", "platform event paths are not reachable by requests");
+  return url;
 }
 
 /** Request headers an app never forwards to another app or to the host: credentials and platform headers. */
@@ -158,16 +187,16 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       const props = this.check();
       const m = compose(this.env, this.ctx);
       const url = new URL(request.url);
-      if (url.pathname.startsWith(EVENTS_PATH)) throw new RootstockError("E_NOT_FOUND", "platform event paths are not reachable from apps");
-      const target = await m.control.active(props.tenantId, appId);
-      if (!target) throw new RootstockError("E_NO_DEPLOYMENT", "the app " + appId + " has no active deployment");
-      const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: target.manifest }, options);
-      const forwarded = new Request(new URL(url.pathname + url.search, this.env.ROOTSTOCK_URL), {
+      const target = appRequestUrl(this.env.ROOTSTOCK_URL, url.pathname, url.search);
+      const app = await m.control.active(props.tenantId, appId);
+      if (!app) throw new RootstockError("E_NO_DEPLOYMENT", "the app " + appId + " has no active deployment");
+      const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: app.manifest }, options);
+      const forwarded = new Request(target, {
         method: request.method,
         headers: cleanHeaders(request.headers),
         body: request.body,
       });
-      return await m.runtime.invoke(target, forwarded, { ...principal, requestId });
+      return await m.runtime.invoke(app, forwarded, { ...principal, requestId });
     } catch (e) {
       return errorResponse(e, requestId);
     }
@@ -193,24 +222,56 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
 
 const permissionCache = new Map<string, { at: number; value: Permission[] }>();
 
+/** Redirects egress follows for an app, each checked like the first request. */
+export const MAX_REDIRECTS = 5;
+
 /** Global fetch() of app workers. */
 export class EgressEntrypoint extends WorkerEntrypoint<PlatformEnv, EgressProps> {
-  override async fetch(request: Request): Promise<Response> {
+  private async permissions(): Promise<Permission[]> {
     const { tenantId, appId } = this.ctx.props;
-    const url = new URL(request.url);
-    const deny = (message: string) => new RootstockError("E_EGRESS_DENIED", message, { origin: url.origin }).toResponse();
-    if (isBlockedHost(url)) return deny("outbound fetch to " + url.host + " is never allowed");
     const key = tenantId + "/" + appId;
     let hit = permissionCache.get(key);
     if (!hit || Date.now() - hit.at > PERMISSIONS_TTL_MS) {
       hit = { at: Date.now(), value: await compose(this.env, this.ctx).auth.appPermissions(tenantId, appId) };
       permissionCache.set(key, hit);
     }
-    if (!egressAllowed(hit.value, url.origin)) return deny("outbound fetch to " + url.origin + " is not granted");
+    return hit.value;
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const network = this.env.PUBLIC_NET ?? (this.env.ROOTSTOCK_EGRESS === "direct" ? { fetch: (r: Request) => fetch(r) } : undefined);
+    const deny = (url: URL, message: string) => new RootstockError("E_EGRESS_DENIED", message, { origin: url.origin }).toResponse();
+    if (!network) return deny(new URL(request.url), "this platform has no public network for egress (PUBLIC_NET)");
     const headers = new Headers(request.headers);
     for (const name of [...headers.keys()]) if (name.toLowerCase().startsWith("rootstock-")) headers.delete(name);
-    const outbound = new Request(request, { headers });
-    return this.env.PUBLIC_NET ? this.env.PUBLIC_NET.fetch(outbound) : fetch(outbound);
+    const follow = request.redirect === "follow";
+    let method = request.method;
+    let body: ReadableStream | null = request.body;
+    let url = new URL(request.url);
+    for (let hop = 0; ; hop++) {
+      if (isBlockedHost(url)) return deny(url, "outbound fetch to " + url.host + " is never allowed");
+      if (!egressAllowed(await this.permissions(), url.origin)) return deny(url, "outbound fetch to " + url.origin + " is not granted");
+      // Redirects are followed here, one checked hop at a time, never by the network.
+      const res = await network.fetch(new Request(url, { method, headers, body, redirect: "manual" }));
+      const location = res.headers.get("location");
+      if (res.status < 300 || res.status > 399 || res.status === 304 || !location) return res;
+      if (request.redirect === "error") throw new TypeError("fetch failed: redirect mode is \"error\"");
+      if (!follow) return res;
+      if (hop >= MAX_REDIRECTS) return deny(url, "too many redirects");
+      const next = new URL(location, url);
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+        method = method === "HEAD" ? "HEAD" : "GET";
+        body = null;
+        headers.delete("content-type");
+        headers.delete("content-length");
+      } else if (body !== null) {
+        // A 307 or 308 would resend a body that has already been sent: hand the redirect to the app.
+        return res;
+      }
+      if (next.origin !== url.origin) headers.delete("authorization");
+      await res.body?.cancel();
+      url = next;
+    }
   }
 }
 
@@ -222,12 +283,7 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
       const app = await m.control.active(tenantId, appId);
       if (!app) return { status: 0, error: "the app has no active deployment" };
       const principal = m.auth.appPrincipal(tenantId, appId, crypto.randomUUID());
-      const request = new Request(new URL(EVENTS_PATH + event.type, this.env.ROOTSTOCK_URL), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(event.event),
-      });
-      const res = await invokeEvent(m, app, request, principal);
+      const res = await m.runtime.deliver(app, event, principal);
       const outcome: PlatformEventOutcome = { status: res.status };
       if (event.type === "queue") {
         const text = await res.text();

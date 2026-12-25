@@ -23,6 +23,7 @@ import {
 import type { PlatformEnv } from "../env.js";
 import type { ActiveApp, Control, ControlDeps } from "../internal.js";
 import type { RegistryObject, Result, StoredPackage } from "./registry.js";
+import { readLimited, safeDecode } from "../http.js";
 import { readZip } from "./zip.js";
 
 export { RegistryObject } from "./registry.js";
@@ -89,10 +90,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): Control {
       checkOwner(existing.manifest, appId);
       return Response.json(describePackage(existing), { status: 200 });
     }
-    const length = Number(request.headers.get("content-length") ?? "0");
-    if (length > PACKAGE_LIMITS.maxUploadBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the package is over " + PACKAGE_LIMITS.maxUploadBytes + " bytes");
-    const body = new Uint8Array(await request.arrayBuffer());
-    if (body.byteLength > PACKAGE_LIMITS.maxUploadBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the package is over " + PACKAGE_LIMITS.maxUploadBytes + " bytes");
+    const body = await readLimited(request, PACKAGE_LIMITS.maxUploadBytes);
     const files = await readZip(body, PACKAGE_LIMITS);
     let actual: string;
     try {
@@ -216,7 +214,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): Control {
   async function handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined> {
     const m = /^\/v1\/apps\/([^/]+)(\/.*)?$/.exec(url.pathname);
     if (!m) return undefined;
-    const appId = decodeURIComponent(m[1]!);
+    const appId = safeDecode(m[1]!) ?? "";
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
@@ -259,7 +257,7 @@ function allowFor(rest: string): string {
 }
 
 async function json<T>(request: Request, optional = false): Promise<T> {
-  const text = await request.text();
+  const text = new TextDecoder().decode(await readLimited(request, 1 << 20));
   if (!text && optional) return {} as T;
   try {
     return JSON.parse(text) as T;

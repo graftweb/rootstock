@@ -38,7 +38,7 @@ export default {
         return new Response(await r.text(), { status: r.status });
       }
       case "/call":
-        return env.RS.app(url.searchParams.get("app")).fetch("/whoami?from=call");
+        return env.RS.app(url.searchParams.get("app")).fetch(url.searchParams.get("path") ?? "/whoami?from=call", url.searchParams.get("path") ? { method: "POST", body: JSON.stringify({ queue: "JOBS", messages: [] }) } : undefined);
       case "/throw":
         throw new Error("boom");
       case "/public/ping":
@@ -185,6 +185,23 @@ describe("gateway, control and runtime on workerd", () => {
     expect(await res.text()).toBe("pong");
     expect(res.headers.get("set-cookie")).toBeNull();
     expect((await fetch(base + "/acme/com.acme.hello/__rootstock/events/scheduled", { method: "POST" })).status).toBe(404);
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox");
+  });
+
+  it("never turns a request into a platform event", async () => {
+    const auth = { authorization: "Bearer " + ADMIN };
+    const queue = JSON.stringify({ queue: "JOBS", messages: [{ id: "x", body: "retry", attempts: 1, timestamp: 0 }] });
+    for (const path of ["//x/__rootstock/events/queue", "/%2F__rootstock/events/queue", "//__rootstock/events/queue"]) {
+      const res = await fetch(base + "/acme/com.acme.hello" + path, { method: "POST", headers: auth, body: queue });
+      expect(await res.text(), path).toMatch(/^v1\.0\.0 \//);
+    }
+    for (const path of ["//x/__rootstock/events/queue", "/__rootstock/events/queue"]) {
+      const res = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello&path=" + encodeURIComponent(path), { headers: auth });
+      const text = await res.text();
+      expect(text, path).not.toContain('"retry"');
+      expect(text, path).not.toContain('"ack"');
+    }
   });
 
   it("turns exceptions into errors and denies egress", async () => {

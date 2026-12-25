@@ -2,8 +2,9 @@
  * The main module the runtime adds to every app worker. It imports the app's entry module and
  * exports the entrypoint the gateway calls: handle(request, rs), where rs is a platform stub whose
  * props fix this request's principal. The wrapper builds env.RS from it, wraps infra's binding
- * stubs into the protocol's interfaces (wrapEnv), puts the principal on ctx, and maps platform
- * events (POST /__rootstock/events/scheduled|queue) to the app's scheduled() and queue() handlers.
+ * stubs into the protocol's interfaces (wrapEnv) and puts the principal on ctx. Platform events
+ * arrive by a separate method, event(type, body, principal, rs), which only the platform calls:
+ * no request, whatever its path, can reach scheduled() or queue().
  */
 import { EVENTS_PATH, PRINCIPAL_HEADER, REQUEST_ID_HEADER } from "@graftweb/rootstock-protocol";
 
@@ -71,6 +72,13 @@ function platform(rs, meta, resources) {
   });
 }
 
+function principalHeader(principal) {
+  const bytes = new TextEncoder().encode(JSON.stringify(principal));
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
 function readPrincipal(request) {
   const value = request.headers.get(PRINCIPAL);
   if (!value) return undefined;
@@ -132,6 +140,7 @@ async function queueBatch(handler, event, env, ctx) {
 }
 
 export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
+  // An HTTP request (gateway or another app). Event paths are never served here.
   async handle(request, rs) {
     const requestId = request.headers.get(REQUEST_ID) ?? undefined;
     let principal;
@@ -140,18 +149,31 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     } catch {
       return errorResponse("E_INTERNAL", 500, "malformed principal header", requestId);
     }
+    if (new URL(request.url).pathname.startsWith(EVENTS)) return errorResponse("E_NOT_FOUND", 404, "platform event paths are not reachable by requests", requestId);
     const env = envFor(this.env, rs);
     const ctx = context(this.ctx, principal);
-    const url = new URL(request.url);
     try {
-      if (request.method === "POST" && url.pathname === EVENTS + "scheduled" && typeof app.scheduled === "function") {
-        await app.scheduled(await request.json(), env, ctx);
+      if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
+      return await app.fetch(request, env, ctx);
+    } catch (e) {
+      return failure(e, requestId);
+    }
+  }
+
+  // A platform event, only from the platform's events entrypoint: to scheduled() or queue(), or
+  // as POST ${EVENTS_PATH}<type> to fetch() when the app has no such handler.
+  async event(type, body, principal, rs) {
+    const requestId = principal?.requestId;
+    const env = envFor(this.env, rs);
+    const ctx = context(this.ctx, principal);
+    try {
+      if (type === "scheduled" && typeof app.scheduled === "function") {
+        await app.scheduled(body, env, ctx);
         return new Response(null, { status: 204 });
       }
-      if (request.method === "POST" && url.pathname === EVENTS + "queue" && typeof app.queue === "function") {
-        return await queueBatch(app.queue.bind(app), await request.json(), env, ctx);
-      }
-      if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
+      if (type === "queue" && typeof app.queue === "function") return await queueBatch(app.queue.bind(app), body, env, ctx);
+      if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker handles no " + type + " events", requestId);
+      const request = new Request(BASE + EVENTS + type, { method: "POST", headers: { "content-type": "application/json", [PRINCIPAL]: principalHeader(principal), [REQUEST_ID]: requestId ?? "" }, body: JSON.stringify(body) });
       return await app.fetch(request, env, ctx);
     } catch (e) {
       return failure(e, requestId);
