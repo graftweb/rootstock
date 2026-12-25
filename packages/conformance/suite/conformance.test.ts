@@ -253,7 +253,8 @@ describe("deployments", () => {
 });
 
 describe("limits", () => {
-  it("stops a worker over its subrequest limit with E_LIMIT_EXCEEDED", async () => {
+  // Only Cloudflare's Worker Loader enforces subRequests; workerd has no subrequest limit (docs/design §1).
+  it.runIf(remote)("stops a worker over its subrequest limit with E_LIMIT_EXCEEDED", async () => {
     const r = await t.call(MAIN, "/limits/subrequests");
     const body = await r.text();
     expect(r.status, body).toBe(503);
