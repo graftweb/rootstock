@@ -12,7 +12,7 @@ const host = await createHost({
   runtime: { origin: location.protocol + "//{app}." + location.host },
 });
 
-const proxy = rootstockProxy(host, {
+rootstockProxy(host, {
   // The gateway through this page's server (/rs/ → rootstock dev), so the page needs no CORS from it.
   gateway: location.origin + "/rs/" + config.tenant,
   getToken: async ({ azp, target }) => {
@@ -24,6 +24,7 @@ const proxy = rootstockProxy(host, {
     if (!res.ok) throw new Error("token: " + res.status + " " + (await res.text()));
     return res.json();
   },
+  user: () => $("user").value,
 });
 
 // The app package, with @graftweb/rootstock-graft's app module added as /rootstock-graft/app.js.
@@ -40,9 +41,8 @@ const notes = await files("/", {
 });
 await host.apps.install({ files: notes });
 let inst = host.mount("com.example.notes", $("app"));
-// Another user: drop the cached tokens and start the app again.
+// Another user: start the app again (tokens are cached per user).
 $("user").onchange = () => {
-  proxy.clear();
   inst.terminate();
   inst = host.mount("com.example.notes", $("app"));
 };
