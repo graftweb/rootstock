@@ -12,6 +12,7 @@ export function standInInfra(): Infra {
     async envRevision() {
       return "0";
     },
+    async prepare() {},
     async migrate(_tenantId, _appId, _binding, migrations) {
       const last = migrations[migrations.length - 1];
       return { schemaVersion: last ? Number(/^\d+/.exec(last.name)?.[0] ?? 0) : 0, applied: [] };
