@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+import { parseArgs } from "node:util";
+import { build } from "./build.js";
+import { check } from "./check.js";
+import { deploy } from "./deploy.js";
+import { CliError, formatIssues, type Issue } from "./report.js";
+
+const USAGE = `rootstock <command> [options]
+
+Commands:
+  build [dir]             Build a .rootstock package from a source directory
+      --entry <file>        Worker entry (default: server/index.ts, server/index.js, …)
+      --out <file>          Output (default: <dir>/.rootstock/<id>-<version>.rootstock)
+      --minify              Minify the bundle
+      --no-sourcemap        Do not inline a source map
+  check [dir]             Validate rootstock.json, build the worker, lint migrations
+      --entry <file>
+      --against <pkg|dir>   The deployed package or source: applied migrations must be unchanged
+      --strict              Fail on warnings too
+  deploy [dir|file]       Upload a package and deploy it
+      --url <url>           Gateway URL (env ROOTSTOCK_URL)
+      --key <key>           Admin API key (env ROOTSTOCK_ADMIN_KEY)
+      --app <id>            Deploy as another app id, such as a draft "<id>--draft-1"
+      --expect <id|none>    Deploy only if this deployment is still active
+      --entry <file>
+  serve                   Run Rootstock on workerd with a data directory
+  dev [dir]               serve, plus deploy dir on every change and a local host
+  help                    This text
+
+Every command accepts --json for machine-readable output.`;
+
+type Out = { json: boolean };
+
+function printIssues(issues: Issue[], out: Out): void {
+  if (!out.json && issues.length) console.error(formatIssues(issues));
+}
+
+async function main(argv: string[]): Promise<number> {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
+    console.log(USAGE);
+    return 0;
+  }
+  const { values: v, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      entry: { type: "string" },
+      out: { type: "string" },
+      minify: { type: "boolean" },
+      "no-sourcemap": { type: "boolean" },
+      against: { type: "string" },
+      strict: { type: "boolean" },
+      url: { type: "string" },
+      key: { type: "string" },
+      app: { type: "string" },
+      expect: { type: "string" },
+      json: { type: "boolean" },
+    },
+  });
+  const out: Out = { json: v.json ?? false };
+  const dir = positionals[0] ?? ".";
+  const entry = v.entry ? { entry: v.entry } : {};
+  switch (cmd) {
+    case "build": {
+      const r = await build({ dir, ...entry, ...(v.out ? { out: v.out } : {}), minify: v.minify ?? false, sourcemap: !v["no-sourcemap"] });
+      printIssues(r.issues, out);
+      if (out.json) console.log(JSON.stringify({ id: r.manifest.id, version: r.manifest.version, digest: r.digest, out: r.out, files: [...r.files.keys()], issues: r.issues }));
+      else console.log("built " + r.out + "\n  " + r.manifest.id + "@" + r.manifest.version + "  digest " + r.digest + "  " + r.files.size + " files, " + r.zip.byteLength + " bytes");
+      return 0;
+    }
+    case "check": {
+      const r = await check({ dir, ...entry, ...(v.against ? { against: v.against } : {}) });
+      const failed = r.issues.some((i) => i.severity === "error" || (v.strict && i.severity === "warning"));
+      printIssues(r.issues, out);
+      if (out.json) console.log(JSON.stringify({ ok: !failed, id: r.manifest.id, version: r.manifest.version, digest: r.digest, issues: r.issues }));
+      else console.log((failed ? "check failed: " : "ok: ") + r.manifest.id + "@" + r.manifest.version + (r.issues.length ? " (" + r.issues.length + " issue" + (r.issues.length > 1 ? "s" : "") + ")" : ""));
+      return failed ? 1 : 0;
+    }
+    case "deploy": {
+      const url = v.url ?? process.env.ROOTSTOCK_URL;
+      const key = v.key ?? process.env.ROOTSTOCK_ADMIN_KEY;
+      if (!url || !key) throw new CliError("deploy needs the gateway URL and an admin key", [], "Pass --url and --key, or set ROOTSTOCK_URL and ROOTSTOCK_ADMIN_KEY.");
+      const r = await deploy({
+        url,
+        key,
+        source: dir,
+        ...entry,
+        ...(v.app ? { app: v.app } : {}),
+        ...(v.expect ? { expectedActive: v.expect === "none" ? null : v.expect } : {}),
+        onProgress: (m) => out.json || console.error(m),
+      });
+      if (out.json) console.log(JSON.stringify(r.deployment));
+      else console.log("deployed " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + " (schema " + r.deployment.schemaVersion + ")");
+      return 0;
+    }
+    case "serve":
+    case "dev": {
+      const { runServer } = await import("./serve.js");
+      return runServer(cmd, rest);
+    }
+    default:
+      throw new CliError("unknown command " + cmd, [], "Run rootstock help.");
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (code) => process.exit(code),
+  (e: unknown) => {
+    if (e instanceof CliError) {
+      if (e.issues.length) console.error(formatIssues(e.issues));
+      console.error("error: " + e.message + (e.hint ? "\n  hint: " + e.hint : ""));
+    } else if ((e as { code?: string }).code?.startsWith("ERR_PARSE_ARGS")) {
+      console.error("error: " + (e as Error).message + "\n  hint: Run rootstock help.");
+    } else {
+      console.error(e);
+    }
+    process.exit(1);
+  },
+);

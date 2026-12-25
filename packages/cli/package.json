@@ -1,0 +1,49 @@
+{
+  "name": "@graftweb/rootstock-cli",
+  "version": "0.0.0",
+  "description": "The rootstock command: build and check .rootstock packages, run a local Rootstock on workerd, deploy",
+  "keywords": [
+    "rootstock",
+    "graft",
+    "workerd",
+    "serverless",
+    "cli"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftweb/rootstock.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/graftweb/rootstock/tree/main/packages/cli#readme",
+  "bugs": "https://github.com/graftweb/rootstock/issues",
+  "type": "module",
+  "bin": {
+    "rootstock": "dist/bin.js"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@graftweb/rootstock-protocol": "0.0.0",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.2"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
