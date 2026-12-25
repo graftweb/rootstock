@@ -1,0 +1,253 @@
+/// <reference types="node" />
+/*
+ * The platform worker in a real workerd process: upload, deploy, call, roll back, events.
+ */
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { packageDigest } from "@graftweb/rootstock-protocol";
+import { workerdConfig, workerdDirectories } from "../src/workerd.js";
+import { storedZip } from "./helpers/zip.js";
+
+const ADMIN = "test-admin-key";
+let dir: string;
+let child: ChildProcess;
+let base: string;
+let events: string;
+
+const APP = `
+import data from "./data.json";
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    switch (url.pathname) {
+      case "/whoami":
+        return Response.json({
+          principal: ctx.principal,
+          rs: { tenantId: env.RS.tenantId, appId: env.RS.appId, deployment: env.RS.deployment },
+          greeting: env.GREETING,
+          data,
+          url: request.url,
+          headers: [...request.headers.keys()],
+        });
+      case "/net": {
+        const r = await fetch(url.searchParams.get("to"));
+        return new Response(await r.text(), { status: r.status });
+      }
+      case "/call":
+        return env.RS.app(url.searchParams.get("app")).fetch("/whoami?from=call");
+      case "/throw":
+        throw new Error("boom");
+      case "/public/ping":
+        return new Response("pong", { headers: { "Set-Cookie": "a=b" } });
+      case "/__rootstock/events/scheduled":
+        return new Response("fetch got it");
+    }
+    return new Response("v" + env.VERSION + " " + url.pathname);
+  },
+  async scheduled(event, env, ctx) {
+    if (event.name === "fail") throw new Error("scheduled failed");
+  },
+  async queue(batch, env, ctx) {
+    for (const m of batch.messages) {
+      if (m.body === "retry") m.retry({ delaySeconds: 5 });
+      else if (m.body === "ack") m.ack();
+    }
+    if (batch.messages.some((m) => m.body === "throw")) throw new Error("queue failed");
+  },
+};
+`;
+
+async function pkg(version: string, extra: Record<string, string> = {}) {
+  const manifest = {
+    rootstock: 1,
+    id: "com.acme.hello",
+    version,
+    compatibilityDate: "2026-12-01",
+    vars: { GREETING: "hi", VERSION: version },
+    auth: { public: ["/public/"], scopes: { "hello.read": { description: "read" } } },
+  };
+  const files: Record<string, string> = { "rootstock.json": JSON.stringify(manifest), "worker/index.js": APP, "worker/data.json": '{"n":1}', ...extra };
+  const enc = new TextEncoder();
+  const digest = await packageDigest(Object.entries(files).map(([p, c]) => [p, enc.encode(c)] as const));
+  return { digest, zip: storedZip(files) };
+}
+
+const admin = (path: string, init: RequestInit = {}) =>
+  fetch(base + path, { ...init, headers: { authorization: "Bearer " + ADMIN, "content-type": "application/json", ...(init.headers as Record<string, string>) } });
+
+async function upload(version: string) {
+  const p = await pkg(version);
+  const res = await admin("/v1/apps/com.acme.hello/packages/" + p.digest, { method: "PUT", body: p.zip, headers: { "content-type": "application/vnd.rootstock.package+zip" } });
+  return { ...p, res };
+}
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "rootstock-"));
+  const script = join(dir, "worker.js");
+  execFileSync(process.execPath, [fileURLToPath(new URL("../scripts/bundle.mjs", import.meta.url)), script], { stdio: "inherit" });
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  base = "http://127.0.0.1:" + port;
+  events = "http://127.0.0.1:" + (port + 1);
+  let config = workerdConfig({ port, dataDir: dir, url: base, kek: "a2V5", adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir, durableObjects: ["REGISTRY", "AUTH"] });
+  // A test-only front door to the events entrypoint, as infra's schedulers would call it.
+  config = config.replace(
+    "  sockets = [",
+    `  sockets = [
+    (name = "events", address = "127.0.0.1:${port + 1}", http = (), service = "events-door"),`,
+  ).replace(
+    "  services = [",
+    `  services = [
+    (name = "events-door", worker = (
+      modules = [(name = "door.js", esModule = "export default { async fetch(r, env) { const b = await r.json(); return Response.json(await env.EVENTS.deliver(b.tenantId, b.appId, b.event)); } };")],
+      compatibilityDate = "2026-12-01",
+      bindings = [(name = "EVENTS", service = (name = "rootstock", entrypoint = "EventsEntrypoint"))],
+    )),`,
+  );
+  for (const d of workerdDirectories({ dataDir: dir })) await mkdir(d, { recursive: true });
+  await writeFile(join(dir, "workerd.capnp"), config);
+  const workerd = "workerd";
+  const bin = ((await import(workerd)) as { default: string }).default;
+  child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "inherit", "inherit"] });
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(base + "/").then((r) => r.ok, () => false)) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error("workerd did not start");
+}, 30_000);
+
+afterAll(async () => {
+  child?.kill();
+  if (dir) await rm(dir, { recursive: true, force: true });
+});
+
+describe("gateway, control and runtime on workerd", () => {
+  let first: string;
+
+  it("refuses admin calls without a key", async () => {
+    const res = await fetch(base + "/v1/apps/com.acme.hello/deployments");
+    expect(res.status).toBe(401);
+    expect(res.headers.get("rootstock-request-id")).toBeTruthy();
+  });
+
+  it("uploads a package idempotently and checks its digest", async () => {
+    const a = await upload("1.0.0");
+    expect(a.res.status).toBe(201);
+    const again = await upload("1.0.0");
+    expect(again.res.status).toBe(200);
+    const bad = await admin("/v1/apps/com.acme.hello/packages/" + "0".repeat(64), { method: "PUT", body: a.zip });
+    expect(bad.status).toBe(422);
+    expect(((await bad.json()) as { error: { code: string } }).error.code).toBe("E_PACKAGE_INVALID");
+    const other = await admin("/v1/apps/com.acme.other/packages/" + a.digest, { method: "PUT", body: a.zip });
+    expect(other.status).toBe(422);
+  });
+
+  it("answers 503 before the first deployment", async () => {
+    const res = await fetch(base + "/acme/com.acme.hello/whoami", { headers: { authorization: "Bearer " + ADMIN } });
+    expect(res.status).toBe(503);
+  });
+
+  it("deploys and runs the app with its principal", async () => {
+    const { digest } = await upload("1.0.0");
+    const dep = await admin("/v1/apps/com.acme.hello/deployments", { method: "POST", body: JSON.stringify({ digest, expectedActive: null }) });
+    expect(dep.status).toBe(201);
+    const d = (await dep.json()) as { id: string; status: string };
+    expect(d.status).toBe("active");
+    first = d.id;
+
+    const res = await fetch(base + "/acme/com.acme.hello/whoami?x=1", { headers: { authorization: "Bearer " + ADMIN, "rootstock-principal": "forged", cookie: "c=d" } });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as Record<string, any>;
+    expect(body.principal).toMatchObject({ tenantId: "acme", kind: "host", scopes: ["*"] });
+    expect(body.principal.requestId).toBe(res.headers.get("rootstock-request-id"));
+    expect(body.rs).toEqual({ tenantId: "acme", appId: "com.acme.hello", deployment: { id: first, digest, version: "1.0.0" } });
+    expect(body.greeting).toBe("hi");
+    expect(body.data).toEqual({ n: 1 });
+    expect(new URL(body.url).pathname + new URL(body.url).search).toBe("/whoami?x=1");
+    expect(body.headers).not.toContain("authorization");
+    expect(body.headers).not.toContain("cookie");
+    expect(body.headers).toContain("rootstock-principal");
+  });
+
+  it("authenticates, serves public paths and strips cookies", async () => {
+    expect((await fetch(base + "/acme/com.acme.hello/whoami")).status).toBe(401);
+    expect((await fetch(base + "/acme/com.acme.hello/public/ping")).status).toBe(401);
+    const grant = await admin("/v1/apps/com.acme.hello/grant", {
+      method: "PUT",
+      headers: { "if-match": "0" },
+      body: JSON.stringify({ appPermissions: [{ resource: "public:/public/", access: ["anonymous"] }], delegable: [], offline: false }),
+    });
+    expect(grant.status, await grant.clone().text()).toBeLessThan(300);
+    const res = await fetch(base + "/acme/com.acme.hello/public/ping");
+    expect(await res.text()).toBe("pong");
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect((await fetch(base + "/acme/com.acme.hello/__rootstock/events/scheduled", { method: "POST" })).status).toBe(404);
+  });
+
+  it("turns exceptions into errors and denies egress", async () => {
+    const auth = { headers: { authorization: "Bearer " + ADMIN } };
+    const boom = await fetch(base + "/acme/com.acme.hello/throw", auth);
+    expect(boom.status).toBe(500);
+    expect(((await boom.json()) as { error: { detail: { cause: string } } }).error.detail.cause).toBe("boom");
+    for (const to of ["http://127.0.0.1:1/", "https://example.com/"]) {
+      const net = await fetch(base + "/acme/com.acme.hello/net?to=" + encodeURIComponent(to), auth);
+      expect(net.status).toBe(403);
+      expect(await net.text()).toContain("E_EGRESS_DENIED");
+    }
+    const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.missing", auth);
+    expect(call.status).toBe(503);
+  });
+
+  it("calls another app through the gateway", async () => {
+    const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello", { headers: { authorization: "Bearer " + ADMIN } });
+    expect(call.status).toBe(200);
+    const body = (await call.json()) as Record<string, any>;
+    expect(body.principal).toMatchObject({ kind: "app", appId: "com.acme.hello", chain: ["com.acme.hello"] });
+  });
+
+  it("switches deployments, guards concurrent deploys and rolls back", async () => {
+    const v2 = await upload("2.0.0");
+    const stale = await admin("/v1/apps/com.acme.hello/deployments", { method: "POST", body: JSON.stringify({ digest: v2.digest, expectedActive: "dnope" }) });
+    expect(stale.status).toBe(409);
+    const dep = await admin("/v1/apps/com.acme.hello/deployments", { method: "POST", body: JSON.stringify({ digest: v2.digest, expectedActive: first }) });
+    expect(dep.status).toBe(201);
+    const auth = { headers: { authorization: "Bearer " + ADMIN } };
+    expect(await (await fetch(base + "/acme/com.acme.hello/x", auth)).text()).toBe("v2.0.0 /x");
+
+    const back = await admin("/v1/apps/com.acme.hello/rollback", { method: "POST", body: JSON.stringify({ to: first }) });
+    expect(back.status).toBe(201);
+    expect(await (await fetch(base + "/acme/com.acme.hello/x", auth)).text()).toBe("v1.0.0 /x");
+
+    const history = (await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string; deployments: { id: string; status: string }[] };
+    expect(history.deployments.map((d) => d.status)).toEqual(["active", "superseded", "superseded"]);
+    expect(history.active).toBe(history.deployments[0]!.id);
+  });
+
+  it("describes the active deployment", async () => {
+    const res = await admin("/v1/apps/com.acme.hello/describe");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ appId: "com.acme.hello", version: "1.0.0", public: ["/public/"] });
+  });
+
+  it("delivers platform events to scheduled() and queue()", async () => {
+    const deliver = (event: unknown) =>
+      fetch(events, { method: "POST", body: JSON.stringify({ tenantId: "acme", appId: "com.acme.hello", event }) }).then((r) => r.json() as Promise<Record<string, any>>);
+    expect(await deliver({ type: "scheduled", event: { name: "ok", cron: "* * * * *", scheduledTime: 0, attempt: 1 } })).toEqual({ status: 204 });
+    expect((await deliver({ type: "scheduled", event: { name: "fail", cron: "* * * * *", scheduledTime: 0, attempt: 1 } })).status).toBe(500);
+    const messages = ["plain", "retry", "ack"].map((body, i) => ({ id: "m" + i, body, attempts: 1, timestamp: 0 }));
+    expect(await deliver({ type: "queue", event: { queue: "JOBS", messages } })).toEqual({ status: 200, result: { ack: ["m0", "m2"], retry: [{ id: "m1", delaySeconds: 5 }] } });
+    const failing = await deliver({ type: "queue", event: { queue: "JOBS", messages: [...messages, { id: "m3", body: "throw", attempts: 1, timestamp: 0 }] } });
+    expect(failing.status).toBe(500);
+    expect(failing.result.ack).toEqual(["m2"]);
+    expect(await fetch(events, { method: "POST", body: JSON.stringify({ tenantId: "acme", appId: "com.acme.none", event: { type: "scheduled", event: {} } }) }).then((r) => r.json())).toMatchObject({ status: 0 });
+  });
+
+  it("uninstalls", async () => {
+    expect((await admin("/v1/apps/com.acme.hello", { method: "DELETE" })).status).toBe(204);
+    await new Promise((r) => setTimeout(r, 1100));
+    expect((await fetch(base + "/acme/com.acme.hello/x", { headers: { authorization: "Bearer " + ADMIN } })).status).toBe(503);
+  });
+});
