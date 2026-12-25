@@ -1,0 +1,105 @@
+/*
+ * A fresh tenant per run, registered with the operator API, and helpers to deploy fixtures, grant
+ * them what they ask for and call them as a user, an anonymous client or nobody.
+ */
+import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { appUrl, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
+import { build } from "../../cli/src/build.js";
+import type { Target } from "./target.js";
+
+export interface Tenant {
+  target: Target;
+  tenantId: string;
+  admin: AdminClient;
+  tokens: TokenClient;
+  /** Upload and deploy a fixture; resolves when the deployment is active. */
+  deploy(fixture: string, options?: { app?: string }): Promise<Deployment>;
+  /** Grant an app every permission and resource its active deployment asks for. */
+  grantAll(appId: string, extra?: { appPermissions?: Permission[]; delegable?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
+  /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
+  call(appId: string, path: string, init?: RequestInit & { as?: { userId?: string; scope?: string } | "anonymous" | "none" }): Promise<Response>;
+  dispose(): Promise<void>;
+}
+
+const fixtureDir = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+
+export async function createTenant(target: Target): Promise<Tenant> {
+  const tenantId = "conf-" + randomBytes(4).toString("hex");
+  const issuer = `https://conformance.invalid/${tenantId}`;
+  const { key, publicJwk } = await generateSigningKey("EdDSA");
+  const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
+  await operator.putTenant(tenantId, { issuer, jwks: { keys: [publicJwk] }, policy: { allowAnonymousClients: true } });
+  const admin = createAdminClient({ url: target.url, tenantId, key });
+  const tokens = createTokenClient({ url: target.url, issuer, key });
+
+  async function deploy(fixture: string, options: { app?: string } = {}): Promise<Deployment> {
+    const built = await build({ dir: fixtureDir(fixture), write: false, sourcemap: false });
+    const appId = options.app ?? built.manifest.id;
+    await admin.putPackage(appId, built.digest, built.zip as Uint8Array<ArrayBuffer>);
+    let d = await admin.deploy(appId, { digest: built.digest });
+    const until = Date.now() + 60_000;
+    while (d.status !== "active" && d.status !== "failed") {
+      if (Date.now() > until) throw new Error(`deployment ${d.id} still ${d.status}`);
+      await new Promise((r) => setTimeout(r, 250));
+      d = (await admin.deployments(appId)).find((x) => x.id === d.id) ?? d;
+    }
+    if (d.status === "failed") throw Object.assign(new Error(`deployment failed: ${d.error?.code} ${d.error?.message}`), { code: d.error?.code });
+    return d;
+  }
+
+  async function grantAll(appId: string, extra: Parameters<Tenant["grantAll"]>[1] = {}): Promise<void> {
+    const ar = await admin.authRequests(appId);
+    const net: Permission[] = ar.requested.egress.map((o) => ({ resource: "net:" + o, access: ["fetch"] }));
+    const pub: Permission[] = ar.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] }));
+    await admin.putGrant(
+      appId,
+      {
+        appPermissions: [...ar.requested.app, ...net, ...pub, ...(extra.appPermissions ?? [])],
+        delegable: [...ar.requested.delegate, ...(extra.delegable ?? [])],
+        offline: ar.requested.offline,
+        basedOnManifest: ar.manifestHash,
+        note: "conformance",
+      },
+      ar.grant ? { ifMatch: ar.grant.revision } : {},
+    );
+    const states = await admin.resources(appId);
+    const overrides = new Map((extra.resources ?? []).map((r) => [r.binding, r]));
+    const decisions: ResourceDecision[] = states.map((s) => ({ binding: s.binding, granted: true, ...(s.access ? { access: s.access } : {}), ...overrides.get(s.binding) }));
+    if (decisions.length) await admin.putResources(appId, decisions);
+  }
+
+  async function call(appId: string, path: string, init: Parameters<Tenant["call"]>[2] = {}): Promise<Response> {
+    const { as = {}, ...rest } = init;
+    const headers = new Headers(rest.headers);
+    if (as !== "none") {
+      const t = await tokens.exchange(as === "anonymous" ? { app: appId } : { app: appId, userId: as.userId ?? "alice", ...(as.scope ? { scope: as.scope } : {}) });
+      headers.set("authorization", "Bearer " + t.access_token);
+    }
+    return fetch(appUrl(target.url, tenantId, appId, path), { ...rest, headers });
+  }
+
+  return {
+    target,
+    tenantId,
+    admin,
+    tokens,
+    deploy,
+    grantAll,
+    call,
+    async dispose() {
+      await operator.deleteTenant(tenantId).catch(() => {});
+    },
+  };
+}
+
+/** The Rootstock error code of a response, if its body is a Rootstock error. */
+export async function errorCode(res: Response): Promise<string | undefined> {
+  const text = await res.text();
+  try {
+    return (JSON.parse(text) as ErrorBody).error?.code;
+  } catch {
+    return undefined;
+  }
+}

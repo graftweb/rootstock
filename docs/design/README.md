@@ -9,15 +9,16 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **自部署**：一个 `workerd` 进程 + 一个数据目录。`rootstock serve` 生成 workerd 配置并启动它；`rootstock dev` 是同一路径的开发模式。
 - **Cloudflare**：同一组 Worker 用 wrangler 部署到 Cloudflare 账户。
 
-已在 workerd 1.20261223 上验证的积木（单进程）：
+已在 workerd 1.20261223（单进程）与 Cloudflare（Workers Paid 账户，wrangler 4.177，2026-12）上用 `packages/conformance/probe` 验证的积木：
 
 | 积木 | 用途 |
 |---|---|
-| Worker Loader（`workerLoader` 绑定，`env.LOADER.get(name, () => ({ mainModule, modules, env, globalOutbound }))`） | 按 `(tenant, app, deployment)` 动态加载 App Worker；名字含部署 id 与 infra 的 envRevision，切换部署或 secrets/裁决变化即换名，旧实例自然回收。`limits` 只有 `subRequests` 生效，`cpuMs` 在 workerd 与 CF 上都不强制（见 §8.4） |
+| Worker Loader（workerd `workerLoader` 绑定，wrangler `worker_loaders`；`env.LOADER.get(name, () => ({ mainModule, modules, env, globalOutbound, limits }))`） | 按 `(tenant, app, deployment)` 动态加载 App Worker；名字含部署 id 与 infra 的 envRevision，切换部署或 secrets/裁决变化即换名，旧实例自然回收。同一名字必须始终返回同一份代码。`limits` 只有 `{ cpuMs, subRequests }`（WorkerCode 或 `getEntrypoint(name, { limits })`，取较小者），只有 `subRequests` 生效（见下表与 §8.4） |
 | `globalOutbound: null` 或指向 egress 入口 | App Worker 的全局 `fetch` 默认断网；出站只经平台的 egress 入口（按 Grant 的 `net:*` 判定） |
-| `ctx.exports.<Entrypoint>({ props })`（compat flag `enable_ctx_exports`） | 把平台的 `WorkerEntrypoint` 作为绑定交给 App Worker，`props` 由平台固定（绑定：tenant、app、binding；`env.RS`：每请求一个 stub，props 含该请求的 principal）。App 代码无法改写 props，因此无法冒充别的 App 或租户 |
+| `ctx.exports.<Entrypoint>({ props })`（compatibility date ≥ 2025-11-17 默认开启，即 `enable_ctx_exports`） | 把平台的 `WorkerEntrypoint` 作为绑定交给 App Worker，`props` 由平台固定（绑定：tenant、app、binding；`env.RS`：每请求一个 stub，props 含该请求的 principal）。App 代码无法改写 props，因此无法冒充别的 App 或租户 |
 | SQLite Durable Object（`enableSql`，`ctx.storage.sql`；workerd 用 `localDisk` 落盘） | 每 (租户, App, 绑定) 一个 SQL 库；注册表、Grant、调度、队列状态也存于 DO |
 | DO alarm | Cron 与队列投递，两端同一实现 |
+| R2 | Cloudflare 上的 Blob 存储（put/get/head/list/delete、customMetadata） |
 
 因此报告中"CF 用 D1、自部署用 SQLite"的两套实现合并为一套：**SQL 绑定 = 每库一个 SQLite Durable Object**，两端行为完全相同；绑定接口仍是报告中的 D1 子集（`@graftweb/rootstock-protocol` 的 `SqlDatabase`）。D1 适配作为可选项保留，不进 MVP。
 
@@ -25,9 +26,19 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 | 差异 | 自部署（workerd） | Cloudflare |
 |---|---|---|
-| 加载 App Worker | Worker Loader | Worker Loader（若账户可用）；否则 Workers for Platforms 的 dispatch namespace（`RuntimeAdapter` 的第二个实现） |
+| 加载 App Worker | Worker Loader | Worker Loader，需 Workers Paid 计划。Workers for Platforms 不需要，不做第二个 `RuntimeAdapter` |
 | Blob 存储 | workerd `disk` 服务（可写目录）+ 元数据在 DO | R2 |
-| 部署 | `rootstock serve` | wrangler |
+| CPU 限额 | loader 的 `cpuMs` 被忽略，忙循环占住整个进程 | loader 的 `cpuMs` 实测不生效（WorkerCode、`getEntrypoint`、`load()` 与穿插 I/O 四种写法都跑完了约 2 s 的计算）|
+| 子请求限额 | 不强制 | `subRequests` 生效：App 调平台入口（绑定 RPC）也计数，超出时调用方收到异常 "Too many subrequests" |
+| 并发 | 不限 | 同一个请求上下文里最多 4 个不同的 dynamic worker 同时在途（DO 内 10），第 5 个抛 "Dynamic worker concurrency limit exceeded"。每次进入平台入口是新的上下文，所以链式调用不受此限（6 层实测通过）；受限的是单个上下文内的扇出 |
+| 计费 | — | 按每日唯一的 (名字, 代码) 计数：名字含部署 id，不用 `load()` 或随机名字 |
+| 部署 | `rootstock serve` | `packages/server/scripts/deploy-cloudflare.mjs`（wrangler，同一个 `dist/worker.js`） |
+
+由此：
+
+- **CPU 兜底**：两端都不能依赖 loader 的 CPU 限额。网关对每次 App 调用设墙钟超时，超时返回 `E_LIMIT_EXCEEDED` 并不再等待；自部署另需进程级看门狗（忙循环会阻塞同一线程上的其他请求）。Cloudflare 上平台 Worker 自身的 CPU 上限仍然兜底整个请求。
+- **子请求**：清单的 `limits.subrequests` 映射到 loader 的 `subRequests`；Cloudflare 上 RPC 绑定调用也计入，取值要留出绑定调用的余量。自部署由平台入口自行计数才能得到同样的 `E_LIMIT_EXCEEDED`。
+- **扇出**：一个 App 请求里并行调用多个不同 App（`Promise.all` 多个 `env.RS.app()`）在 Cloudflare 上最多 4 个同时在途；chain 上限 4 跳与此无关。
 
 ## 2. 包与目录
 
@@ -98,7 +109,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 **公开路径**：无凭据且路径落在 `auth.public` 的某个前缀下，且 Grant 的 `appPermissions` 有 `{ resource: "public:<prefix>", access: ["anonymous"] }` 时得到 `kind: "anonymous"`、`scopes: []`。前缀以 `/` 结尾按字符串前缀，否则按路径段（`/status` 匹配 `/status` 与 `/status/x`，不匹配 `/statusx`）。带了凭据的请求总是按凭据认证。
 
-**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（平台并发限制可能要求更小，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
+**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（Cloudflare 的 dynamic worker 并发限制只针对单个上下文内的扇出，不影响链深，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
 
 **appPrincipal**（cron、queue 等平台事件）：`kind: "app"`，`scopes: ["*"]`——App 对自己的后端不受限。
 
@@ -139,3 +150,10 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 ### 8.5 Worker SDK
 
 `defineWorker<Env>({ fetch, scheduled, queue })`：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部，缺则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。
+
+## 9. 一致性测试（`packages/conformance`）
+
+- **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
+- **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
+- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求与 CPU 限额的 `E_LIMIT_EXCEEDED`（CPU 只在远端目标上测，见 §1）。
+- 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。

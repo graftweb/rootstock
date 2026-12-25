@@ -1,0 +1,21 @@
+{
+  "rootstock": 1,
+  "id": "conformance.peer",
+  "version": "1.0.0",
+  "compatibilityDate": "2026-12-01",
+  "resources": {
+    "CACHE": {
+      "type": "kv"
+    }
+  },
+  "auth": {
+    "scopes": {
+      "peer.read": {
+        "principals": [
+          "user",
+          "app"
+        ]
+      }
+    }
+  }
+}

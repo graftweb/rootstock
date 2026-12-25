@@ -1,0 +1,25 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "lib": [
+      "ES2022",
+      "DOM"
+    ],
+    "types": [
+      "node"
+    ],
+    "paths": {
+      "@graftweb/rootstock-protocol": [
+        "../protocol/src/index.ts"
+      ],
+      "@graftweb/rootstock-host": [
+        "../host/src/index.ts"
+      ]
+    }
+  },
+  "include": [
+    "suite",
+    "vitest.config.ts"
+  ]
+}
