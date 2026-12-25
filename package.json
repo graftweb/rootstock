@@ -5,13 +5,14 @@
   "workspaces": [
     "packages/protocol",
     "packages/host",
+    "packages/worker",
     "packages/server",
     "packages/cli",
     "packages/graft"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json && tsc -p packages/worker/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest"
   },

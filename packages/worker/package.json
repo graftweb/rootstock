@@ -1,0 +1,42 @@
+{
+  "name": "@graftweb/rootstock",
+  "version": "0.0.0",
+  "description": "Write Rootstock app backends: defineWorker with the caller's principal on ctx, scope checks, and the types of env bindings",
+  "keywords": [
+    "rootstock",
+    "graft",
+    "workers",
+    "serverless",
+    "sdk"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftweb/rootstock.git",
+    "directory": "packages/worker"
+  },
+  "homepage": "https://github.com/graftweb/rootstock/tree/main/packages/worker#readme",
+  "bugs": "https://github.com/graftweb/rootstock/issues",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@graftweb/rootstock-protocol": "0.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
