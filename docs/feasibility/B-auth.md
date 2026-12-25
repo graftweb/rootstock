@@ -1,7 +1,5 @@
-# Rootstock T29 · 身份与授权：可行性分析与设计建议
+# 附录 B · 身份与授权：可行性分析与设计建议
 
-> 作者：gale（P4 / T29）。范围：租户与信任根、Host 如何证明用户身份、四类主体、Grant/Consent、有效权力计算、令牌格式、来源 App 可信度、撤销、风险与 MVP。
-> 与 T28（运行时，aster）、T30（基础设施，topaz）的接口约定见 §3.4，已在 T29 会话 #356 对齐。
 
 ## 0. 结论摘要
 
@@ -135,7 +133,7 @@ scope=contacts.read              # 可选，缩小
 - **App 对自己后端的 scope 默认可委托**（App 的前端访问自己的后端无需额外 Grant），但仍受用户上限约束。
 
 ```jsonc
-// Rootstock 包内，例如 rootstock.json 的 auth 段（包格式由 T28 定）
+// Rootstock 包内，例如 rootstock.json 的 auth 段（包格式由 附录 A 定）
 {
   "auth": {
     "scopes": {
@@ -156,7 +154,7 @@ scope=contacts.read              # 可选，缩小
 - `principals`：这个 scope 能授给谁。`contacts.write` 只能用户委托，App 用应用身份不能写——防止“管理员一次授权，App 永久越过用户”。
 - 操作到 scope 的映射放在代码里（`ctx.principal.scopes.includes("contacts.write")` 或 SDK 的 `requireScope`），网关只保证“请求至少带有目标 App 的一个有效 scope，且 scopes 已是交集”。声明式路由表可作为后续增强。
 
-### 3.4 Principal（网关 → Worker，已与 T28/T30 对齐）
+### 3.4 Principal（网关 → Worker，已与 附录 A/C 对齐）
 
 ```ts
 interface Principal {
@@ -173,8 +171,8 @@ interface Principal {
 }
 ```
 
-- 传递：网关剥离入站所有 `Rootstock-*` 头后写入 `Rootstock-Principal`（T28 #355）；App 作者看到的 `ctx.principal` 由 SDK 的 `defineWorker()` 从该头解析提供（T28 #357，CF dispatch 无法直接改 user worker 的 ctx）。用户 Worker 不可公网直达，故头不签名；若某适配层做不到“不可直达”，则改为网关对该头做 HMAC。
-- 基础设施绑定只读 principal，不验令牌（T30 #352）。
+- 传递：网关剥离入站所有 `Rootstock-*` 头后写入 `Rootstock-Principal`；App 作者看到的 `ctx.principal` 由 SDK 的 `defineWorker()` 从该头解析提供。用户 Worker 不可公网直达，故头不签名；若某适配层做不到“不可直达”，则改为网关对该头做 HMAC。
+- 基础设施绑定只读 principal，不验令牌。
 
 ### 3.5 有效权力的计算
 
@@ -244,8 +242,8 @@ interface Permission { resource: string; access: string[] }
 // resource 前缀：
 //   app:<appId>            access = 该 App 的 scope 名
 //   host:<scope>           access = ["call"]
-//   infra:<type>:<name>    access = ["r"] | ["r","w"]   （T30 共享资源 ACL）
-//   net:<origin>           access = ["fetch"]           （T28 出站白名单）
+//   infra:<type>:<name>    access = ["r"] | ["r","w"]   （附录 C 共享资源 ACL）
+//   net:<origin>           access = ["fetch"]           （附录 A 出站白名单）
 
 interface AppGrant {
   tenantId: string; appId: string;
@@ -327,7 +325,7 @@ await u.app("com.acme.crm").fetch(req);
 2. **目标 scope 的 `principals` 限定**：如 `contacts.write` 只允许 user，B 用应用身份根本拿不到。
 3. **chain 记录转发链**，被调用方可拒绝过长或含特定 App 的链；网关设最大深度（建议 4）防循环。
 4. **aud 绑定**：所有令牌只对一个目标有效；平台内转发不传令牌，由网关现场构造 principal。
-5. 所有 App→App、App→Host 调用都回到网关（T28 #355 第 2 条），不提供绕过授权点的直连 binding。
+5. 所有 App→App、App→Host 调用都回到网关，不提供绕过授权点的直连 binding。
 
 ## 8. 撤销
 
@@ -352,7 +350,7 @@ await u.app("com.acme.crm").fetch(req);
 | A3 | 令牌只带用户上限，Grant/Consent 现查 | 把 Grant 烘焙进令牌 | 撤销不必等过期；令牌小；代价是网关要读 Grant（可缓存） |
 | A4 | 离线访问 = 平台内 Consent，不给 App 后端发 refresh token | 标准 OAuth refresh token 交给 App | App 在平台内，凭据不必出平台；消除 refresh token 泄露与滥用面；撤销即删除 |
 | A5 | Scope 由 App 在 Rootstock 包内声明、按 App 命名空间，Host 在 Grant 中裁决 | 全局 scope 词表；Host 定义所有 scope | 自我进化的 App 会新增能力，scope 必须随 App 走；与 Graft manifest→grant 同构 |
-| A6 | Grant 泛化为 `{resource, access[]}`，覆盖 app/host/infra/net | 每类资源一套 ACL | 一个记录 API、一种审计与展示方式（T28/T30 已采纳） |
+| A6 | Grant 泛化为 `{resource, access[]}`，覆盖 app/host/infra/net | 每类资源一套 ACL | 一个记录 API、一种审计与展示方式（附录 A/C 已采纳） |
 | A7 | App→App 默认传播用户委托，应用身份需显式 | 默认用调用方应用身份 | 防混淆代理：默认路径不放大权力 |
 | A8 | 来源 App 只信签名声明（Graft 代理或 Host 声明），不信浏览器头 | Origin 头；App 自报 | Origin 可伪造/缺失；与“身份由 Host 给出”一致 |
 | A9 | 外部格式 JWT（EdDSA/ES256，at+jwt），预留 Biscuit | GNAP / Macaroons / Biscuit / UCAN | 轻量、生态、Workers 原生支持；平台内无需可衰减令牌 |
@@ -406,4 +404,4 @@ await u.app("com.acme.crm").fetch(req);
 5. **审计日志归属**：Rootstock 存，还是推送给 Host？多租户下保存期限与隐私。
 6. **离线 Consent 的默认最长期限**：不设上限，还是平台默认（如 90 天）可由 Host 覆盖？
 7. **草稿 App 的预览授权**：是否提供“草稿临时继承正式版 Grant 的只读子集”的快捷记录（对应 Graft 04 §SDK.11 的只读访问）？
-8. **App 卸载后的 Consent 与数据**：随 Grant 删除还是保留（Graft 的数据默认保留 30 天）？需与 T30 的数据保留策略一致。
+8. **App 卸载后的 Consent 与数据**：随 Grant 删除还是保留（Graft 的数据默认保留 30 天）？需与 附录 C 的数据保留策略一致。

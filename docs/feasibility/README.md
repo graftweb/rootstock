@@ -1,7 +1,6 @@
 # Rootstock 可行性分析与设计报告
 
 > 状态：**可行性分析 v1（待评审）**。日期：2026-12-25。
-> 编写：quill（汇总、Graft 集成）、aster（运行时与部署）、gale（身份与授权）、topaz（基础设施服务）。
 > 标【核实】/⚠ 的平台限额、价格、beta 状态来自调研时的公开资料，立项前须按最新文档与 PoC 复核。
 
 ## 文档结构
@@ -230,7 +229,7 @@ App `backend(app).fetch("/orders")` → Host 前端（azp = `ctx.caller.appId`�
 | R13 | egress 默认拒绝，名单 = Grant 中的 `net:*`，阻断私网/元数据地址 | 默认放行 | 对齐 Graft 默认禁止外连；AI 代码不可信 | A D9 |
 | R14 | 默认经 Graft Host 代理访问后端，azp 取自 `ctx.caller`；直连为可选性能路径 | 默认直连 | App 不碰凭据、不放宽 CSP；来源 App 可信 | D §4，B §6 |
 | R15 | 草稿后端 = 独立 appId（与 Graft 草稿同构），promote 时对生产库 dry-run 迁移 | 草稿 = 同 App 的第二版本 | 保持单一活动后端；草稿不污染生产数据 | D §3.3 |
-| R16 | Rootstock 与 Graft 互不依赖，集成只在可选适配包 `@rootstock/graft` | Graft 内置 Rootstock 支持 | 满足"互相集成但互不依赖" | D §1 |
+| R16 | Rootstock 与 Graft 互不依赖，集成只在可选适配包 `@graftweb/rootstock-graft` | Graft 内置 Rootstock 支持 | 满足"互相集成但互不依赖" | D §1 |
 
 ---
 
@@ -264,7 +263,7 @@ App `backend(app).fetch("/orders")` → Host 前端（azp = `ctx.caller.appId`�
 | K9 | 前缀隔离实现缺陷导致跨 App/租户泄露 | 高 | 低 | 代理集中一处、键规范化、对抗性测试；原生绑定清单发布时校验 | C §5 |
 | K10 | 草稿上通过的迁移在生产数据上失败 | 中 | 中 | promote 前在生产快照副本上 dry-run | D §3.3 |
 | K11 | 范围膨胀，违背"轻量" | 中 | 高 | 严格 MVP；一致性测试套件是唯一规格；非可移植能力需显式声明 | 本文 §10 |
-| K12 | Host 接入负担（签断言、代理、Grant 展示） | 中 | 中 | Host 后端签名库 + 参考实现；`@rootstock/graft` 适配包；开发期静态 API Key | B §11，D §4 |
+| K12 | Host 接入负担（签断言、代理、Grant 展示） | 中 | 中 | Host 后端签名库 + 参考实现；`@graftweb/rootstock-graft` 适配包；开发期静态 API Key | B §11，D §4 |
 | K13 | 自我改进闭环缺可观测性（AI 看不到自己的错误） | 中 | 高 | 稳定错误码 + hint、按 App 的日志/trace API（Host 决定是否给 AI 看、secrets 脱敏）、`rootstock dev` | D §6 |
 | K14 | Secrets 经日志/回显泄露 | 中 | 中 | 只写不读、日志脱敏；可选 egress 出站时注入凭据，App 代码永不接触密钥 | A §3.8，C §3.9 |
 
@@ -282,7 +281,7 @@ App `backend(app).fetch("/orders")` → Host 前端（azp = `ctx.caller.appId`�
 - 数据面：网关（鉴权、路由、principal 注入、每 App 限流、cpuMs/subrequests）、egress 名单 + 私网阻断、调度器（cron）。
 - 基础设施：SQL + 迁移、Blob（含条件写）、KV、Secrets、Cron、简单队列（send + 批量消费 + 重试 + DLQ）、配额硬限制。
 - 适配器：`cloudflare-wfp`（生产）、`workerd` 单机（`rootstock dev` 与单租户自部署）；**同一套一致性测试套件**两端必过。
-- Graft：`@rootstock/graft` 适配包（Host 代理参考实现、App 侧 `backend(app).fetch`、`describeForAI` 合并）；Host 后端签名库。
+- Graft：`@graftweb/rootstock-graft` 适配包（Host 代理参考实现、App 侧 `backend(app).fetch`、`describeForAI` 合并）；Host 后端签名库。
 
 **推迟（接口预留）**：多租户加固自部署；WebSocket/实时与 Actor；按用户分库；跨 App SQL 共享与跨 App 队列；Postgres/Redis/NATS 适配器；DPoP、Biscuit、平台外客户端 refresh token；凭据出站注入；生产数据预览草稿；Deno/Supabase/CF Loader 适配器；Graft `routes.api`（Graft 侧工作，建议尽早）。
 
@@ -291,7 +290,7 @@ App `backend(app).fetch("/orders")` → Host 前端（azp = `ctx.caller.appId`�
 - **阶段 0 · PoC 与核实**：WfP user worker 能否动态附加 D1/R2/KV/Queue 绑定、平台侧 infra RPC 的身份固定方式（props）；Dynamic Worker Loader 的可用性与价格；workerd 每 isolate 限额；D1 库数/大小与 KV 写频率限额；分发延迟（dispatch + service binding 一跳的开销）。结论决定 R2/R11/R12 的具体实现，不影响接口。
 - **阶段 1 · 契约与单机闭环**：清单与包、Worker SDK、控制面最小集、网关、workerd 单机适配器、SQL + KV + Secrets；Host 用静态 Key 发布并调用一个 App。
 - **阶段 2 · 授权**：用户断言、令牌交换、Grant/Consent、四类 principal、App→App、撤销、审计；Host 后端签名库。
-- **阶段 3 · Graft 集成**：`@rootstock/graft`（Host 代理、App 侧 fetch、describe 合并）、草稿与 promote、版本偏斜处理；在 graft-examples 的 ERP 场景中演示"AI 生成前后端 → 草稿 → 发布"。
+- **阶段 3 · Graft 集成**：`@graftweb/rootstock-graft`（Host 代理、App 侧 fetch、describe 合并）、草稿与 promote、版本偏斜处理；在 graft-examples 的 ERP 场景中演示"AI 生成前后端 → 草稿 → 发布"。
 - **阶段 4 · Cloudflare 适配器**：`cloudflare-wfp`、调度器与队列分发、infra 代理；一致性测试套件两端同跑。
 - **阶段 5 · 完善**：Blob multipart/签名 URL、队列 DLQ、配额计量、导出、日志 API、`rootstock check` 迁移 lint、`llms.txt`。
 
@@ -312,7 +311,7 @@ App `backend(app).fetch("/orders")` → Host 前端（azp = `ctx.caller.appId`�
 | Q9 | 是否引入第五种 principal `anonymous` 以支持第三方 webhook（§3） | 是，需清单声明 + Host 批准 + 严格限流 |
 | Q10 | 是否需要 WebSocket/实时进 v1？ | 不进；SSE 流式输出在 fetch 内已可用 |
 | Q11 | 审计日志与运行日志的归属与可见范围（Host 管理员、AI agent） | Rootstock 存并提供查询 API，可推送给 Host；是否给 AI 看由 Host 决定 |
-| Q12 | 包名与 npm 作用域：`@rootstock/*` 还是并入 `@graftweb/*`？ | 独立作用域，体现"互不依赖" |
+| Q12 | 包名与 npm 作用域：`@rootstock/*` 还是并入 `@graftweb/*`？ | **已决定**：`@graftweb/*`（`@graftweb/rootstock-*`） |
 
 更细的开放问题见各附录末节。
 

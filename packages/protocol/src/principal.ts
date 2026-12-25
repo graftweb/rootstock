@@ -1,0 +1,38 @@
+/**
+ * Who is calling an app worker, as the gateway established it. Workers never see credentials,
+ * only this object, and `scopes` is already the effective intersection: a worker checks
+ * `scopes.includes(name)` and never computes intersections itself.
+ */
+export type PrincipalKind =
+  /** The host backend acting as administrator. scopes = ["*"]. */
+  | "host"
+  /** An app backend acting with its own application permissions (cron, queue, or an explicit { as: "app" }). */
+  | "app"
+  /** A backend acting for a user: an app backend (appId set) or the host backend (appId absent). */
+  | "user-delegated"
+  /** A front end with a token the host issued: for a user (userId set) or anonymous (no userId). appId is the source app, if any. */
+  | "client"
+  /** No credentials at all: a request to a public path the app declared and the host allowed. scopes = []. */
+  | "anonymous";
+
+export interface Principal {
+  tenantId: string;
+  kind: PrincipalKind;
+  /** On whose behalf or through which app: the acting app (app), the delegate backend (user-delegated), the source app (client). */
+  appId?: string;
+  userId?: string;
+  /** Effective scopes on the target app, local names ("contacts.read"). ["*"] for host. */
+  scopes: string[];
+  grantId?: string;
+  consentId?: string;
+  /** Who vouches for a client's source app: a Graft host proxy, or the host's own declaration. */
+  via?: "graft" | "direct";
+  /** App ids an app-to-app request went through, earliest first. */
+  chain?: string[];
+  /** Non-authorization claims the host passed through (roles, org, locale…). The platform does not interpret them. */
+  claims?: Record<string, unknown>;
+  requestId: string;
+}
+
+/** Who a scope may be granted to, as an app declares it. */
+export type ScopePrincipal = "user" | "app" | "host" | "anonymous";

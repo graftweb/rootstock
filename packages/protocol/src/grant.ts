@@ -1,0 +1,67 @@
+/**
+ * A permission in a grant or consent. Resource prefixes:
+ *   app:<appId>          access = that app's scope names
+ *   host:<scope>         access = ["call"]
+ *   infra:<type>:<name>  access = ["r"] | ["r", "w"]   (a shared resource: kv or blob)
+ *   net:<origin>         access = ["fetch"]           (outbound network)
+ *   public:<pathPrefix>  access = ["anonymous"]       (a public path of the app itself)
+ */
+export interface Permission {
+  resource: string;
+  access: string[];
+}
+
+/** What the host decided for an app. Rootstock records it; how the host decided is not its concern. */
+export interface AppGrant {
+  tenantId: string;
+  appId: string;
+  grantId: string;
+  /** +1 on every change; writes use If-Match on it. */
+  revision: number;
+  /** Usable with the app's own identity. */
+  appPermissions: Permission[];
+  /** The ceiling when the app acts for a user (front end of the app, or its backend delegating). */
+  delegable: Permission[];
+  /** Whether the app may hold offline consents. */
+  offline: boolean;
+  /** Hash of the auth section the host approved; requests a newer version adds do not take effect until granted. */
+  basedOnManifest?: string;
+  note?: string;
+  decidedBy?: string;
+}
+
+/** What a user agreed to for an app. Needed for offline use; optional otherwise (tenant policy). */
+export interface UserConsent {
+  tenantId: string;
+  userId: string;
+  appId: string;
+  consentId: string;
+  scopes: Permission[];
+  offline: boolean;
+  /** Epoch milliseconds. */
+  expiresAt?: number;
+}
+
+export interface TenantAuthPolicy {
+  /** Seconds. Default 300. */
+  accessTokenTtl: number;
+  /** Accept clients whose source app the host declared itself (via "direct"). */
+  allowDirectClients: boolean;
+  /** Accept clients without a source app. */
+  allowClientsWithoutApp: boolean;
+  /** Accept client tokens without a user (hosts without users, or public APIs). */
+  allowAnonymousClients: boolean;
+  /** Intersect online client requests with the user's consent too. */
+  requireConsentForClient: boolean;
+  /** Default lifetime of offline consents without expiresAt, in days. Default 90. */
+  offlineConsentMaxDays: number;
+}
+
+export const DEFAULT_TENANT_AUTH_POLICY: TenantAuthPolicy = {
+  accessTokenTtl: 300,
+  allowDirectClients: true,
+  allowClientsWithoutApp: true,
+  allowAnonymousClients: false,
+  requireConsentForClient: false,
+  offlineConsentMaxDays: 90,
+};

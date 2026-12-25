@@ -1,13 +1,12 @@
-# Rootstock 可行性分析 · T28 运行时与部署
+# 附录 A · 运行时与部署
 
-> 作者：@aster ｜ 范围：Worker 执行模型、动态发布、包格式与版本切换、资源限制与多租户、可移植性（平台适配层）、风险与 MVP。
 > 说明：涉及第三方平台的限额、价格与 beta 状态以笔者调研时的公开资料为准，标注【核实】的条目在立项前需按最新文档复核。
 
 ## 0. 结论摘要
 
 1. **可行，且技术上已有成熟积木。** "每个 Mini App 后端 = 一个轻量 Worker" 在今天最成熟的落地形态是 **V8 isolate + Web 标准 fetch handler**（Cloudflare Workers 模型）。Cloudflare 有专为"平台托管第三方代码"设计的 **Workers for Platforms (WfP)**；自部署侧有开源的同源运行时 **workerd**（Apache-2.0）及其 **Dynamic Worker Loader**（运行时按需加载代码）。两者共享同一编程模型，使"同一个 Rootstock 包跑在自部署与 Cloudflare 上"成为可能。
 2. **推荐：JS/TS（ESM module worker）作为唯一一等代码形态**，契约 = WinterTC 最小公共 API + Cloudflare 风格 `export default { fetch(req, env, ctx) }` + Rootstock 定义的 `env` 绑定接口。WASM 作为模块可被 JS 加载，但不作为独立执行模型进入 v1。
-3. **推荐架构：控制面 / 数据面分离，数据面以"网关（dispatcher）"为唯一入口。** 网关做鉴权（T29）、路由到活动版本、注入 principal、施加限额与出站策略；App Worker 不可公网直达，所有跨 App 调用也回到网关。这个结构在 CF（dispatch worker + dispatch namespace + outbound worker）与自部署（gateway + workerd loader + egress proxy）上一一对应。
+3. **推荐架构：控制面 / 数据面分离，数据面以"网关（dispatcher）"为唯一入口。** 网关做鉴权（附录 B）、路由到活动版本、注入 principal、施加限额与出站策略；App Worker 不可公网直达，所有跨 App 调用也回到网关。这个结构在 CF（dispatch worker + dispatch namespace + outbound worker）与自部署（gateway + workerd loader + egress proxy）上一一对应。
 4. **发布 = 内容寻址的包 + 原子切换的活动指针。** "单一活动后端"在逻辑上是单值指针，但物理上存在**秒级新旧共存窗口**（边缘传播、长连接），因此 SQL 迁移必须向前兼容（expand/contract），代码回滚不回滚 schema。
 5. **主要风险**：(a) 自部署 workerd 官方声明**不是加固沙箱**，多租户运行不可信（尤其 AI 生成）代码需叠加进程/容器隔离；(b) workerd 开源版的 CPU/内存限额能力远弱于 Cloudflare 生产环境【核实】，需自建看门狗；(c) 对 Cloudflare 特定能力（WfP、Dynamic Worker Loader）的依赖与其产品/价格演进；(d) 迁移与版本切换的一致性。
 6. **MVP 建议**：先定契约（包格式、handler、绑定接口、principal 传递、发布 API），**Cloudflare WfP 作为第一个生产适配器**，**workerd 单机适配器作为开发/自部署（受信或单租户）模式**；多租户加固自部署放第二阶段。
@@ -43,7 +42,7 @@
               └───────────────┬────────────────────────────────┘
                               │ 下发（CF: API 上传 user worker；自部署: 写包存储+指针）
               ┌───────────────▼──────────── 数据面 (Data Plane) ────────────┐
- Client/Host ─► Gateway(dispatcher): 鉴权(T29) → 解析 tenant/app → 取活动版本   │
+ Client/Host ─► Gateway(dispatcher): 鉴权(附录 B) → 解析 tenant/app → 取活动版本   │
  /Mini App      → 限额/速率 → 注入 Rootstock-Principal → 调用 App Worker        │
               │      App Worker(isolate) ──env 绑定──► Infra 服务(T3)          │
               │            └─fetch 出站──► Egress(outbound worker / proxy)     │
@@ -83,10 +82,10 @@ interface RootstockEnv {
 }
 
 interface RootstockPlatform {
-  principal(request: Request): Principal;            // 解析网关注入的头（T29 定义 Principal）
-  // 经网关、受 Grant 约束；处理用户请求时默认传播用户委托，{as:"app"} 显式改用应用身份（语义见 T29）
+  principal(request: Request): Principal;            // 解析网关注入的头（附录 B 定义 Principal）
+  // 经网关、受 Grant 约束；处理用户请求时默认传播用户委托，{as:"app"} 显式改用应用身份（语义见 附录 B）
   app(appId: string, opts?: { as?: "app" }): { fetch(input: RequestInfo, init?: RequestInit): Promise<Response> };
-  asUser(userId: string): RootstockPlatform;          // 仅当存在 offline consent 时网关放行（T29）
+  asUser(userId: string): RootstockPlatform;          // 仅当存在 offline consent 时网关放行（附录 B）
   host(): { fetch(input: RequestInfo, init?: RequestInit): Promise<Response> };             // 调 Host 后端（若 Host 注册了回调端点）
   readonly appId: string; readonly tenantId: string;
   readonly deployment: { id: string; packageDigest: string; version: string };
@@ -97,10 +96,10 @@ interface RootstockPlatform {
 - **Node 兼容**：不承诺；可在清单中选择 `compat: ["nodejs"]` 映射到 CF `nodejs_compat` / workerd 同名 flag（自部署同实现，行为一致）。不支持原生 addon、文件系统、子进程、长驻 TCP 监听。
 - **compatibility_date**：包清单必填，平台按此锁定运行时语义，防止运行时升级破坏旧包——这是 CF 已验证的长期兼容机制，自部署 workerd 同样支持。
 
-### 3.2 Principal 的传递（与 T29 衔接）
+### 3.2 Principal 的传递（与 附录 B 衔接）
 
 - CF 的 `ctx` 是 ExecutionContext，dispatcher 通过 `Fetcher.fetch()` 调用 user worker 时**无法向对方 `ctx` 写字段**，因此 principal 走请求头：网关**先剥离**入站所有 `Rootstock-*` 头，再写入 `Rootstock-Principal`（JSON/base64url）、`Rootstock-Request-Id`。
-- SDK 的 `defineWorker()` 包装 handler，把解析结果挂在包装后的 `ctx.principal` 上（即 T29/T30 文中的 `ctx.principal`）；这是 SDK 层的便利，平台层的事实来源仍是请求头。Principal 字段以 T29 为准（tenantId, kind, appId?, userId?, scopes[]（网关已算好交集）, grantId?, chain?, claims? …）。
+- SDK 的 `defineWorker()` 包装 handler，把解析结果挂在包装后的 `ctx.principal` 上（即 附录 B/C 文中的 `ctx.principal`）；这是 SDK 层的便利，平台层的事实来源仍是请求头。Principal 字段以 附录 B 为准（tenantId, kind, appId?, userId?, scopes[]（网关已算好交集）, grantId?, chain?, claims? …）。
 - 由于 App Worker 只能被网关调用（WfP user worker 无公开路由；自部署 isolate 不监听端口），头**无需签名**。经 SDK（`ctx.principal` 或 `env.RS.principal(request)`）读取是唯一推荐方式，将来可无痛换成 `ctx.props` 之类的平台能力。
 - 原始凭据（用户 token、Host 签名）**永不**进入 App Worker。
 
@@ -138,7 +137,7 @@ interface RootstockManifest {
 ```
 
 - **内容寻址**：`packageDigest = sha256(规范化的文件清单 + 每文件 sha256)`；上传幂等、去重、可审计；部署引用 digest 而非版本号。
-- **为何与 .graft 分离**：后端代码与 secrets 引用不应下发到客户端；体积与更新节奏不同；Rootstock 可服务非 Graft 前端。Graft 侧只需在 graft.json 中声明一个可选的 `backend` 引用（id 与期望的 API 版本），由 quill 的集成部分定义。
+- **为何与 .graft 分离**：后端代码与 secrets 引用不应下发到客户端；体积与更新节奏不同；Rootstock 可服务非 Graft 前端。Graft 侧只需在 graft.json 中声明一个可选的 `backend` 引用（id 与期望的 API 版本），见附录 D。
 - **共享 id 空间**：Rootstock App id 与 Graft App id 相同，使 Host 代理时"来源 App"字段可直接对应。
 
 ### 3.4 事件投递（cron / queue / 内部事件）
@@ -159,7 +158,7 @@ PUT  /v1/tenants/{t}/apps/{app}/secrets/{name}          # 仅管理员
 ```
 
 激活流程：
-1. 校验：清单申请 ⊆ 管理员裁决 ⊆ 租户上限；egress/calls 进入 Grant（T29）。
+1. 校验：清单申请 ⊆ 管理员裁决 ⊆ 租户上限；egress/calls 进入 Grant（附录 B）。
 2. 预载：CF 上以**按版本命名**的脚本 `{tenant}--{app}--{digestPrefix}` 上传到 namespace（WfP user worker 不支持 Gradual Deployments/版本【核实】，故用"多脚本 + 指针"代替原地覆盖）；自部署把包写入包存储，可预热一次 isolate。
 3. 迁移：执行 `schemaVersion` 之后的迁移（T3 负责事务语义）；失败 → 部署 failed，指针不动。
 4. 切换：在强一致存储（CF: Durable Object 或 D1；自部署: DB 行）上 CAS 更新 `active = deploymentId`（带 expected 旧值，防并发发布）。网关以短 TTL 或推送失效缓存指针。
@@ -189,8 +188,8 @@ PUT  /v1/tenants/{t}/apps/{app}/secrets/{name}          # 仅管理员
 - **默认隔离单元 = (tenant, app)**：不同 App 永不共享 isolate；同 App 的多个请求可复用 isolate（与 CF 一致；App 不得依赖全局变量跨请求持久化，SDK 文档需写明）。
 - **CF**：默认所有租户共用一个 dispatch namespace（标签 tenant/app 便于批量操作与计费）；需要更强隔离/独立计费的大租户可独立 namespace 或独立 CF 账号（"自带 CF 账号"模式即 BYO-account 适配）。
 - **自部署**：按租户划分 workerd 进程（或进程池），进程外再套 seccomp/容器（gVisor 可选）；高敏感租户可独立节点。
-- **噪声邻居**：网关按租户/App 限流与并发上限；调度器按租户公平排队；infra 配额（T3）。
-- **租户间零信任**：tenantId 只来自网关对 Host 身份的验证（T29），绝不来自请求参数；所有存储键/数据库实例以 tenantId 为前缀（T3）。
+- **噪声邻居**：网关按租户/App 限流与并发上限；调度器按租户公平排队；infra 配额（附录 C）。
+- **租户间零信任**：tenantId 只来自网关对 Host 身份的验证（附录 B），绝不来自请求参数；所有存储键/数据库实例以 tenantId 为前缀（附录 C）。
 
 ### 3.8 出站网络（egress）
 
@@ -256,7 +255,7 @@ interface BindingProvider {               // T3 实现：把裁决后的绑定�
 **包含**
 - 契约：rootstock.json、包格式与 digest、Worker 契约 + SDK（`defineWorker`、`env.RS.principal/app/host`）、内部事件路径。
 - 控制面：包上传、部署（迁移→CAS 切换）、回滚（带 schema 守卫）、secrets 写入、部署历史。
-- 数据面：网关（鉴权接 T29、路由、principal 注入、每 App 限流、cpuMs/subrequests 限额）、egress 名单 + 私网阻断。
+- 数据面：网关（鉴权接 附录 B、路由、principal 注入、每 App 限流、cpuMs/subrequests 限额）、egress 名单 + 私网阻断。
 - 适配器：`cloudflare-wfp`（生产）；`workerd` 单机（`rootstock dev` 本地开发与单租户自部署）。
 - 绑定：T3 的 SQL + KV + Blob + Secrets；cron（中心调度）。
 - 一致性测试套件（两适配器同跑）。
@@ -270,7 +269,7 @@ interface BindingProvider {               // T3 实现：把裁决后的绑定�
 2. workerd 开源版对每 isolate CPU/内存限额的实际支持程度；自部署多租户是否应改选 Supabase Edge Runtime 作为执行层？
 3. 是否需要 WebSocket / 流式长连接（AI 应用常见的 SSE 流式输出可在 fetch 内完成；WebSocket 在 WfP 下需确认计费与限额）。
 4. 草稿后端的数据策略：空库、种子数据、还是生产数据快照（涉及隐私与 T2 授权）？
-5. Host 后端回调（`env.RS.host()`）的发现与认证方式：Host 注册一个 webhook 基址 + Rootstock 对请求签名？（与 T29 协调）
+5. Host 后端回调（`env.RS.host()`）的发现与认证方式：Host 注册一个 webhook 基址 + Rootstock 对请求签名？（与 附录 B 协调）
 6. 计费/配额归属：按租户汇总 CPU/请求，是否需要向 Host 暴露用量 API 以便其向终端用户计费？
 7. 每 App 是否允许多个 Worker（如 API worker + 后台 worker）？v1 建议一个 App 一个入口，通过 queue/cron 区分职责。
 8. 运行时日志/trace 的暴露面：Host 管理员可见、App 作者（可能是 AI agent）可见的范围，是否需要脱敏？这也是"自我改进"闭环的关键输入（AI 需要读到自己的错误日志）。

@@ -1,0 +1,139 @@
+/*
+ * The binding interfaces an app worker sees in env. Shapes follow Cloudflare's D1, R2, KV and
+ * Queues, cut to what every Rootstock platform guarantees. What a platform cannot guarantee is
+ * not in these interfaces; a binding the host did not grant is absent from env.
+ */
+
+// ---- SQL (a D1 subset, SQLite dialect) ----
+export type SqlValue = null | number | string | ArrayBuffer | Uint8Array;
+
+export interface SqlDatabase {
+  prepare(sql: string): SqlStatement;
+  /** Atomic: every statement succeeds or none does. The only transaction there is. */
+  batch<T = Record<string, SqlValue>>(statements: SqlStatement[]): Promise<SqlResult<T>[]>;
+  /** Several statements without parameters, for maintenance. Not atomic. */
+  exec(sql: string): Promise<{ count: number; durationMs: number }>;
+}
+
+export interface SqlStatement {
+  bind(...values: SqlValue[]): SqlStatement;
+  all<T = Record<string, SqlValue>>(): Promise<SqlResult<T>>;
+  first<T = Record<string, SqlValue>>(): Promise<T | null>;
+  first<T = SqlValue>(column: string): Promise<T | null>;
+  run(): Promise<SqlResult<never>>;
+  raw<T = SqlValue[]>(options?: { columnNames?: boolean }): Promise<T[]>;
+}
+
+export interface SqlResult<T> {
+  results: T[];
+  meta: { changes: number; lastRowId: number; rowsRead: number; rowsWritten: number; durationMs: number };
+}
+
+// ---- Blob (an R2 subset) ----
+export interface BlobConditional {
+  etagMatches?: string;
+  etagDoesNotMatch?: string;
+}
+
+export interface BlobMeta {
+  key: string;
+  size: number;
+  etag: string;
+  /** Epoch milliseconds. */
+  uploaded: number;
+  contentType?: string;
+  meta?: Record<string, string>;
+}
+
+export interface BlobObject extends BlobMeta {
+  body: ReadableStream<Uint8Array>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+  json<T = unknown>(): Promise<T>;
+}
+
+export interface BlobStore {
+  get(key: string, options?: { range?: { offset: number; length?: number }; onlyIf?: BlobConditional }): Promise<BlobObject | null>;
+  head(key: string): Promise<BlobMeta | null>;
+  /** Resolves to null when onlyIf is not met. */
+  put(
+    key: string,
+    body: ReadableStream | ArrayBuffer | ArrayBufferView | string | Blob,
+    options?: { contentType?: string; meta?: Record<string, string>; onlyIf?: BlobConditional },
+  ): Promise<BlobMeta | null>;
+  delete(keys: string | string[]): Promise<void>;
+  list(options?: { prefix?: string; cursor?: string; limit?: number; delimiter?: "/" }): Promise<{
+    objects: BlobMeta[];
+    prefixes: string[];
+    cursor?: string;
+  }>;
+}
+
+// ---- KV (eventually consistent, last write wins, no compare-and-swap) ----
+export interface KvStore {
+  get(key: string): Promise<string | null>;
+  get(key: string, type: "text"): Promise<string | null>;
+  get<T = unknown>(key: string, type: "json"): Promise<T | null>;
+  get(key: string, type: "arrayBuffer"): Promise<ArrayBuffer | null>;
+  getWithMetadata<M = unknown>(key: string): Promise<{ value: string | null; metadata: M | null }>;
+  put(key: string, value: string | ArrayBuffer, options?: { ttlSeconds?: number; metadata?: unknown }): Promise<void>;
+  delete(key: string): Promise<void>;
+  list<M = unknown>(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
+    keys: { name: string; expiration?: number; metadata?: M }[];
+    cursor?: string;
+  }>;
+}
+
+// ---- Queue (at least once, no ordering) ----
+export interface Queue<T = unknown> {
+  send(body: T, options?: { delaySeconds?: number; dedupKey?: string }): Promise<void>;
+  sendBatch(messages: { body: T; delaySeconds?: number; dedupKey?: string }[]): Promise<void>;
+}
+
+export interface QueueMessage<T = unknown> {
+  id: string;
+  body: T;
+  attempts: number;
+  /** Epoch milliseconds. */
+  timestamp: number;
+  ack(): void;
+  retry(options?: { delaySeconds?: number }): void;
+}
+
+export interface MessageBatch<T = unknown> {
+  queue: string;
+  messages: QueueMessage<T>[];
+  ackAll(): void;
+  retryAll(options?: { delaySeconds?: number }): void;
+}
+
+// ---- Cron ----
+export interface ScheduledEvent {
+  name: string;
+  cron: string;
+  /** Epoch milliseconds. */
+  scheduledTime: number;
+  attempt: number;
+}
+
+// ---- Platform (env.RS) ----
+export interface AppFetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+export interface RootstockPlatform {
+  readonly tenantId: string;
+  readonly appId: string;
+  readonly deployment: { id: string; digest: string; version: string };
+  /**
+   * Another app's backend, through the gateway. While handling a user's request the user's
+   * delegation propagates (and this app joins the chain); { as: "app" } uses this app's own permissions.
+   */
+  app(appId: string, options?: { as?: "app" }): AppFetcher;
+  /** The host backend, with a short-lived token (aud "host") the gateway issues. */
+  host(options?: { as?: "app" }): AppFetcher;
+  /** Act for a user without a request from them. Needs an offline grant and the user's offline consent. */
+  asUser(userId: string): Pick<RootstockPlatform, "app" | "host">;
+  /** The host's decision on each resource this app asked for. */
+  readonly resources: Record<string, { granted: boolean; reason?: string }>;
+}

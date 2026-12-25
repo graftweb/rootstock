@@ -1,0 +1,76 @@
+import type { ScopePrincipal } from "./principal.js";
+
+/** rootstock.json: how Rootstock treats an app backend. A manifest asks; the host decides. */
+export interface RootstockManifest {
+  $schema?: string;
+  /** Manifest format version. */
+  rootstock: 1;
+  /** The app id, the same as the app's graft.json id. Drafts are "<id>--draft-<n>". */
+  id: string;
+  /** Semantic version, for display and compatibility checks; a deployment is identified by its package digest. */
+  version: string;
+  /** The entry module in the package. Default "worker/index.js". */
+  main?: string;
+  /** Locks runtime semantics, as for Cloudflare Workers. */
+  compatibilityDate: string;
+  /** Optional runtime compatibility features: "nodejs" maps to nodejs_compat. */
+  compat?: "nodejs"[];
+  resources?: Record<string, ResourceRequest>;
+  schedules?: ScheduleRequest[];
+  secrets?: SecretRequest[];
+  /** Plain configuration, injected into env as strings. */
+  vars?: Record<string, string>;
+  auth?: AuthManifest;
+  /** Origins the worker may fetch, such as "https://api.example.com". Denied unless granted. */
+  egress?: string[];
+  /** Per-request limits asked for; capped by the tenant's limits. */
+  limits?: { cpuMs?: number; subrequests?: number };
+}
+
+export type ResourceRequest =
+  | { type: "sql"; migrations?: string; quota?: string | number }
+  | { type: "blob"; quota?: string | number }
+  | { type: "kv"; quota?: string | number; shared?: undefined }
+  | { type: "kv" | "blob"; shared: string; access: "r" | "rw"; reason?: string }
+  | { type: "queue"; maxRetries?: number; deadLetter?: boolean };
+
+export interface ScheduleRequest {
+  name: string;
+  /** Five-field cron. */
+  cron: string;
+  /** IANA time zone. Default "UTC". */
+  timezone?: string;
+}
+
+export interface SecretRequest {
+  name: string;
+  required?: boolean;
+  reason?: string;
+}
+
+export interface AuthManifest {
+  /** Scopes this app offers, by local name. */
+  scopes?: Record<string, ScopeDeclaration>;
+  requests?: {
+    /** Permissions for the app's own identity: "app:<id>:<scope>", "host:<scope>", "infra:<type>:<name>#r|rw". */
+    app?: string[];
+    /** The ceiling when acting for a user. */
+    delegate?: string[];
+    offline?: boolean;
+  };
+  /** Path prefixes served without credentials (webhooks, public APIs). Each needs the host's approval. */
+  public?: string[];
+}
+
+export interface ScopeDeclaration {
+  description?: string;
+  /** Who the scope may be granted to. Default ["user", "app"]. */
+  principals?: ScopePrincipal[];
+}
+
+/** Default entry module. */
+export const DEFAULT_MAIN = "worker/index.js";
+/** Package file name of the manifest. */
+export const MANIFEST_FILE = "rootstock.json";
+/** Migrations directory default. */
+export const DEFAULT_MIGRATIONS = "migrations/";

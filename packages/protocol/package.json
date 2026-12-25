@@ -1,0 +1,40 @@
+{
+  "name": "@graftweb/rootstock-protocol",
+  "version": "0.0.0",
+  "description": "Rootstock manifest, principal, grant, token and binding types, error codes and names shared by every Rootstock package",
+  "keywords": [
+    "rootstock",
+    "graft",
+    "serverless",
+    "workers",
+    "multi-tenant"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/graftweb/rootstock.git",
+    "directory": "packages/protocol"
+  },
+  "homepage": "https://github.com/graftweb/rootstock/tree/main/packages/protocol#readme",
+  "bugs": "https://github.com/graftweb/rootstock/issues",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {},
+  "publishConfig": {
+    "access": "public"
+  }
+}

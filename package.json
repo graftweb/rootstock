@@ -1,0 +1,19 @@
+{
+  "name": "rootstock-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/protocol"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}

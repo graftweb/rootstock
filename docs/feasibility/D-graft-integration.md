@@ -1,10 +1,9 @@
 # 附录 D · 与 Graft 的集成
 
-> 作者：quill。范围：分包与共享 appId、发布与版本偏斜、草稿、客户端访问路径（Host 代理 / 直连 / 不用 Graft）、SDK 形态、AI 描述与自我改进闭环、存储边界。授权细节见附录 B §6，运行时与包格式见附录 A §3.3。
 
 ## 1. 原则
 
-1. **互相集成、互不依赖。** Rootstock 只认"Host 后端签名的断言换来的令牌"，从不要求前端是 Graft；Graft 核心不新增任何 Rootstock 概念，集成全部落在一个可选的适配包里（建议 `@rootstock/graft`，以 `@graftweb/host` 为 peer 依赖）。没有服务端的 Graft 照常工作；不用 Graft 的前端照常访问 Rootstock，只是后端看不到可信的来源 App（`principal.appId` 缺省，`via:"direct"`）。
+1. **互相集成、互不依赖。** Rootstock 只认"Host 后端签名的断言换来的令牌"，从不要求前端是 Graft；Graft 核心不新增任何 Rootstock 概念，集成全部落在一个可选的适配包里（建议 `@graftweb/rootstock-graft`，以 `@graftweb/host` 为 peer 依赖）。没有服务端的 Graft 照常工作；不用 Graft 的前端照常访问 Rootstock，只是后端看不到可信的来源 App（`principal.appId` 缺省，`via:"direct"`）。
 2. **同一个 appId。** Mini App 的前端（`graft.json` 的 `id`）与后端（`rootstock.json` 的 `id`）共用一个 id。它是来源 App 字段（azp）、AppGrant、数据归属的共同主键；Rootstock 内的身份键是 `(tenantId, appId)`。
 3. **Graft 只提供"可信的 caller"，背书来自 Host 后端签名。** Graft Router 能可信地告诉 Host 前端"是哪个 App 在调"；把它变成 Rootstock 可验证的事实，靠的是 Host 后端把 `azp` 签进用户断言（附录 B §3.2）。
 
@@ -15,7 +14,7 @@
 | `<id>.graft` | 前端静态文件 + `graft.json` | Host 注册表 → 运行域 → 每个客户端 |
 | `<id>.rootstock` | Worker 模块 + `rootstock.json` + `migrations/` | 只交给 Rootstock 控制面 |
 
-- 同一源项目约定：`graft.json` + `rootstock.json` + `server/`（Worker 入口）。构建工具输出两个文件：可在 `@graftweb/vite-plugin` 中加一个可选的 rootstock 目标（只调用 `@rootstock/pack`，不把 Rootstock 引入 Graft 依赖图），或由独立的 `rootstock build` 完成。
+- 同一源项目约定：`graft.json` + `rootstock.json` + `server/`（Worker 入口）。构建工具输出两个文件：可在 `@graftweb/vite-plugin` 中加一个可选的 rootstock 目标（只调用 `@graftweb/rootstock-cli`，不把 Rootstock 引入 Graft 依赖图），或由独立的 `rootstock build` 完成。
 - 前后端共享的类型（请求/响应结构）在构建时共享即可（同一 TS 项目），运行时不共享代码。
 - `graft.json` 可选声明 `"backend": { "required": true }`（未知字段 Graft 会保留并警告，无需改协议即可试用）：Host 在没有 Rootstock 或后端未部署时可以提示或拒绝安装，但 Graft 自身不解释它。
 
@@ -65,7 +64,7 @@ App iframe ──app.call("host","rootstock.fetch",{target?,method,path,headers,
 - 适配包的 Host 侧形态（草案）：
 
 ```ts
-import { rootstockProxy } from "@rootstock/graft/host";
+import { rootstockProxy } from "@graftweb/rootstock-graft/host";
 const host = createHost({ /* … */ });
 rootstockProxy(host, {
   gateway: "https://rs.example.com/acme",
@@ -74,7 +73,7 @@ rootstockProxy(host, {
 });
 ```
 
-App 侧：`import { backend } from "@rootstock/graft/app"; const r = await backend(app).fetch("/orders?status=open");`——它只是 `app.call("host", "rootstock.fetch", …)` 的薄封装，返回标准 `Response`。
+App 侧：`import { backend } from "@graftweb/rootstock-graft/app"; const r = await backend(app).fetch("/orders?status=open");`——它只是 `app.call("host", "rootstock.fetch", …)` 的薄封装，返回标准 `Response`。
 
 ### 4.2 直连（性能路径，可选）
 

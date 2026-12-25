@@ -1,7 +1,5 @@
-# Rootstock T30 · 基础设施服务抽象：可行性分析与设计建议
+# 附录 C · 基础设施服务抽象：可行性分析与设计建议
 
-> 作者：topaz（P4 / T30）。范围：SQL、文件/对象存储、消息队列、KV、Cron、Secrets（附：有状态协调 / 实时）。
-> 与 T28（运行时，aster）、T29（授权，gale）的接口约定见 §3.1、§8，已在各自任务会话对齐（T28 #354、T29 #356）。
 > 文中 Cloudflare 限额等数字以撰写时的公开文档为准，实施前须逐项复核（标 ⚠ 的为需要验证的点）。
 
 ---
@@ -59,16 +57,16 @@
 ```text
  Host App 后端 ──(管理 API: 发布包/裁决 Grant/设 Secrets/配额)──► Rootstock 控制面
                                                                     │ 配置资源、生成绑定
- 请求 ──► Rootstock 入口（验证 principal，T29）──► App Worker（T28）
+ 请求 ──► Rootstock 入口（验证 principal，附录 B）──► App Worker（附录 A）
                                                       │ env.DB / env.FILES / env.KV / env.QUEUE / env.SECRETS
                                                       ▼
                                    基础设施适配器（CF 原生绑定 | 自部署网关）
 ```
 
-对其他方向的假设（已在 T28/T29 会话中提出）：
+对其他方向的假设（与附录 A、B 一致）：
 
-- **T29/T28（已确认）**：网关是唯一验 token 点；principal 不挂在 CF 的 `ctx`（ExecutionContext）上，而由网关剥离入站同名头后写入 `Rootstock-Principal` 头，SDK 以 `getPrincipal(request)` 或包装后的 handler `(req, env, ctx, principal)` 提供。principal 形状见 §3.3。基础设施绑定**不信任 App 传入的 principal**：需要按调用者判定的操作（共享资源、用户分区 helper）由平台侧 infra 服务按"请求句柄"关联网关已验证的 principal。跨 App 共享资源的授权是 Grant 条目 `{ resource: "infra:<type>:<name>", access: ["r"|"rw"] }`，由 Host 经管理 API 写入。
-- **T28（已确认）**：绑定通过 `env` 注入；激活 = 运行待执行迁移 → 成功后原子切换活动指针；Cron/Queue 由中心调度器触发，投递为对内部保留路径 `POST /__rootstock/events/{scheduled|queue}` 的请求（dispatch 只能 `fetch()`），SDK 映射回 `scheduled`/`queue` handler，自部署同路径。
+- **附录 A/B（已确认）**：网关是唯一验 token 点；principal 不挂在 CF 的 `ctx`（ExecutionContext）上，而由网关剥离入站同名头后写入 `Rootstock-Principal` 头，SDK 以 `getPrincipal(request)` 或包装后的 handler `(req, env, ctx, principal)` 提供。principal 形状见 §3.3。基础设施绑定**不信任 App 传入的 principal**：需要按调用者判定的操作（共享资源、用户分区 helper）由平台侧 infra 服务按"请求句柄"关联网关已验证的 principal。跨 App 共享资源的授权是 Grant 条目 `{ resource: "infra:<type>:<name>", access: ["r"|"rw"] }`，由 Host 经管理 API 写入。
+- **附录 A（已确认）**：绑定通过 `env` 注入；激活 = 运行待执行迁移 → 成功后原子切换活动指针；Cron/Queue 由中心调度器触发，投递为对内部保留路径 `POST /__rootstock/events/{scheduled|queue}` 的请求（dispatch 只能 `fetch()`），SDK 映射回 `scheduled`/`queue` handler，自部署同路径。
 
 **两类绑定实现**
 
@@ -182,7 +180,7 @@ interface ScheduledEvent { name: string; cron: string; scheduledTime: number; at
 // ---- Secrets ----
 // 已批准且已设置的 secret 以字符串注入 env.<NAME>；未设置的 required secret → 版本不可激活（发布校验失败）
 
-// ---- 调用者身份（T29 定义，T28 经 Rootstock-Principal 头传递；此处仅引用）----
+// ---- 调用者身份（附录 B 定义，附录 A 经 Rootstock-Principal 头传递；此处仅引用）----
 interface Principal {
   tenantId: string;
   kind: "host" | "app" | "user-delegated" | "client";
@@ -221,7 +219,7 @@ interface Principal {
 | 跨 App 查询 | 不支持（需 RPC） | 容易（但正是我们不希望的耦合） |
 | 运维 | 无服务进程 | 需 PG 运维 |
 
-结论：Rootstock 的目标负载是"大量小程序、每个数据量中小"，SQLite-per-App 是正确默认。大数据量 App 应调用 Host 后端或外部服务（经 egress 白名单，T28），而非把 Rootstock 当数据仓库。
+结论：Rootstock 的目标负载是"大量小程序、每个数据量中小"，SQLite-per-App 是正确默认。大数据量 App 应调用 Host 后端或外部服务（经 egress 白名单，附录 A），而非把 Rootstock 当数据仓库。
 
 ### 3.5 Schema 迁移与单一活动版本
 
@@ -259,7 +257,7 @@ interface SharedResourceAcl {
 ```
 
 - 共享资源属于租户，不属于任何一个 App；卸载 owner App 不删除共享资源（Host 决定）。
-- **SQL 共享不做**：共享表意味着共享 schema 与迁移顺序，单一活动版本假设被打破。替代方案：owner App 导出 RPC 方法（`crm.customer.get`），调用方经 Rootstock 互操作层调用（权限由 T29 的 Grant 判定）。后续可考虑"只读视图快照导出到共享 Blob"。
+- **SQL 共享不做**：共享表意味着共享 schema 与迁移顺序，单一活动版本假设被打破。替代方案：owner App 导出 RPC 方法（`crm.customer.get`），调用方经 Rootstock 互操作层调用（权限由 附录 B 的 Grant 判定）。后续可考虑"只读视图快照导出到共享 Blob"。
 - 用户授权下 Host 后端/其他 App 访问某 App 的数据：一律通过该 App 的 API，而不是直接拿它的数据库绑定——保证数据所有者（App）对其数据的不变式负责。Host 管理员保留"运维通道"：导出/导入/只读查询（审计记录）。
 
 ### 3.7 Cron
@@ -283,7 +281,7 @@ interface SharedResourceAcl {
 - 存储：每租户一个 DEK（数据加密密钥），用部署级 KEK（环境变量 / KMS）信封加密；Secret 值用 DEK 做 AEAD（AES-GCM，AAD = tenant|app|name）。CF 上直接用 Worker Secret 绑定（或 Secrets Store ⚠），Rootstock 只保存元数据。
 - 注入：发布/激活时把该 App 已设置的 secrets 注入 `env`；修改值 → CF 上触发一次"同代码新配置"的部署，自部署上热更新；统一语义为"对新请求生效"。
 - 日志脱敏：Rootstock 的日志/错误回显对 secret 值做精确匹配替换（尽力而为，文档明示不可依赖）。
-- Rootstock 自身签发的凭据（例如签名 URL 密钥、App 调用 Host 后端的服务凭据）不走用户 Secrets，而由控制面管理（与 T29 协调）。
+- Rootstock 自身签发的凭据（例如签名 URL 密钥、App 调用 Host 后端的服务凭据）不走用户 Secrets，而由控制面管理（与 附录 B 协调）。
 
 ### 3.10 配额与计量
 
@@ -294,7 +292,7 @@ interface SharedResourceAcl {
 | KV | 键数、存储字节、读/写次数 | 同上 |
 | Queue | 消息数、积压深度、处理时长 | 积压超限 → send 报错；按 App 公平调度 |
 | Cron | 触发次数、最小间隔 | 清单裁决时 |
-| 全局 | 请求数、CPU ms、egress（T28） | 运行时 |
+| 全局 | 请求数、CPU ms、egress（附录 A） | 运行时 |
 
 - 计量事件写入租户级用量表（自部署 SQLite / CF Analytics Engine 或 D1），Host 经管理 API 拉取或订阅 webhook；Rootstock **只提供计量与硬限制，不做计费**。
 - 配额值来源：清单申请 → Host 裁决 → 租户默认值兜底。
@@ -343,7 +341,7 @@ interface SharedResourceAcl {
 | 前缀隔离实现 bug（键拼接、list 越界） | 跨 App/租户数据泄露 | 代理实现集中在一处、键规范化（拒绝 `..`、控制字符、长度上限）、对抗性测试（与 Graft 路径规范化同样标准） |
 | 共享物理队列的"吵闹邻居" | 其他 App 延迟 | 按 App 公平调度、积压配额、超限拒收 |
 | 自部署单机数据丢失 | 不可恢复 | 文档推荐 Litestream/定时快照到 S3；导出包 |
-| 签名 URL 让客户端直连存储，与 Graft CSP（connect-src）冲突 | 上传失败或需放宽 CSP | 默认经 Host/Rootstock 代理上传；需要直连时由 Host 在 Grant 中加入存储源到 connect-src（与 quill 的 Graft 集成部分协调） |
+| 签名 URL 让客户端直连存储，与 Graft CSP（connect-src）冲突 | 上传失败或需放宽 CSP | 默认经 Host/Rootstock 代理上传；需要直连时由 Host 在 Grant 中加入存储源到 connect-src（见附录 D） |
 | Secrets 经日志/错误泄露 | 凭据泄露 | 脱敏、禁止 App 读取他人 secrets、审计 |
 | 两套适配器语义漂移 | 可移植性名存实亡 | **同一套一致性测试套件**跑在两个后端（契约测试），发布前必须通过 |
 
@@ -378,21 +376,21 @@ interface SharedResourceAcl {
 2. **"租户"在 CF 上的映射**：所有租户共用一个 CF 账户（Rootstock 运营方），还是允许租户"自带 CF 账户"（Rootstock 作为部署工具）？后者对隔离更好但控制面更复杂。
 3. **用户级数据的平台责任**：用户请求删除个人数据（合规）时，Rootstock 是否需要提供"按 userId 清除"的钩子？建议：定义 `userDeleted` 事件投递给各 App，由 App 自行处理，平台不猜测表结构。
 4. **Host 管理员的运维通道**（只读 SQL、导出）是否默认开启？涉及 App 数据对 Host 的可见性；建议默认开启且全部审计。
-5. **客户端直连 Blob 签名 URL**：是否作为 MVP 能力？取决于与 Graft Host 代理/CSP 方案的最终设计（quill）。
+5. **客户端直连 Blob 签名 URL**：是否作为 MVP 能力？取决于与 Graft Host 代理/CSP 方案的最终设计（附录 D）。
 6. **共享资源的生命周期与计费归属**：共享 KV/Blob 的配额算在 owner App 还是租户？建议算租户。
 7. **D1 读副本 / Sessions API**（顺序一致性书签）是否暴露？MVP 不暴露，默认走主库。
 
 ---
 
-## 8. 与其他方向的接口约定（待 T28/T29 确认）
+## 8. 与其他方向的接口约定（与附录 A、B 对应）
 
 | 约定 | 对方 | 内容 |
 |---|---|---|
-| principal 传递 | T29 gale / T28 aster | 网关写 `Rootstock-Principal` 头，SDK `getPrincipal(request)`；形状见 §3.3；基础设施代理按请求句柄关联网关验证结果 |
-| 共享资源授权 | T29 gale | Grant 条目 `{ resource: "infra:<kv\|blob>:<name>", access: ["r"\|"rw"] }`；即共享资源 ACL，由 Host 经管理 API 写 |
-| Secrets 权限 | T29 gale | 仅 Host 后端（管理员）可写；App 只读自身 |
-| 绑定注入 | T28 aster | `env` 注入；物理专属资源可直通原生绑定，共享物理资源经平台 infra 服务代理；自部署全部经网关 |
-| 发布钩子 | T28 aster | 迁移在切换活动版本前执行，失败即发布失败 |
-| 事件投递 | T28 aster | 调度器 `POST /__rootstock/events/{scheduled\|queue}`，SDK 映射到 handler |
-| egress / 外部数据 | T28 aster | 大数据量需求经出站白名单访问外部服务 |
-| 直连存储与 CSP | quill | 签名 URL 源需加入 Grant 的 connect-src，或默认经 Host 代理 |
+| principal 传递 | 附录 B / 附录 A | 网关写 `Rootstock-Principal` 头，SDK `getPrincipal(request)`；形状见 §3.3；基础设施代理按请求句柄关联网关验证结果 |
+| 共享资源授权 | 附录 B | Grant 条目 `{ resource: "infra:<kv\|blob>:<name>", access: ["r"\|"rw"] }`；即共享资源 ACL，由 Host 经管理 API 写 |
+| Secrets 权限 | 附录 B | 仅 Host 后端（管理员）可写；App 只读自身 |
+| 绑定注入 | 附录 A | `env` 注入；物理专属资源可直通原生绑定，共享物理资源经平台 infra 服务代理；自部署全部经网关 |
+| 发布钩子 | 附录 A | 迁移在切换活动版本前执行，失败即发布失败 |
+| 事件投递 | 附录 A | 调度器 `POST /__rootstock/events/{scheduled\|queue}`，SDK 映射到 handler |
+| egress / 外部数据 | 附录 A | 大数据量需求经出站白名单访问外部服务 |
+| 直连存储与 CSP | 附录 D | 签名 URL 源需加入 Grant 的 connect-src，或默认经 Host 代理 |
