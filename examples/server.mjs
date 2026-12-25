@@ -65,13 +65,19 @@ async function page(req, res, url) {
   if (p.startsWith("/rs/")) return proxy(req, res, p.slice(3) + url.search);
   const rel = decodeURIComponent(p).replace(/\/$/, "/index.html").slice(1);
   if (!served.test(p) || rel.split("/").includes("..")) return res.writeHead(404).end();
-  try {
-    const body = await readFile(join(here, rel));
+  // Packages are in this directory's node_modules, or the repository's when examples is a workspace.
+  const candidates = rel.startsWith("node_modules/") ? [join(here, rel), join(here, "..", rel)] : [join(here, rel)];
+  for (const file of candidates) {
+    let body;
+    try {
+      body = await readFile(file);
+    } catch {
+      continue;
+    }
     res.writeHead(200, { "content-type": types[extname(rel)] ?? "application/octet-stream", "cache-control": "no-store" });
-    res.end(body);
-  } catch {
-    res.writeHead(404).end();
+    return res.end(body);
   }
+  res.writeHead(404).end();
 }
 
 createServer((req, res) => {

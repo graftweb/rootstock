@@ -1,12 +1,13 @@
 {
-  "name": "rootstock-examples",
+  "name": "@graftweb/rootstock-examples",
   "private": true,
   "type": "module",
   "description": "A Graft Mini App with a Rootstock backend, and a minimal host that proxies its calls",
   "scripts": {
     "dev": "rootstock dev notes",
     "host": "node server.mjs",
-    "check": "rootstock check notes"
+    "check": "rootstock check notes",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@graftweb/app": "^0.2.0",
@@ -14,12 +15,16 @@
     "@graftweb/pack": "^0.2.0",
     "@graftweb/protocol": "^0.2.0",
     "@graftweb/runtime": "^0.2.0",
-    "@graftweb/rootstock": "file:../packages/worker",
-    "@graftweb/rootstock-cli": "file:../packages/cli",
-    "@graftweb/rootstock-graft": "file:../packages/graft",
-    "@graftweb/rootstock-host": "file:../packages/host",
-    "@graftweb/rootstock-protocol": "file:../packages/protocol",
-    "@graftweb/rootstock-server": "file:../packages/server",
+    "@graftweb/rootstock": "0.0.0",
+    "@graftweb/rootstock-cli": "0.0.0",
+    "@graftweb/rootstock-graft": "0.0.0",
+    "@graftweb/rootstock-host": "0.0.0",
+    "@graftweb/rootstock-protocol": "0.0.0",
+    "@graftweb/rootstock-server": "0.0.0",
     "workerd": "^1.20261223.1"
+  },
+  "version": "0.0.0",
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
   }
 }
