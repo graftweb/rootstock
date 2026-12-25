@@ -57,3 +57,23 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **路径**：相对、`/` 分隔、无空段/`.`/`..`、无反斜杠与控制字符、NFC、≤ 512 字符（`isPackagePath()`）。目录项不计入 digest。
 - **迁移**：`<目录>/NNNN_<name>.sql`（序号至少四位，`listMigrations()`），按序号执行；`schemaVersion` = 最大序号（`schemaVersion()`），不在清单中手写。
 - **清单校验**：`validateManifest()` 解释 `manifestSchema`（随包发布为 `schema/rootstock.v1.json`）并补充 schema 表达不了的检查；CLI 的 `check` 与控制面的上传校验用同一个函数。
+
+## 5. CLI
+
+`rootstock`（`@graftweb/rootstock-cli`）的源目录约定：`rootstock.json`、Worker 入口（默认依次找 `server/index.ts`、`server/index.js`、`server/index.mjs`、`src/worker.ts`、`src/worker.js`，或 `--entry`）、各 SQL 资源的迁移目录。
+
+| 命令 | 行为 |
+|---|---|
+| `build [dir]` | esbuild 把入口打成单个 ESM 模块（`platform: neutral`，`conditions: workerd, worker, browser`，外部化 `cloudflare:*`，`compat: ["nodejs"]` 时也外部化 `node:*`，默认内联 source map），写到清单的 `main`；加上 `rootstock.json` 与迁移，打成确定性的 ZIP（按路径排序、固定时间戳），输出 `<dir>/.rootstock/<id>-<version>.rootstock` 并打印 digest |
+| `check [dir]` | 清单校验 + 构建 + 迁移 lint：`DROP TABLE/VIEW/COLUMN`、`RENAME` 警告（expand/contract），事务语句报错（每个迁移本就是一个原子 batch）；`--against <包或源目录>`：已应用的迁移被修改、删除或在其后插入更小序号时报错；`--strict` 把警告也当失败 |
+| `deploy [dir\|file]` | `PUT /v1/apps/{id}/packages/{digest}` → `POST /v1/apps/{id}/deployments`，轮询到 `active`/`failed`。`--app` 部署为别的 id（草稿），`--expect` 即 `expectedActive`。认证：静态 admin key（`Authorization: Bearer`） |
+| `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600） |
+| `dev [dir]` | `serve` + 本地租户（默认 `dev`）：用 operator key 登记租户（issuer 为本地 Host 的地址，Ed25519 密钥存于数据目录），源目录变化时重建并部署；部署后把应用申请的权限与资源全部授予，`.dev.vars`（`KEY=VALUE`）写为 secrets。本地 Host（默认 `:8788`，仅监听回环地址）：`POST /token` 签断言并换取访问令牌，`/apps/<appId>/<path>` 以默认用户转发请求 |
+
+## 6. Graft 集成
+
+`@graftweb/rootstock-graft` 以 `@graftweb/host`、`@graftweb/app` 为可选 peer 依赖，只用其公开 API。
+
+- **Host 侧** `rootstockProxy(host, { gateway, getToken, direct?, allow? })` 注册 Host 方法 `rootstock.fetch`：`azp` 只取自 `ctx.caller.appId`（非 App 调用者拒绝），`target` 缺省为调用者自身；路径解析后必须仍在 `<gateway>/<target>/` 之下；剥离 App 设置的 `Authorization`、`Cookie`、逐跳头与所有 `Rootstock-*` 头，写入 `Graft-App-Version`（`ctx.callerVersion`）。令牌按 `(azp, target, scope)` 缓存到过期前 30 s，网关返回 401 时换新令牌重试一次。响应体以 `ReadableStream` 返回，由 Graft 作为 PortStream 传给 App；请求流默认缓冲（上限 32 MiB，`streamUploads` 可改为直传）。`direct` 允许时另注册 `rootstock.token`（直连路径，Host 需为 App 放宽 `connect-src`）。
+- **App 侧** `backend(app, { target? }).fetch(path | Request, init)` 是 `app.call("host", "rootstock.fetch", …)` 的薄封装，返回标准 `Response`；`backend(app).token()` 取直连令牌。
+- **AI 描述** `describeForAI(host, { forApp, describe })` 在 `host.describeForAI()` 之后追加各后端的版本、scope、公开路径与 API（`AppDescription`，Host 经其后端调用 `GET /v1/apps/{id}/describe`）。
