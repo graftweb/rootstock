@@ -58,11 +58,14 @@ deploy)
   fi
   # The generated KEK (first deploy only) stays with the worker; staging data is disposable.
   rm -rf .rootstock
-  # Wait until the new version answers with the new operator key (404 for an unknown tenant, not 401).
-  for i in $(seq 1 30); do
+  # Wait until the new version answers with the new operator key (404 for an unknown tenant, not 401). The first
+  # answer from it is not enough: for a few seconds more, other servers of the same location still run the old version.
+  ok=0
+  for i in $(seq 1 60); do
     code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OPERATOR_KEY" "$STAGING_URL/v1/tenants/staging-probe-none")
-    [ "$code" = 404 ] && break
-    [ "$i" = 30 ] && { echo "::error::the staging worker does not accept the new operator key (last status $code)"; exit 1; }
+    if [ "$code" = 404 ]; then ok=$((ok + 1)); else ok=0; fi
+    [ "$ok" = 5 ] && break
+    [ "$i" = 60 ] && { echo "::error::the staging worker does not accept the new operator key steadily (last status $code)"; exit 1; }
     sleep 2
   done
   [ -n "$d" ] || exit 0
