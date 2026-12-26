@@ -253,6 +253,6 @@ The log is append-only and keeps the last 100 000 entries of a tenant for at mos
 | Cloudflare | Every deployment records where each SQL database and KV namespace of the app was before its migrations. `admin.restore(appId, { before: deploymentId })` brings them back to that point (up to 30 days) and redeploys the code that was active then, as a new deployment marked `restoredBefore`. Blobs, queues and secrets keep their current state. |
 | Self-hosted | `rootstock backup --data <dir> --out <new dir>` copies a data directory consistently while `serve` runs; `serve --backup-dir <dir>` does it every 24 hours (`--backup-every`, `--backup-keep`). To restore, stop `serve` and start it with the backup as `--data`. A backup holds the KEK: keep it as safe as the key itself. `admin.restore` answers `E_UNSUPPORTED` here. |
 
-`admin.export(appId)` is the portable copy of one app's data.
+`admin.export(appId)` (`rootstock export`) is the portable copy of one app's data: its databases (with the migrations they had applied), KV entries and blobs, and the names of its secrets. `rootstock import <file> --app <id>` loads such a file into an app that is not installed — the same app after an uninstall, or another app id, on this deployment or another — replacing whatever data it had; then deploy it. Deployments only run the migrations that are newer than the export. Set the secrets again: an export never holds their values.
 
 Next: [Identity and authorization](auth.md) for the rules behind all this.

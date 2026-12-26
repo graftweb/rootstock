@@ -98,6 +98,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `logs` | `GET /logs`（§8.6）：先打印最新的 `--limit`（默认 50）条，每条一行（`--json` 为条目原样）；`--follow`/`-f` 之后每秒以上次的 `cursor` 为 `after` 取新条目，网络错误时提示并继续，Ctrl-C 结束；`--type`、`--request` 过滤 |
 | `metrics` | `GET /metrics`（§8.6）：`--since`（默认 `24h`）内每 `--step`（默认 `1h`）一行：请求、4xx、5xx、平均墙钟、事件、各绑定调用、egress 次数与字节，末行合计；`--json` 为 `MetricsSeries` 原样 |
 | `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600）。`--retention-days`（或 `ROOTSTOCK_RETENTION_DAYS`）设卸载后数据的保留期（§10.9）。workerd 在看门狗下运行（见下） |
+| `export` / `import <file>` | `GET /export` 写到 `--out`（默认 `<app>.rsdata.zip`）；`import` 按 §10.8 把导出送回一个已卸载或从未部署的 App（`src/data.ts`），之后照常 `deploy` |
 | `backup` | `--data` 的一致副本写到新目录 `--out`，workerd 运行时也可以：每个 DO 的 SQLite 文件（WAL 模式）用 `VACUUM INTO` 快照，然后复制 blob 内容与数据目录里的密钥文件（§10.10）。`serve --backup-dir <dir> [--backup-every <h>] [--backup-keep <n>]` 定期备份到 `<dir>/<时间>` 并只保留最新 n 份 |
 | `dev [dir]` | `serve` + 本地租户（默认 `dev`），启动时打印管理命令所需的 `ROOTSTOCK_URL`/`ROOTSTOCK_TENANT`/`ROOTSTOCK_ADMIN_KEY`：用 operator key 登记租户（issuer 为本地 Host 的地址，Ed25519 密钥存于数据目录），源目录变化时重建并部署；部署后把应用申请的权限与资源全部授予，`.dev.vars`（`KEY=VALUE`）写为 secrets。本地 Host（默认 `:8788`，仅监听回环地址）：`POST /token` 签断言并换取访问令牌，`/apps/<appId>/<path>` 以默认用户转发请求。部署因 `E_MIGRATION_CHANGED` 失败时提示两条出路：新增迁移，或 `--reset` 重启；`--reset` 在启动 workerd 前删除数据目录中的 `do/` 与 `blobs/`（`workerdDirectories()`），密钥文件保留。dev 接管 workerd 的 stdout（`ServeOptions.onLine`）：`{"rootstock":"log",…}` 行由 `formatLogLine()` 格式化为与 `logs` 相同的一行（时间只到时分秒毫秒；源目录之外的 App 带上 App id），其余行原样输出 |
 
@@ -209,7 +210,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.7 审计（`src/audit.ts`）
 
-- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote|restore`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`data.purge`、`alerts.put|delete`、`app.resume`、`consent.put|delete`、`user.revoke`、`user.purge`、`host-scopes.put`、`policy.put`、`shared.put|delete`（`target` 为 `<type>/<name>`）、`tenant.put|delete`、`app.strike`、`canary.end`（`POST /canary`，`detail` 为部署 id 与 `outcome`）；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
+- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote|restore`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`data.purge`、`data.import`、`data.import.finish`（导入的各文件请求不记）、`alerts.put|delete`、`app.resume`、`consent.put|delete`、`user.revoke`、`user.purge`、`host-scopes.put`、`policy.put`、`shared.put|delete`（`target` 为 `<type>/<name>`）、`tenant.put|delete`、`app.strike`、`canary.end`（`POST /canary`，`detail` 为部署 id 与 `outcome`）；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
 - 条目（`AuditEntry`）：`at`、`action`、`actor`（`admin-key`；`tenant-key` 带 JWT 头的 `kid`；`operator`；`platform`，平台自己做出的变更，如熔断自动暂停 `app.suspend`，与暂停写在同一事务里，`detail` 为部署 id 与触发的阈值；金丝雀按其数字或期限结束 `canary.end`）、`appId`、`target`（secret 名、用户 id、digest、队列绑定）、`detail`（从 JSON 答复中挑出的少数字段：部署 id/版本/digest、grant revision、secret 指纹、`replayed`/`deleted`、revoke 的 `before`、租户的 issuer；从不含 secret 值）、`requestId`、`ip`（有 `CF-Connecting-IP` 时）。
 - 身份：`auth.admin(request)` 返回 `{ tenantId, actor }`，并按 Request 对象缓存（`WeakMap`），所以网关在 auth 自己的路由之后再问一次时不会重复校验 JWT（`jti` 只能用一次）。运营路径 `/v1/tenants/{t}…` 的租户取自路径，actor 为 `operator`。
 - 存储：租户的 `RegistryObject` 中的追加表 `audit`，没有修改或删除的接口；保留最近 10 万条且 ≤ 400 天，追加时修剪。写入失败只打一行错误日志，不影响已经完成的变更的答复。平台自己的变更用 `recordAudit(env, tenantId, entry)` 写入。
@@ -300,9 +301,17 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 值由 Host 经 `PUT /v1/apps/{id}/secrets/{name}`（`{ value }`，≤ 64 KiB）写入，不可读回；列表只给 `set`、`updatedAt` 与 `fingerprint`（租户密钥的 HMAC 前 6 字节，不能用来猜短 secret）。存储为 AES-256-GCM，密钥由 `ROOTSTOCK_KEK` 经 HKDF 按租户派生，AAD = 租户、App、名字，密文不能挪给别的 App 或名字。只注入清单声明了的 secrets。必需的未设置时，`preflight`（control 在迁移前调用）报 `E_SECRET_MISSING`，部署失败、活动指针不动；之后删除必需 secret 时 `appEnv` 报同一错误，App 无法加载。
 
-### 10.8 用量与导出
+### 10.8 用量、导出与导入
 
-`GET /v1/apps/{id}/usage` 汇总各私有资源的字节、对象数、读写行数、队列积压与配额（共享资源的用量见 `/v1/shared`，§10.5）。`GET /v1/apps/{id}/export` 流式生成 ZIP（不压缩、数据描述符、无 ZIP64，≤ 4 GiB）：`rootstock-export.json`、`sql/<binding>.sql`（schema 与 INSERT）、`kv/<binding>.jsonl`、`blob/<binding>/index.jsonl` 与 `files/<n>`；secrets 只有名字。各资源边读边写，不是跨资源快照；共享资源属于租户，不在 App 导出里。
+`GET /v1/apps/{id}/usage` 汇总各私有资源的字节、对象数、读写行数、队列积压与配额（共享资源的用量见 `/v1/shared`，§10.5）。`GET /v1/apps/{id}/export` 流式生成 ZIP（不压缩、数据描述符、无 ZIP64，≤ 4 GiB）：`rootstock-export.json`（`DataExport`：资源列表，SQL 资源带已执行的迁移记录）、`sql/<binding>.sql`（先表与视图，再 INSERT，最后索引与触发器，所以导入时插入行不会触发触发器）、`kv/<binding>.jsonl`、`blob/<binding>/index.jsonl` 与 `files/<n>`；secrets 只有名字。各资源边读边写，不是跨资源快照；共享资源属于租户，不在 App 导出里。
+
+导入（`src/infra/import.ts`，与导出对称）只能导入没有活动部署的 App（可以是另一个 App id，也可以从未部署过），由 CLI 的 `rootstock import` 驱动：
+
+- `POST /v1/apps/{id}/import`，体为 `rootstock-export.json`：注册表加导入锁（`imports` 表；有活动部署、进行中的部署、清除或另一个导入时 `E_CONFLICT`），把该 App 记为已知，并把导出声明的资源记入 `imported_resources`（此后清除、删除租户都覆盖它们），然后清除该 App 现有的全部数据（§10.9），`purged_at` 置为现在（schema 高水位重新计），再按导出写入各 SQL 库的迁移记录——之后的部署只执行导出之后新增的迁移，改过的迁移照常 `E_MIGRATION_CHANGED`。
+- `POST /import/sql/{binding}`、`POST /import/kv/{binding}`、`PUT /import/blob/{binding}?key=&size=&contentType=&meta=`：每个请求是导出中的一个文件（或其按语句/按行切开的一段），流式处理：SQL 用 `StatementSplitter`（`@graftweb/rootstock-protocol`，字符串、引号名、注释、`BEGIN … END`、`CASE … END` 内的 `;` 不切分）切成语句、每约 1 MiB 经 `SqlObject.exec` 执行一批（经 SQL 检查，不计配额）；KV 每约 4 MiB 一批、按键写入各自的分片，保留元数据与绝对过期时间，已过期的跳过；blob 按内容写入并提交元数据（`uploaded` 与 etag 是新的）。只接受开始时声明的资源；每个请求刷新导入锁，15 分钟没有请求即失效。
+- `POST /import/finish` 解除锁，App 可以部署。
+
+导入不是事务：失败后重新执行 `rootstock import` 即可（开始时总是先清除）。secrets 不在导出里，需要重新设置。CLI 从 ZIP 的中央目录读取条目，逐个流式读出（stored 或 deflate），SQL 与 KV 按 16 MiB 一个请求切开（落在语句或行的边界），blob 同时 4 个请求。
 
 ### 10.9 数据生命周期
 
@@ -321,5 +330,5 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.11 测试
 
-备份与恢复（§10.10）：`packages/cli/test/backup.test.ts`（WAL 中未检查点的写入、保留份数）、`packages/cli/test/backup.workerd.test.ts`（运行中持续写入时备份，另起一个 workerd 以备份为数据目录，数据、blob 与 secret 都在）；conformance 的 restore 用例在 Cloudflare 上验证恢复，在 workerd 上验证 `E_UNSUPPORTED` 且数据不变。`packages/server/test/lifecycle.workerd.test.ts` 在真实 workerd 中运行整个平台，覆盖 §10.9：按请求清除（含后来删除的绑定与磁盘上的 blob 文件）、保留期到期清除与重新部署取消、用户清除、租户级联删除（含共享资源）。`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/kv-shards.workerd.test.ts` 测分片的分布与跨页 list（含 delimiter）、跨分片配额、旧数据的移动（读、覆盖、删除不回来）与共享资源管理 API；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
+导入（§10.8）：`packages/protocol/test/sql-split.test.ts`（任意切分下语句边界不变）、`packages/cli/test/data.workerd.test.ts`（真实 workerd：导出、以小请求导入另一个 App 后部署多一个迁移的包，数据、触发器、索引、KV 元数据与过期、blob 元数据与 3 MiB 内容一致；已安装时拒绝、导入期间拒绝部署、未声明的资源拒绝、结束后拒绝，卸载后导回同一 App）。备份与恢复（§10.10）：`packages/cli/test/backup.test.ts`（WAL 中未检查点的写入、保留份数）、`packages/cli/test/backup.workerd.test.ts`（运行中持续写入时备份，另起一个 workerd 以备份为数据目录，数据、blob 与 secret 都在）；conformance 的 restore 用例在 Cloudflare 上验证恢复，在 workerd 上验证 `E_UNSUPPORTED` 且数据不变。`packages/server/test/lifecycle.workerd.test.ts` 在真实 workerd 中运行整个平台，覆盖 §10.9：按请求清除（含后来删除的绑定与磁盘上的 blob 文件）、保留期到期清除与重新部署取消、用户清除、租户级联删除（含共享资源）。`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/kv-shards.workerd.test.ts` 测分片的分布与跨页 list（含 delimiter）、跨分片配额、旧数据的移动（读、覆盖、删除不回来）与共享资源管理 API；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
 
