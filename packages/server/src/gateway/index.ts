@@ -105,7 +105,7 @@ async function dispatch(
 
   // An app's own origin: every path is the app's.
   const own = await appForHost(env, url.host, { tenantIds: () => m.auth.tenantIds(), appIds: (tenantId) => m.control.appIds(tenantId) });
-  if (own) return serveApp(request, url, m, requestId, served, limiter, address, { ...own, path: url.pathname, origin: true });
+  if (own) return serveApp(request, url, ctx, m, requestId, served, limiter, address, { ...own, path: url.pathname, origin: true });
 
   if (url.pathname === "/.well-known/jwks.json" || url.pathname.startsWith("/v1/")) {
     if (url.pathname.startsWith("/v1/") && !NOT_ADMIN.test(url.pathname)) {
@@ -142,13 +142,14 @@ async function dispatch(
   const appId = safeDecode(parts[2]!);
   const path = parts[3] ?? "/";
   if (!TENANT_ID_PATTERN.test(tenantId) || appId === undefined || !isAppId(appId)) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
-  return serveApp(request, url, m, requestId, served, limiter, address, { tenantId, appId, path, origin: false });
+  return serveApp(request, url, ctx, m, requestId, served, limiter, address, { tenantId, appId, path, origin: false });
 }
 
 /** A request to an app, on the gateway's origin (/<tenant>/<appId>/<path>) or on the app's own. */
 async function serveApp(
   request: Request,
   url: URL,
+  ctx: ExecutionContext,
   m: ReturnType<typeof compose>,
   requestId: string,
   served: { app?: Served },
