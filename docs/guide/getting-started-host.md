@@ -64,7 +64,7 @@ await admin.putPackage("com.example.notes", digest, zip);           // idempoten
 const d = await admin.deploy("com.example.notes", { digest });     // migrations, then the switch
 ```
 
-`admin.deployments(appId)`, `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
+`admin.deployments(appId)` (`{ active, deployments }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
 
 ## 5. Decide
 

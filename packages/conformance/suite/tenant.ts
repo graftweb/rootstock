@@ -43,7 +43,7 @@ export async function createTenant(target: Target): Promise<Tenant> {
     while (d.status !== "active" && d.status !== "failed") {
       if (Date.now() > until) throw new Error(`deployment ${d.id} still ${d.status}`);
       await new Promise((r) => setTimeout(r, 250));
-      d = (await admin.deployments(appId)).find((x) => x.id === d.id) ?? d;
+      d = (await admin.deployments(appId)).deployments.find((x) => x.id === d.id) ?? d;
     }
     if (d.status === "failed") throw Object.assign(new Error(`deployment failed: ${d.error?.code} ${d.error?.message}`), { code: d.error?.code });
     return d;

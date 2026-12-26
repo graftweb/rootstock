@@ -7,6 +7,7 @@ import type {
   AuthRequests,
   DeadLetter,
   Deployment,
+  DeploymentHistory,
   DeployRequest,
   HostScopes,
   QueueInfo,
@@ -83,7 +84,7 @@ export function createAdminClient(options: AdminClientOptions) {
     // packages and deployments
     putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
-    deployments: (appId: string) => json<Deployment[]>(call({ method: "GET", path: app(appId) + "/deployments" })),
+    deployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
     rollback: (appId: string, request: RollbackRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/rollback", json: request })),
     promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
     uninstall: (appId: string) => none(call({ method: "DELETE", path: app(appId) })),
