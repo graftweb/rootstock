@@ -4,7 +4,7 @@
  * the compare-and-swap the deployment state machine relies on.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { AppSuspension, AuditEntry, AuditPage, Deployment, DeploymentStatus, ErrorCode, RootstockManifest, Strike, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
+import type { AppSuspension, AuditEntry, AuditPage, Deployment, DeploymentStatus, ErrorCode, RootstockManifest, Strike, StrikeKind, Suspension, UsageAlertRule } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import type { BreakerPolicy } from "./breaker.js";
 
@@ -13,6 +13,15 @@ export const AUDIT_MAX_ENTRIES = 100_000;
 export const AUDIT_RETENTION_MS = 400 * 24 * 60 * 60 * 1000;
 
 export type NewAuditEntry = Omit<AuditEntry, "id">;
+
+/** The tenant's usage alerts as stored: the webhook's secret sealed with the KEK (base64). */
+export interface StoredUsageAlerts {
+  url: string;
+  rules: UsageAlertRule[];
+  updatedAt: number;
+  iv: string;
+  ciphertext: string;
+}
 
 export interface AuditQuery {
   limit: number;
@@ -78,12 +87,28 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
         activated_at INTEGER, error TEXT, expected_active TEXT
       );
       CREATE INDEX IF NOT EXISTS deployments_app ON deployments (app_id, created_at);
+      CREATE TABLE IF NOT EXISTS usage_alerts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, app_id TEXT, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS audit_app ON audit (app_id, seq) WHERE app_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS strikes (app_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, deployment TEXT NOT NULL, request_id TEXT, cause TEXT);
       CREATE INDEX IF NOT EXISTS strikes_app ON strikes (app_id, at);
       CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
     `);
+  }
+
+  // ---- usage alerts (observe/webhook.ts) ----
+
+  usageAlerts(): StoredUsageAlerts | null {
+    const row = this.sql.exec<Row>("SELECT value FROM usage_alerts WHERE key = 'config'").toArray()[0];
+    return row ? (JSON.parse(row.value as string) as StoredUsageAlerts) : null;
+  }
+
+  putUsageAlerts(value: StoredUsageAlerts): void {
+    this.sql.exec("INSERT OR REPLACE INTO usage_alerts VALUES ('config', ?)", JSON.stringify(value));
+  }
+
+  deleteUsageAlerts(): boolean {
+    return this.sql.exec("DELETE FROM usage_alerts WHERE key = 'config'").rowsWritten > 0;
   }
 
   // ---- audit (append only: nothing changes or deletes an entry but its age) ----

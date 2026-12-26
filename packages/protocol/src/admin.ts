@@ -32,6 +32,7 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/apps/{appId}/schedules                   ScheduleInfo[]
  *   GET    /v1/apps/{appId}/usage                       AppUsage
  *   GET    /v1/apps/{appId}/logs                        LogPage (?limit, ?after, ?before, ?type, ?requestId)
+ *   GET    /v1/apps/{appId}/metrics                     MetricsSeries (?from, ?to: epoch ms; ?step: 5m, 1h or 1d)
  *   GET    /v1/apps/{appId}/export                      a ZIP of the app's data
  *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action)
  *   PUT    /v1/users/{userId}/consents/{appId}
@@ -41,6 +42,9 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/policy                                   TenantAuthPolicy
  *   GET    /v1/host-scopes
  *   GET    /v1/policy
+ *   PUT    /v1/metrics/alerts                           UsageAlertsInput → UsageAlerts (with the signing secret when new or rotated)
+ *   GET    /v1/metrics/alerts                           UsageAlerts (never the secret)
+ *   DELETE /v1/metrics/alerts
  *   GET    /v1/apps/{appId}/grant
  *   GET    /v1/users/{userId}/consents/{appId}
  *   POST   /v1/token                                    token exchange (no admin credentials; the assertion authenticates)
@@ -353,6 +357,90 @@ export interface AuditEntry {
 }
 
 /** GET /v1/audit: oldest first; cursor is the id of the last item (the next ?after). */
+/**
+ * What the platform meters per app: requests to it (from the gateway and from other apps), with
+ * 4xx and 5xx answers and wall time to the response headers; platform events; calls of its
+ * bindings by type; its outbound fetches and their bytes (request and response bodies).
+ */
+export const METRICS = [
+  "requests",
+  "clientErrors",
+  "errors",
+  "wallMs",
+  "events",
+  "eventErrors",
+  "eventWallMs",
+  "sqlCalls",
+  "kvCalls",
+  "blobCalls",
+  "queueCalls",
+  "egressRequests",
+  "egressBytes",
+] as const;
+
+export type MetricName = (typeof METRICS)[number];
+export type MetricValues = Record<MetricName, number>;
+
+/** One step of a series: the metrics of the interval that starts at `at` (epoch ms). */
+export interface MetricsPoint extends MetricValues {
+  at: number;
+}
+
+/** GET /v1/apps/{appId}/metrics. Steps without any activity are left out. */
+export interface MetricsSeries {
+  appId: string;
+  from: number;
+  to: number;
+  stepMs: number;
+  points: MetricsPoint[];
+  totals: MetricValues;
+}
+
+/** A threshold: when an app's metric reaches it within the current UTC hour or day, the webhook is called once for that window. */
+export interface UsageAlertRule {
+  id: string;
+  /** Absent: every app of the tenant, each on its own. */
+  appId?: string;
+  metric: MetricName;
+  window: "1h" | "1d";
+  threshold: number;
+}
+
+/** PUT /v1/metrics/alerts. */
+export interface UsageAlertsInput {
+  /** https (http only for localhost); the platform POSTs UsageAlertEvent to it. */
+  url: string;
+  rules: UsageAlertRule[];
+  /** Make a new signing secret (the answer carries it once). */
+  rotateSecret?: boolean;
+}
+
+export interface UsageAlerts {
+  url: string;
+  rules: UsageAlertRule[];
+  updatedAt: number;
+  /** The signing secret, only in the answer to a PUT that created it. Store it: it is never shown again. */
+  secret?: string;
+}
+
+/**
+ * The body of a webhook call. Headers: Rootstock-Webhook-Id (the id; the same on retries) and
+ * Rootstock-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with the secret>.
+ * Any 2xx answer acknowledges it; otherwise it is retried with backoff for about a day.
+ */
+export interface UsageAlertEvent {
+  id: string;
+  type: "usage.threshold";
+  tenantId: string;
+  appId: string;
+  rule: UsageAlertRule;
+  windowStart: number;
+  windowEnd: number;
+  /** The metric's value in the window when the threshold was reached. */
+  value: number;
+  at: number;
+}
+
 export interface AuditPage {
   items: AuditEntry[];
   cursor?: string;

@@ -7,6 +7,7 @@ import { deploy } from "./deploy.js";
 import { LOGS_USAGE, runLogs } from "./logs.js";
 import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
 import { TYPES_FILE, writeTypes } from "./types.js";
+import { METRICS_USAGE, runMetrics } from "./metrics.js";
 import { CliError, formatIssues, type Issue } from "./report.js";
 
 const USAGE = `rootstock <command> [options]
@@ -35,6 +36,7 @@ Commands:
       --entry <file>
 ${MANAGE_USAGE}
 ${LOGS_USAGE}
+${METRICS_USAGE}
   serve                   Run Rootstock on workerd with a data directory
       --port <n>            Default 8787
       --host <addr>         Default 127.0.0.1
@@ -75,6 +77,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if ((MANAGE_COMMANDS as readonly string[]).includes(cmd)) return runManage(cmd as ManageCommand, rest);
   if (cmd === "logs") return runLogs(rest);
+  if (cmd === "metrics") return runMetrics(rest);
   const { values: v, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,

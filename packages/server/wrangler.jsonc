@@ -30,6 +30,10 @@
     { "tag": "v4", "new_sqlite_classes": ["QueueObject"] }
   ],
   "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }],
+  // Each metering batch as one data point (blobs: tenant, app; doubles: the METRICS of
+  // @graftweb/rootstock-protocol in order), for the operator. The usage API reads the apps' own
+  // counters, so the two count the same things.
+  "analytics_engine_datasets": [{ "binding": "METRICS", "dataset": "rootstock_usage" }],
   // Workers on Cloudflare cannot reach private networks, so granted egress may use fetch() directly.
   // Cloudflare sets cf-connecting-ip to the client's address; clients cannot set it themselves.
   "vars": { "ROOTSTOCK_EGRESS": "direct", "ROOTSTOCK_CLIENT_IP_HEADER": "cf-connecting-ip" }

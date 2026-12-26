@@ -57,6 +57,8 @@ const RULES: Rule[] = [
   ["PUT", /^\/policy$/, "policy.put"],
   ["PUT", /^\/shared\/((?:kv|blob)\/.+)$/, "shared.put", pick("quota")],
   ["DELETE", /^\/shared\/((?:kv|blob)\/.+)$/, "shared.delete", pick("deleted")],
+  ["PUT", /^\/metrics\/alerts$/, "alerts.put"],
+  ["DELETE", /^\/metrics\/alerts$/, "alerts.delete"],
   ["PUT", /^\/tenants\/[^/]+$/, "tenant.put", pick("issuer")],
   ["DELETE", /^\/tenants\/[^/]+$/, "tenant.delete"],
   ["POST", /^\/tenants\/[^/]+\/apps\/([^/]+)\/strikes$/, "app.strike"],

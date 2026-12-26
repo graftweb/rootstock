@@ -1,0 +1,24 @@
+{
+  "note": "p50s in ms on the machine below; CI fails when a run's p50 is over p50 × factor + slackMs. To update: npm run bench -w packages/conformance -- --json out.json, and copy its p50s here.",
+  "factor": 3,
+  "slackMs": 10,
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor",
+    "cores": 4,
+    "memoryGiB": 16,
+    "os": "linux 6.18.44-fc-v5705",
+    "node": "v22.24.0",
+    "workerd": "1.20261223.1"
+  },
+  "p50Ms": {
+    "cold load (first request of a new deployment)": 10.48,
+    "hot request (GET /ping)": 2.79,
+    "SQL read (one row by key)": 3.03,
+    "SQL write (UPDATE one row)": 3.05,
+    "KV put": 3.49,
+    "KV get": 2.87,
+    "blob put 1 MiB": 13.32,
+    "blob get 1 MiB": 5.45,
+    "app → app, one hop": 4.17
+  }
+}
