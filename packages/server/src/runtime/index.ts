@@ -24,14 +24,17 @@ import type { PlatformEnv, WorkerCode } from "../env.js";
 import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
 import { consoleEntries, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
-import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
+import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
 export const REQUEST_WALL_MS = 30_000;
 /** Wall-clock limit for a platform event. */
 export const EVENT_WALL_MS = 15 * 60_000;
-/** Subrequests per invocation unless the manifest asks for fewer. */
-export const DEFAULT_SUBREQUESTS = 50;
+/**
+ * Subrequests per invocation unless the manifest says otherwise. Binding calls count (on Cloudflare and in
+ * the wrapper's own count), so this leaves room for a request that reads and writes a few hundred keys.
+ */
+export const DEFAULT_SUBREQUESTS = 1000;
 /** The source field of the lines ROOTSTOCK_INFLIGHT_LOG writes (the watchdog of rootstock serve reads them). */
 export const INFLIGHT_SOURCE = "rootstock-inflight";
 /** How long the egress entrypoint trusts a copy of an app's permissions. */
@@ -74,11 +77,12 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
   function load(tenantId: string, app: ActiveApp, revision: string) {
     const { deployment, manifest } = app;
     const name = [tenantId, deployment.appId, deployment.id, revision].join("/");
+    const subrequests = manifest.limits?.subrequests ?? DEFAULT_SUBREQUESTS;
     return env.LOADER.get(name, async (): Promise<WorkerCode> => {
       const appEnv = await deps.infra.appEnv(tenantId, deployment.appId, manifest, ctx);
       return {
         compatibilityDate: manifest.compatibilityDate,
-        compatibilityFlags: manifest.compat?.includes("nodejs") ? ["nodejs_compat"] : [],
+        compatibilityFlags: manifest.compat?.includes("nodejs") ? ["nodejs_compat", WRAPPER_COMPAT_FLAG] : [WRAPPER_COMPAT_FLAG],
         mainModule: WRAPPER_MODULE,
         modules: {
           ...app.modules,
@@ -93,10 +97,11 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
             deployment: { id: deployment.id, digest: deployment.digest, version: deployment.version },
             // Values of these env keys are masked in what the worker logs.
             secrets: (manifest.secrets ?? []).map((s) => s.name),
+            subrequests,
           },
         },
         globalOutbound: exports.EgressEntrypoint!({ props: { tenantId, appId: deployment.appId } satisfies EgressProps }),
-        limits: { cpuMs: manifest.limits?.cpuMs, subRequests: manifest.limits?.subrequests ?? DEFAULT_SUBREQUESTS },
+        limits: { cpuMs: manifest.limits?.cpuMs, subRequests: subrequests },
       };
     });
   }

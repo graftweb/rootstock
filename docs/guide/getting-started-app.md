@@ -61,7 +61,7 @@ A manifest **asks**; the host **decides**. Resources, scopes for other apps, off
 | `auth.scopes` | what the backend offers; `principals` among `user`, `app`, `host`, `anonymous` (default `user`, `app`) |
 | `auth.requests` | `app`: permissions for the app's own identity; `delegate`: the most it may do for users (`app:<id>:<scope>`, `host:<scope>`, `infra:<type>:<name>#r` or `#rw`); `offline` |
 | `auth.public` | path prefixes served without credentials, such as webhooks |
-| `limits` | `cpuMs`, `subrequests` asked per request; capped by the tenant |
+| `limits` | `cpuMs`, `subrequests` asked per request; capped by the tenant. `subrequests` (default 1000) counts binding calls, `env.RS` calls and `fetch()` in one request or event, on both platforms; past it the call throws and the request fails with `E_LIMIT_EXCEEDED`. `cpuMs` is not enforced (see the security model) |
 
 `rootstock check` validates the manifest against its JSON Schema and more, and reads the worker's own source: an `env.X` that is no resource, secret or var warns (it would be undefined), and a `requireScope`/`hasScope` with a scope missing from `auth.scopes` is an error (no caller could have it). `rootstock check --against active` also compares your migrations with those of the deployed version. See [Identity and authorization](auth.md) for scopes and principals.
 

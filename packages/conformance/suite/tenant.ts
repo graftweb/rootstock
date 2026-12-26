@@ -5,9 +5,10 @@
 import { randomBytes } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { appUrl, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import { appUrl, packageDigest, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
 import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
 import { build } from "../../cli/src/build.js";
+import { writeZip } from "../../cli/src/zip.js";
 import type { Target } from "./target.js";
 
 export interface Tenant {
@@ -15,8 +16,8 @@ export interface Tenant {
   tenantId: string;
   admin: AdminClient;
   tokens: TokenClient;
-  /** Upload and deploy a fixture; resolves when the deployment is active. */
-  deploy(fixture: string, options?: { app?: string }): Promise<Deployment>;
+  /** Upload and deploy a fixture, optionally as another app (`id` rewrites the manifest's id); resolves when the deployment is active. */
+  deploy(fixture: string, options?: { app?: string; id?: string }): Promise<Deployment>;
   /** Grant an app every permission and resource its active deployment asks for. */
   grantAll(appId: string, extra?: { appPermissions?: Permission[]; delegable?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
   /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
@@ -37,11 +38,18 @@ export async function createTenant(target: Target): Promise<Tenant> {
   const admin = createAdminClient({ url: target.url, tenantId, key });
   const tokens = createTokenClient({ url: target.url, issuer, key });
 
-  async function deploy(fixture: string, options: { app?: string } = {}): Promise<Deployment> {
+  async function deploy(fixture: string, options: { app?: string; id?: string } = {}): Promise<Deployment> {
     const built = await build({ dir: fixtureDir(fixture), write: false, sourcemap: false });
-    const appId = options.app ?? built.manifest.id;
-    await admin.putPackage(appId, built.digest, built.zip as Uint8Array<ArrayBuffer>);
-    let d = await admin.deploy(appId, { digest: built.digest });
+    let { digest, zip } = built;
+    if (options.id) {
+      const files = new Map(built.files);
+      files.set("rootstock.json", new TextEncoder().encode(JSON.stringify({ ...built.manifest, id: options.id })));
+      digest = await packageDigest(files);
+      zip = writeZip(files);
+    }
+    const appId = options.app ?? options.id ?? built.manifest.id;
+    await admin.putPackage(appId, digest, zip as Uint8Array<ArrayBuffer>);
+    let d = await admin.deploy(appId, { digest });
     const until = Date.now() + 60_000;
     while (d.status !== "active" && d.status !== "failed") {
       if (Date.now() > until) throw new Error(`deployment ${d.id} still ${d.status}`);

@@ -10,6 +10,12 @@
  * collected, secret values masked, and sent to the app's log with rs.log() before the response
  * returns. A line is tagged with its request when only one request is in flight in the isolate.
  * Lines logged after the response (a streaming body, waitUntil) go with the next request.
+ *
+ * The wrapper also counts each invocation's subrequests (binding calls, env.RS calls and global
+ * fetch()) against the manifest's limits.subrequests and throws "Too many subrequests" past it, as
+ * Cloudflare's Worker Loader does: workerd enforces no subrequest limit, so without this count the
+ * limit would hold on one platform only. The count follows the invocation with AsyncLocalStorage
+ * (the nodejs_als compatibility flag); work outside any invocation (module scope) is not counted.
  */
 import { EVENTS_PATH, PRINCIPAL_HEADER, REQUEST_ID_HEADER } from "@graftweb/rootstock-protocol";
 import { MAX_CONSOLE_BATCH, MAX_MESSAGE } from "../observe/entries.js";
@@ -22,6 +28,8 @@ export const SHIM_MODULE = "__rootstock/bindings.js";
 export const WRAPPER_ENTRYPOINT = "RootstockEntry";
 /** The env key with what env.RS needs synchronously: tenantId, appId, deployment. */
 export const META_KEY = "__rootstock_meta";
+/** Compatibility flag every app worker gets: AsyncLocalStorage, for the subrequest count. */
+export const WRAPPER_COMPAT_FLAG = "nodejs_als";
 /** Messages of the platform's own limit errors (subrequests, CPU, memory), on workerd and Cloudflare. */
 export const LIMIT_ERROR = /too many subrequests|exceeded (?:its )?cpu|cpu time limit|memory limit|exceeded memory|concurrency limit exceeded/i;
 
@@ -38,6 +46,7 @@ function specifier(path: string): string {
 
 export function wrapperSource(mainModule: string): string {
   return `import { WorkerEntrypoint } from "cloudflare:workers";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as appModule from ${JSON.stringify(specifier(mainModule))};
 import { wrapEnv } from "./bindings.js";
 
@@ -97,12 +106,42 @@ async function flushLogs(rs) {
   }
 }
 
+// Subrequests of the current invocation: { n, limit }.
+const invocation = new AsyncLocalStorage();
+function count() {
+  const c = invocation.getStore();
+  if (c && ++c.n > c.limit) throw new Error("Too many subrequests: this invocation made more than " + c.limit + " (limits.subrequests)");
+}
+function counted(raw) {
+  return new Proxy(raw, {
+    get(target, key) {
+      const value = target[key];
+      if (typeof key !== "string" || key === "then" || typeof value !== "function") return value;
+      // An RPC stub's members are stubs too: call them as methods, never through .apply.
+      return (...args) => {
+        count();
+        return target[key](...args);
+      };
+    },
+  });
+}
+const platformFetch = globalThis.fetch;
+globalThis.fetch = function fetch(input, init) {
+  count();
+  return platformFetch(input, init);
+};
+function track(raw, fn) {
+  const limit = raw[META]?.subrequests;
+  return typeof limit === "number" ? invocation.run({ n: 0, limit }, fn) : fn();
+}
+
 let baseEnv;
 let resources;
 function envFor(raw, rs) {
   if (!baseEnv) {
     const copy = { ...raw };
     delete copy[META];
+    for (const name of Object.keys(raw.__rootstock_bindings ?? {})) if (copy[name]) copy[name] = counted(copy[name]);
     const wrapped = wrapEnv(copy);
     resources = wrapped.__rootstock_resources ?? raw.__rootstock_resources ?? {};
     // Short values would mask ordinary words.
@@ -119,7 +158,12 @@ function toRequest(input, init) {
 }
 
 function platform(rs, meta, resources) {
-  const fetcher = (call) => ({ fetch: (input, init) => call(toRequest(input, init)) });
+  const fetcher = (call) => ({
+    fetch: (input, init) => {
+      count();
+      return call(toRequest(input, init));
+    },
+  });
   const scope = (userId) => ({
     app: (appId, options) => fetcher((request) => rs.appFetch(String(appId), request, { as: options?.as, userId })),
     host: (options) => fetcher((request) => rs.hostFetch(request, { as: options?.as, userId })),
@@ -223,7 +267,7 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     let response;
     try {
       if (typeof app.fetch !== "function") response = errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
-      else response = await app.fetch(request, env, ctx);
+      else response = await track(this.env, () => app.fetch(request, env, ctx));
     } catch (e) {
       capture("exception", "error", [e]);
       response = failure(e, requestId);
@@ -241,7 +285,7 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     const ctx = context(this.ctx, principal);
     if (requestId) inflight.add(requestId);
     try {
-      return await dispatch(type, body, principal, env, ctx);
+      return await track(this.env, () => dispatch(type, body, principal, env, ctx));
     } catch (e) {
       capture("exception", "error", [e]);
       return failure(e, requestId);

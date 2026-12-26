@@ -29,16 +29,16 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 加载 App Worker | Worker Loader | Worker Loader，需 Workers Paid 计划。Workers for Platforms 不需要，不做第二个 `RuntimeAdapter` |
 | Blob 存储 | workerd `disk` 服务（可写目录）+ 元数据在 DO | R2 |
 | CPU 限额 | loader 的 `cpuMs` 被忽略，忙循环占住整个进程 | loader 的 `cpuMs` 实测不生效（WorkerCode、`getEntrypoint`、`load()` 与穿插 I/O 四种写法都跑完了约 2 s 的计算）；平台 Worker 自身的 `limits.cpu_ms`（实测 50）也不约束它加载的 dynamic worker |
-| 子请求限额 | 不强制，平台也无法代为计数（绑定是加载时固定的回环 stub，调用不经过按请求可数的点）：自部署没有子请求上限 | `subRequests` 生效：App 调平台入口（绑定 RPC）也计数，超出时调用方收到异常 "Too many subrequests" |
-| 并发 | 不限 | 同一个请求上下文里最多 4 个不同的 dynamic worker 同时在途（DO 内 10），第 5 个抛 "Dynamic worker concurrency limit exceeded"。每次进入平台入口是新的上下文，所以链式调用不受此限（6 层实测通过）；受限的是单个上下文内的扇出 |
+| 子请求限额 | loader 不强制；由包装模块按调用计数（见下）：绑定调用、`env.RS` 调用与全局 `fetch()`，超出时抛 "Too many subrequests" | `subRequests` 生效：App 调平台入口（绑定 RPC）也计数，超出时调用方收到异常 "Too many subrequests"；包装模块的计数同样生效，两者取先到者 |
+| 并发 | 不限 | 同一个请求上下文里最多 4 个不同的 dynamic worker 同时在途（DO 内 10），第 5 个抛 "Dynamic worker concurrency limit exceeded"（probe 实测）。Rootstock 的每次 App 调用（网关请求、`env.RS.app()`、事件）都是进入平台入口的新上下文，每个上下文只加载一个 dynamic worker，所以链式调用（6 层实测通过）与扇出（一个请求里同时调 8 个不同 App、各挂起 1 s，实测全部并发成功）都不受此限 |
 | 计费 | — | 按每日唯一的 (名字, 代码) 计数：名字含部署 id，不用 `load()` 或随机名字 |
 | 部署 | `rootstock serve` | `packages/server/scripts/deploy-cloudflare.mjs`（wrangler，同一个 `dist/worker.js`） |
 
 由此：
 
 - **CPU 兜底**：两端都没有可用的 CPU 硬上限（loader 的 `cpuMs` 与平台 Worker 的 `cpu_ms` 都不约束 App）。网关对每次 App 调用设墙钟超时，超时返回 `E_LIMIT_EXCEEDED` 并不再等待（§8.4）；自部署另需进程级看门狗（忙循环会阻塞同一线程上的其他请求）。
-- **子请求**：清单的 `limits.subrequests` 映射到 loader 的 `subRequests`；Cloudflare 上 RPC 绑定调用也计入，取值要留出绑定调用的余量；workerd 上不生效（见上表）。
-- **扇出**：一个 App 请求里并行调用多个不同 App（`Promise.all` 多个 `env.RS.app()`）在 Cloudflare 上最多 4 个同时在途；chain 上限 4 跳与此无关。
+- **子请求**：清单的 `limits.subrequests`（缺省 1000，`DEFAULT_SUBREQUESTS`：绑定调用也计数，缺省值给一次请求读写几百个键留出余量）映射到 loader 的 `subRequests`。workerd 不执行 loader 的这项限额，所以包装模块（`runtime/wrapper.ts`）自己按调用计数：每次调用（请求、cron、队列批次）在 `AsyncLocalStorage`（每个 App Worker 都加 `nodejs_als` 兼容标志）里有一个计数器，绑定 stub 的每次方法调用、`env.RS` 的每次 `fetch` 与全局 `fetch()` 各计 1，超过上限即抛 "Too many subrequests"，网关映射为 `E_LIMIT_EXCEEDED`。这是近似值：App 在模块顶层保存的 `fetch` 引用、调用之外（模块初始化）的子请求不计入；Cloudflare 上 loader 的计数仍然生效。
+- **扇出**：一个 App 请求里并行调用多个不同 App（`Promise.all` 多个 `env.RS.app()`）两端都不受 dynamic worker 并发上限影响（见上表）；chain 上限 4 跳是 Rootstock 自己的规则。conformance 的扇出项同时调 8 个 App 防止回归。
 
 **Cloudflare 上的升级约定**（`wrangler.jsonc`、`scripts/deploy-cloudflare.mjs`）：
 
@@ -128,7 +128,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 **公开路径**：无凭据且路径落在 `auth.public` 的某个前缀下，且 Grant 的 `appPermissions` 有 `{ resource: "public:<prefix>", access: ["anonymous"] }` 时得到 `kind: "anonymous"`、`scopes: []`。前缀以 `/` 结尾按字符串前缀，否则按路径段（`/status` 匹配 `/status` 与 `/status/x`，不匹配 `/statusx`）。带了凭据的请求总是按凭据认证。
 
-**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（Cloudflare 的 dynamic worker 并发限制只针对单个上下文内的扇出，不影响链深，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
+**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（Cloudflare 的 dynamic worker 并发限制按上下文计，而每次 App 调用都是新的上下文，所以既不影响链深也不影响扇出，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
 
 **appPrincipal**（cron、queue 等平台事件）：`kind: "app"`，`scopes: ["*"]`——App 对自己的后端不受限。
 
@@ -163,7 +163,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.3 运行时
 
-- 加载：`LOADER.get("<tenant>/<appId>/<deploymentId>/<envRevision>", …)`，冷加载时才调用 `infra.appEnv`。模块 = 包内 `.js/.mjs`（文本）、`.json`（`{ json }`）、`.wasm`（`{ wasm }`），加上平台的 `__rootstock/main.js`（包装模块，为 mainModule）与 `__rootstock/bindings.js`（infra 的 `BINDINGS_SHIM_SOURCE`，导出 `wrapEnv`）。App 看到的 env 中不含 `__rootstock_` 开头的平台内部键。`compat: ["nodejs"]` → `nodejs_compat`。`globalOutbound` = `EgressEntrypoint`（props 固定 tenant、app）。`limits`：`subRequests` 默认 50（清单可要求更少），`cpuMs` 照传但不生效。
+- 加载：`LOADER.get("<tenant>/<appId>/<deploymentId>/<envRevision>", …)`，冷加载时才调用 `infra.appEnv`。模块 = 包内 `.js/.mjs`（文本）、`.json`（`{ json }`）、`.wasm`（`{ wasm }`），加上平台的 `__rootstock/main.js`（包装模块，为 mainModule）与 `__rootstock/bindings.js`（infra 的 `BINDINGS_SHIM_SOURCE`，导出 `wrapEnv`）。App 看到的 env 中不含 `__rootstock_` 开头的平台内部键。兼容标志：总有 `nodejs_als`（包装模块的子请求计数用，§1）；`compat: ["nodejs"]` 另加 `nodejs_compat`。`globalOutbound` = `EgressEntrypoint`（props 固定 tenant、app）。`limits`：`subRequests` 取清单的 `limits.subrequests`，缺省 1000，同一个值也交给包装模块计数；`cpuMs` 照传但不生效。
 - 调用：网关（或 `env.RS.app`、事件）调用包装模块导出的 `RootstockEntry.handle(request, rs)`，`rs` = `ctx.exports.PlatformEntrypoint({ props: { tenantId, appId, deployment, principal, exp } })`。包装模块：`env = wrapEnv(原始 env)`（每个 isolate 一次）加上 `env.RS`（同步字段 `tenantId/appId/deployment/resources`，`app()/host()/asUser()` 委托给 `rs`）；`ctx` 带 `principal` 与 `waitUntil`；`handle()` 只服务请求，路径在事件前缀下一律 404；平台事件走单独的 RPC 方法 `RootstockEntry.event(type, body, principal, rs)`，只有事件入口调用它：App 导出了 `scheduled`/`queue` 时调用它们，否则以 `POST /__rootstock/events/<type>` 交给 `fetch`。因此任何请求（无论路径如何编码）都到不了 `scheduled()`/`queue()`；未捕获的异常 → 500 `E_INTERNAL`，`detail.cause` 为异常消息（供自我修正）；带 `toResponse()` 的错误（SDK 的 `RootstockError`）按其响应返回。
 - `env.RS` stub 在该请求的墙钟上限（请求 30 s、事件 15 min）后拒绝调用，留到请求之外（`waitUntil`、全局变量）不能延长调用方的委托。
 - `PlatformEntrypoint.appFetch`：目标的活动部署 → `auth.delegate`（默认传播用户委托、`{ as: "app" }`、`asUser`）→ 同一 `runtime.invoke`，请求 id 沿用；URL 的构造与事件路径检查同网关；转发时去掉 `Authorization`、`Cookie`、`Rootstock-*`。`hostFetch`：`auth.hostToken` → `Authorization: Bearer` 发往租户的 `hostUrl` + 路径。
@@ -202,7 +202,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
-- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、批量（`maxWaitMs` 后投递不满的批、攒满即投）与积压告警（`alerting`、usage、`alert` 日志）、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）。
+- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、批量（`maxWaitMs` 后投递不满的批、攒满即投）与积压告警（`alerting`、usage、`alert` 日志）、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、扇出（同时调 8 个不同 App）、子请求限额的 `E_LIMIT_EXCEEDED`（两端都测）、墙钟超时的 `E_LIMIT_EXCEEDED`（只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
 - **Cloudflare staging**（`.github/workflows/cloudflare-conformance.yml`，每晚与手动触发）：用仓库 secrets `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 把当前提交部署为 `rootstock-staging`，每次运行换一个新的 operator key（`ROOTSTOCK_OPERATOR_KEY` 环境变量交给部署脚本），以 `CONFORMANCE_SLOW=1` 跑远端 suite。suite 把登记的租户 id 追加到 `CONFORMANCE_TENANT_LOG`，最后一步无论成败都按该文件删除这些租户。staging 地址默认是 `https://rootstock-staging.<账户子域>.workers.dev`，可用仓库变量 `ROOTSTOCK_STAGING_URL` 覆盖。
 - **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 40/s 节流以避开网关的每调用方限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：

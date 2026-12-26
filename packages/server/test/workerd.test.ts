@@ -40,6 +40,15 @@ export default {
       }
       case "/call":
         return env.RS.app(url.searchParams.get("app")).fetch(url.searchParams.get("path") ?? "/whoami?from=call", url.searchParams.get("path") ? { method: "POST", body: JSON.stringify({ queue: "JOBS", messages: [] }) } : undefined);
+      case "/many": {
+        // n subrequests: global fetch() and env.RS calls, alternating.
+        const n = Number(url.searchParams.get("n"));
+        for (let i = 0; i < n; i++) {
+          const r = i % 2 ? await env.RS.app("com.acme.missing").fetch("/") : await fetch("https://example.com/");
+          await r.body?.cancel();
+        }
+        return new Response("made " + n);
+      }
       case "/throw":
         throw new Error("boom");
       case "/limit":
@@ -64,8 +73,9 @@ export default {
 };
 `;
 
-async function pkg(version: string, extra: Record<string, string> = {}) {
+async function pkg(version: string, extra: Record<string, string> = {}, more: Record<string, unknown> = {}) {
   const manifest = {
+    ...more,
     rootstock: 1,
     id: "com.acme.hello",
     version,
@@ -408,5 +418,18 @@ describe("gateway, control and runtime on workerd", () => {
     expect((await admin("/v1/apps/com.acme.hello", { method: "DELETE" })).status).toBe(204);
     await new Promise((r) => setTimeout(r, 1100));
     expect((await fetch(base + "/acme/com.acme.hello/x", { headers: { authorization: "Bearer " + ADMIN } })).status).toBe(503);
+  });
+
+  it("counts an invocation's subrequests against limits.subrequests, as Cloudflare does", async () => {
+    const p = await pkg("5.0.0", {}, { limits: { subrequests: 4 } });
+    expect((await admin("/v1/apps/com.acme.hello/packages/" + p.digest, { method: "PUT", body: p.zip, headers: { "content-type": "application/vnd.rootstock.package+zip" } })).status).toBe(201);
+    const dep = await admin("/v1/apps/com.acme.hello/deployments", { method: "POST", body: JSON.stringify({ digest: p.digest }) });
+    expect(((await dep.json()) as { status: string }).status).toBe("active");
+    const auth = { headers: { authorization: "Bearer " + ADMIN } };
+    // Each request has its own count.
+    for (let i = 0; i < 2; i++) expect(await (await fetch(base + "/acme/com.acme.hello/many?n=4", auth)).text()).toBe("made 4");
+    const over = await fetch(base + "/acme/com.acme.hello/many?n=5", auth);
+    expect(over.status).toBe(503);
+    expect(((await over.json()) as { error: { code: string } }).error.code).toBe("E_LIMIT_EXCEEDED");
   });
 });

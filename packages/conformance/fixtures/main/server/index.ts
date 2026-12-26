@@ -165,6 +165,21 @@ export default {
       if (!r.ok) throw r;
       return r.json();
     });
+    // Fan-out: one request calls several apps at once.
+    if (path === "/fanout" && method === "POST") {
+      const { apps } = (await request.json()) as { apps: string[] };
+      const results = await Promise.all(
+        apps.map(async (id) => {
+          try {
+            const r = await env.RS.app(id, { as: "app" }).fetch("/whoami?hold=1000");
+            return r.ok ? { ok: true, appId: ((await r.json()) as Principal).appId } : { ok: false, code: await codeOf(r) };
+          } catch (e) {
+            return { ok: false, code: await codeOf(e), message: String((e as Error).message ?? e) };
+          }
+        }),
+      );
+      return json({ ok: true, value: results });
+    }
 
     // Limits
     // Uncaught on purpose: the platform turns its own limit error into E_LIMIT_EXCEEDED.
