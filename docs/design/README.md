@@ -123,7 +123,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **数据目录兼容**：各进程共用 `<data>/do`（每个命名空间在自己的 `uniqueKey` 子目录，各进程持有的命名空间不相交）与 `<data>/blobs`（内容 id 随机），与单进程同一布局，两种方式可以来回切换。
 - **看门狗**：每个进程各自一个看门狗，只重启卡住的那个；事件多一个 `process` 字段。工作进程只探测 `GET /`（不探测 JWKS，否则控制进程卡住时会连带重启所有工作进程）；控制与 SQL 进程探测 health socket 上的 `GET /health`（对其每个命名空间的一个保留名对象做一次只读调用）。启动顺序：控制、SQL、各工作进程；任一进程的看门狗放弃时整体退出。
 - **归因**：工作进程沿用在途日志。控制与 SQL 进程对每次转发来的调用写同样的 start/end 行，租户与 App 从对象名（`app:`、`appstate:`、`logs:` 开头）解析，没有部署 id（strike 缺省计到活动部署）、`kind` 为 `sql.query` 这样的「命名空间.方法」。无界查询卡住 SQL 进程时，它最后开始的调用就是肇事者；strike 经任一可达的工作进程的 operator API 记入。
-- **一致性**：熔断与全局限流在控制进程的 DO 里，跨工作进程一致；指针、权限缓存与每调用方的限流桶在各工作进程的 isolate 里（≤1 s、5 s，与 Cloudflare 多 isolate 相同；每调用方最多 N 倍）。
+- **一致性**：熔断与全局限流在控制进程的 DO 里，跨工作进程一致；指针、权限、租户 auth 上下文与 KV 读缓存以及每调用方的限流桶在各工作进程的 isolate 里（≤1 s、5 s、`ROOTSTOCK_AUTH_CACHE_MS`、2 s，与 Cloudflare 多 isolate 相同；每调用方最多 N 倍）。
 - **隔离到哪一步**：死循环只卡住它所在的工作进程（N>1 时其他工作进程照常服务，包括它们的 SQL 与 KV）；无界查询只卡住 SQL 进程（KV、令牌交换、管理 API 照常，所有 App 的 SQL 暂停直到重启）。SQL 进程内仍是所有租户共用一个线程；按租户把 SQL 分到多个进程留待以后。
 - 测试：server `test/split.test.ts`（对象代理、对象名归属、拓扑配置）；cli `test/split.workerd.test.ts`（真实 workerd：两个工作进程时一个被死循环卡住，另一个继续为其他租户读写 SQL 与 KV，被卡住的那个被重启并归因；无界递归 CTE 卡住 SQL 进程时 KV、令牌与管理 API 照常，SQL 进程被重启、归因，第二次后 App 被暂停）；conformance `CONFORMANCE_TOPOLOGY=split`（控制 + SQL + 两个工作进程，前面一个轮转代理，整套 suite）。
 
