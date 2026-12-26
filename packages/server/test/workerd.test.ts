@@ -381,6 +381,38 @@ describe("gateway, control and runtime on workerd", () => {
     }
   });
 
+  it("lets the tenant set an app's rate limits within the operator's ceiling", async () => {
+    const limits = "/v1/apps/com.acme.hello/rate-limits";
+    const ceiling = base + "/v1/tenants/acme/apps/com.acme.hello/rate-limit-ceiling";
+    const operator = (method: string, body?: unknown) =>
+      fetch(ceiling, { method, headers: { authorization: "Bearer " + OPERATOR, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    expect(await (await admin(limits)).json()).toMatchObject({ appId: "com.acme.hello", overrides: {}, limits: { app: { ratePerSecond: 100, burst: 200 } }, ceiling: { app: { ratePerSecond: 100, burst: 200 } } });
+    // Above the platform's ceiling (by default, its limits) until the operator raises it for the app.
+    const above = await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 300, burst: 600 } }) });
+    expect(above.status).toBe(400);
+    expect(await above.json()).toMatchObject({ error: { code: "E_INVALID_REQUEST", detail: { name: "app", ceiling: { ratePerSecond: 100, burst: 200 } } } });
+    expect((await operator("PUT", { app: { ratePerSecond: 1000, burst: 2000 } })).status).toBe(200);
+    expect(await (await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 300, burst: 600 } }) })).json()).toMatchObject({ limits: { app: { ratePerSecond: 300, burst: 600 } } });
+    // Lower than the default: the app's total takes effect at once.
+    expect((await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 1, burst: 2 } }) })).status).toBe(200);
+    const statuses = [];
+    for (let i = 0; i < 3; i++) statuses.push((await asHost("/acme/com.acme.hello/")).status);
+    expect(statuses).toEqual([200, 200, 429]);
+    expect((await admin(limits, { method: "PUT", body: JSON.stringify({ token: { ratePerSecond: 1, burst: 1 } }) })).status).toBe(400);
+    expect(await (await admin(limits, { method: "DELETE" })).json()).toMatchObject({ overrides: {}, limits: { app: { ratePerSecond: 100, burst: 200 } }, ceiling: { app: { ratePerSecond: 1000, burst: 2000 } } });
+    expect(await (await operator("DELETE")).json()).toMatchObject({ ceiling: { app: { ratePerSecond: 100, burst: 200 } } });
+    expect((await admin("/v1/apps/com.acme.never/rate-limits")).status).toBe(404);
+    const audit = (await (await admin("/v1/audit?appId=com.acme.hello")).json()) as { items: { action: string; actor: { kind: string } }[] };
+    expect(audit.items.filter((e) => e.action.startsWith("rate-limits.")).map((e) => e.action + " " + e.actor.kind)).toEqual([
+      "rate-limits.ceiling.put operator",
+      "rate-limits.put admin-key",
+      "rate-limits.put admin-key",
+      "rate-limits.delete admin-key",
+      "rate-limits.ceiling.delete operator",
+    ]);
+    await new Promise((r) => setTimeout(r, 100));
+  });
+
   it("serves an app on its own origin: every path, __Host- cookies, no sandbox", async () => {
     const host = (await appOriginKey("acme", "com.acme.hello")) + ".localhost";
     // An admin JWT is single use.

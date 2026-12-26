@@ -52,6 +52,8 @@ const APP_RULES: Rule[] = [
   ["POST", /^\/import$/, "data.import"],
   ["POST", /^\/import\/finish$/, "data.import.finish"],
   ["DELETE", /^\/suspension$/, "app.resume"],
+  ["PUT", /^\/rate-limits$/, "rate-limits.put", pick("limits")],
+  ["DELETE", /^\/rate-limits$/, "rate-limits.delete"],
   ["POST", /^\/canary$/, "canary.end", (body) => ({ deployment: body.id, outcome: (body.canary as { outcome?: string } | undefined)?.outcome })],
 ];
 
@@ -70,7 +72,12 @@ const RULES: Rule[] = [
   ["PUT", /^\/tenants\/[^/]+$/, "tenant.put", pick("issuer")],
   ["DELETE", /^\/tenants\/[^/]+$/, "tenant.delete"],
   ["POST", /^\/tenants\/[^/]+\/apps\/([^/]+)\/strikes$/, "app.strike"],
+  ["PUT", /^\/tenants\/[^/]+\/apps\/([^/]+)\/rate-limit-ceiling$/, "rate-limits.ceiling.put", pick("ceiling")],
+  ["DELETE", /^\/tenants\/[^/]+\/apps\/([^/]+)\/rate-limit-ceiling$/, "rate-limits.ceiling.delete"],
 ];
+
+/** Operator actions on one app: group 1 of their pattern is the app, not a target. */
+const OPERATOR_APP_ACTIONS = new Set(["app.strike", "rate-limits.ceiling.put", "rate-limits.ceiling.delete"]);
 
 /** Requests that change nothing, or are not the tenant's administration. */
 const NOT_AUDITED = new Set(["/v1/token", "/v1/audit"]);
@@ -92,8 +99,9 @@ export function auditRoute(method: string, pathname: string): AuditRoute | undef
     for (const [verb, pattern, action, detail] of RULES) {
       const m = method === verb ? pattern.exec(pathname.slice(3)) : null;
       if (!m) continue;
-      const appId = action === "app.strike" ? safeDecode(m[1]!) : m[2] !== undefined ? safeDecode(m[2]) : undefined;
-      return route(action, appId, action === "app.strike" ? undefined : m[1], detail);
+      const onApp = OPERATOR_APP_ACTIONS.has(action);
+      const appId = onApp ? safeDecode(m[1]!) : m[2] !== undefined ? safeDecode(m[2]) : undefined;
+      return route(action, appId, onApp ? undefined : m[1], detail);
     }
   }
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return undefined;

@@ -207,7 +207,10 @@ canary (`rootstock deploy --canary`) that rolls itself back.
 | Request body; package upload | 100 MB; 10 MB | — |
 | Log; metrics | 5000 entries, 7 days; 35 days of 5-minute and 400 days of daily buckets | — |
 
-For example, `ROOTSTOCK_RATE_LIMITS='{"app":{"rate":500,"burst":1000}}'` for a deployment with busy apps. A
+For example, `ROOTSTOCK_RATE_LIMITS='{"app":{"rate":500,"burst":1000}}'` for a deployment with busy apps. For
+one busy app instead, raise its ceiling with `PUT /v1/tenants/{t}/apps/{a}/rate-limit-ceiling` (operator key,
+`{ "app": { "ratePerSecond": 1000, "burst": 2000 } }`); its tenant then sets the app's own limits up to it with
+`PUT /v1/apps/{a}/rate-limits`. A `"ceiling"` key in `ROOTSTOCK_RATE_LIMITS` raises the ceiling of every app. A
 rate-limited answer (`429 E_RATE_LIMITED`) names its bucket in `detail.limit`, which tells whether to raise a limit
 or to talk to a tenant. Global buckets are exact on both platforms. Per-caller buckets are exact on one worker process, while
 with `--workers N`, and on Cloudflare with N isolates, a caller can get up to N times its share ([design §8.1](../design/en/README.md)).

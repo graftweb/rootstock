@@ -101,6 +101,17 @@ export interface AppOriginTemplate {
     port: string;
 }
 
+export type AppRateLimitName = "app" | "anonymous" | "caller" | "anonymousCaller";
+
+export type AppRateLimitSettings = Partial<Record<AppRateLimitName, RateLimit>>;
+
+export interface AppRateLimits {
+    appId: string;
+    limits: Record<AppRateLimitName, RateLimit>;
+    overrides: AppRateLimitSettings;
+    ceiling: Record<AppRateLimitName, RateLimit>;
+}
+
 export interface AppSuspension {
     appId: string;
     suspended: Suspension | null;
@@ -716,6 +727,11 @@ export interface QueueMessage<T = unknown> {
 export declare const REQUEST_ID_HEADER = "Rootstock-Request-Id";
 
 export declare const RESERVED_HEADER_PREFIX = "rootstock-";
+
+export interface RateLimit {
+    ratePerSecond: number;
+    burst: number;
+}
 
 export interface RequestLogEntry extends LogEntryBase {
     type: "request";

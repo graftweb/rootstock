@@ -297,7 +297,7 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       };
       const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: app.manifest }, options);
       served.entry.principal = principal.kind;
-      await createLimiter(this.env).app(props.tenantId, appId, principal);
+      await createLimiter(this.env).app(props.tenantId, appId, principal, undefined, app.rateLimits);
       const forwarded = new Request(target, {
         method: request.method,
         headers: cleanHeaders(request.headers),

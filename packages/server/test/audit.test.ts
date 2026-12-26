@@ -34,6 +34,10 @@ describe("audit routes", () => {
       ["PUT", "/v1/tenants/acme", { action: "tenant.put" }],
       ["DELETE", "/v1/tenants/acme", { action: "tenant.delete" }],
       ["POST", "/v1/tenants/acme/apps/com.acme.a/strikes", { action: "app.strike", appId: "com.acme.a" }],
+      ["PUT", "/v1/apps/com.acme.a/rate-limits", { action: "rate-limits.put", appId: "com.acme.a" }],
+      ["DELETE", "/v1/apps/com.acme.a/rate-limits", { action: "rate-limits.delete", appId: "com.acme.a" }],
+      ["PUT", "/v1/tenants/acme/apps/com.acme.a/rate-limit-ceiling", { action: "rate-limits.ceiling.put", appId: "com.acme.a" }],
+      ["DELETE", "/v1/tenants/acme/apps/com.acme.a/rate-limit-ceiling", { action: "rate-limits.ceiling.delete", appId: "com.acme.a" }],
     ];
     for (const [method, path, expected] of cases) {
       const r = auditRoute(method, path);

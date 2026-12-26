@@ -230,7 +230,7 @@ async function serveApp(
     ? { tenantId, kind: "anonymous", scopes: [], requestId }
     : await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
   log.principal = principal.kind;
-  await limiter.app(tenantId, appId, principal, address);
+  await limiter.app(tenantId, appId, principal, address, app.rateLimits);
 
   // The app sees its own path, without credentials or platform headers; on its own origin, its __Host- cookies.
   const headers = new Headers(inbound);

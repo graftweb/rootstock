@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 import { RootstockError } from "@graftweb/rootstock-protocol";
-import { Buckets, DEFAULT_RATE_LIMITS, Leases, addressKey, callerKey, clientAddress, clientIp, countsAsFailure, createLimiter, leaseSize, rateLimits, type LeaseSource, type RateLimit } from "../src/ratelimit.js";
+import {
+  Buckets,
+  DEFAULT_RATE_LIMITS,
+  Leases,
+  addressKey,
+  appLimits,
+  callerKey,
+  checkWithinCeiling,
+  clientAddress,
+  clientIp,
+  countsAsFailure,
+  createLimiter,
+  describeAppLimits,
+  leaseSize,
+  parseAppLimitSettings,
+  rateLimits,
+  type LeaseSource,
+  type RateLimit,
+} from "../src/ratelimit.js";
 
 /** A RateLimitObject in memory, counting the calls it gets. */
 function source(now: () => number): LeaseSource & { calls: number; fail: boolean } {
@@ -165,6 +183,44 @@ describe("limits", () => {
     expect(() => rateLimits('{"apps":{"rate":5,"burst":10}}')).toThrow(/unknown limit apps/);
     expect(() => rateLimits('{"app":{"rate":0,"burst":10}}')).toThrow(/positive rate/);
     expect(() => rateLimits("nope")).toThrow(/not JSON/);
+  });
+});
+
+describe("an app's own limits", () => {
+  const env = { ROOTSTOCK_RATE_LIMITS: '{"app":{"rate":100,"burst":200},"ceiling":{"app":{"rate":500,"burst":1000}}}' };
+
+  it("apply where the app has them, within its ceiling", () => {
+    expect(appLimits(env, undefined).app).toEqual({ rate: 100, burst: 200 });
+    expect(appLimits(env, { overrides: { app: { rate: 300, burst: 600 } } }).app).toEqual({ rate: 300, burst: 600 });
+    // A ceiling lowered after the limits were set still bounds them.
+    expect(appLimits(env, { overrides: { app: { rate: 300, burst: 600 } }, ceiling: { app: { rate: 200, burst: 400 } } }).app).toEqual({ rate: 200, burst: 400 });
+    expect(appLimits(env, { overrides: { app: { rate: 10, burst: 20 } } }).caller).toEqual(DEFAULT_RATE_LIMITS.caller);
+  });
+
+  it("have a ceiling: ROOTSTOCK_RATE_LIMITS's, else the limits themselves, unless the operator set one for the app", () => {
+    expect(describeAppLimits(env, "a.b", undefined)).toMatchObject({ appId: "a.b", overrides: {}, ceiling: { app: { ratePerSecond: 500, burst: 1000 }, caller: { ratePerSecond: 50, burst: 100 } } });
+    expect(describeAppLimits(env, "a.b", { ceiling: { app: { rate: 2000, burst: 4000 } } }).ceiling.app).toEqual({ ratePerSecond: 2000, burst: 4000 });
+    expect(() => checkWithinCeiling(env, undefined, { app: { rate: 600, burst: 100 } })).toThrow(expect.objectContaining({ code: "E_INVALID_REQUEST", detail: { name: "app", limit: { ratePerSecond: 600, burst: 100 }, ceiling: { ratePerSecond: 500, burst: 1000 } } }));
+    expect(() => checkWithinCeiling(env, undefined, { caller: { rate: 51, burst: 100 } })).toThrow(/above the app's ceiling/);
+    expect(() => checkWithinCeiling(env, { ceiling: { app: { rate: 2000, burst: 4000 } } }, { app: { rate: 600, burst: 1200 } })).not.toThrow();
+  });
+
+  it("are checked: only the four app limits, each with a positive ratePerSecond and burst", () => {
+    expect(parseAppLimitSettings({ anonymous: { ratePerSecond: 1, burst: 2 } })).toEqual({ anonymous: { rate: 1, burst: 2 } });
+    expect(() => parseAppLimitSettings({ token: { ratePerSecond: 1, burst: 2 } })).toThrow(/unknown limit token/);
+    expect(() => parseAppLimitSettings({ app: { ratePerSecond: -1, burst: 2 } })).toThrow(/positive ratePerSecond/);
+    expect(() => parseAppLimitSettings({ app: { rate: 1, burst: 2 } })).toThrow(/positive ratePerSecond/);
+    expect(() => parseAppLimitSettings([])).toThrow(/object/);
+    expect(() => rateLimits('{"ceiling":{"admin":{"rate":1,"burst":1}}}')).toThrow(/ceiling: unknown limit admin/);
+  });
+
+  it("are what the limiter counts", async () => {
+    const limiter = createLimiter({});
+    const t = "own-" + Math.random().toString(36).slice(2);
+    const own = { overrides: { app: { rate: 1, burst: 2 } } };
+    await limiter.app(t, "a.b", { kind: "host" }, undefined, own);
+    await limiter.app(t, "a.b", { kind: "host" }, undefined, own);
+    await expect(limiter.app(t, "a.b", { kind: "host" }, undefined, own)).rejects.toMatchObject({ code: "E_RATE_LIMITED", detail: { limit: "app" } });
   });
 });
 
