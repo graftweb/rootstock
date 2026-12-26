@@ -12,17 +12,21 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { packageDigest, type AuditEntry, type Deployment, type DeploymentHistory, type LogPage } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
+import { hostCredentials } from "./helpers/host-jwt.js";
 import { storedZip } from "./helpers/zip.js";
 
 const ADMIN = "test-admin-key";
+const OPERATOR = "test-operator-key";
 const APP = "com.acme.safe";
 let dir: string;
 let child: ChildProcess;
 let base: string;
+let hostAuth: () => Promise<Record<string, string>>;
 
 const admin = (path: string, init: RequestInit = {}) =>
   fetch(base + path, { ...init, headers: { authorization: "Bearer " + ADMIN, "content-type": "application/json", ...(init.headers as Record<string, string>) } });
-const call = (path = "/") => fetch(base + "/acme/" + APP + path, { headers: { authorization: "Bearer " + ADMIN } });
+/** A request to the app as the host (a fresh admin JWT: static keys only open /v1). */
+const call = async (path = "/") => fetch(base + "/acme/" + APP + path, { headers: await hostAuth() });
 const history = async () => (await (await admin("/v1/apps/" + APP + "/deployments")).json()) as DeploymentHistory;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,17 +64,14 @@ beforeAll(async () => {
   execFileSync(process.execPath, [fileURLToPath(new URL("../scripts/bundle.mjs", import.meta.url)), script], { stdio: "inherit" });
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = "http://127.0.0.1:" + port;
-  const config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, operatorKey: "op", workerScript: script, configDir: dir });
+  const config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, operatorKey: OPERATOR, workerScript: script, configDir: dir });
   for (const d of workerdDirectories({ dataDir: dir })) await mkdir(d, { recursive: true });
   await writeFile(join(dir, "workerd.capnp"), config);
   const workerd = "workerd";
   const bin = ((await import(workerd)) as { default: string }).default;
   child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "ignore", "inherit"] });
-  for (let i = 0; i < 100; i++) {
-    if (await fetch(base + "/").then((r) => r.ok, () => false)) return;
-    await sleep(100);
-  }
-  throw new Error("workerd did not start");
+  for (let i = 0; i < 100 && !(await fetch(base + "/").then((r) => r.ok, () => false)); i++) await sleep(100);
+  hostAuth = await hostCredentials(base, OPERATOR, "acme");
 }, 30_000);
 
 afterAll(async () => {
