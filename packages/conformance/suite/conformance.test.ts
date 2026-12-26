@@ -275,6 +275,23 @@ describe("app to app", () => {
     const p = await eventually(() => outcome<Principal>(t.call(MAIN, "/peer/as-app")), (o) => o.ok, 10_000);
     expect(p).toMatchObject({ ok: true, value: { kind: "app", appId: MAIN, scopes: ["peer.read"] } });
   });
+
+  // Cloudflare runs at most 4 distinct dynamic workers at once in one request context; the platform
+  // queues further calls from a request instead of failing them (docs/design §1).
+  it("runs a fan-out to more apps than may run at once", async () => {
+    const apps = Array.from({ length: 8 }, (_, i) => `conformance.fan${i + 1}`);
+    for (const id of apps) {
+      await t.deploy("peer", { id });
+      await t.grantAll(id);
+    }
+    await t.grantAll(MAIN, { appPermissions: [PEER, ...apps].map((id) => ({ resource: "app:" + id, access: ["peer.read"] })) });
+    const results = await eventually(
+      () => value<{ ok: boolean; appId?: string; code?: string }[]>(t.call(MAIN, "/fanout", { method: "POST", body: JSON.stringify({ apps }) })),
+      (r) => r.every((x) => x.ok || x.code !== "E_FORBIDDEN"),
+      10_000,
+    );
+    expect(results).toEqual(apps.map(() => ({ ok: true, appId: MAIN })));
+  }, 120_000);
 });
 
 describe("deployments", () => {
@@ -331,8 +348,8 @@ describe("rate limits", () => {
 });
 
 describe("limits", () => {
-  // Only Cloudflare's Worker Loader enforces subRequests; workerd has no subrequest limit (docs/design §1).
-  it.runIf(remote)("stops a worker over its subrequest limit with E_LIMIT_EXCEEDED", async () => {
+  // Cloudflare's Worker Loader enforces subRequests; on workerd the wrapper's own count does (docs/design §1).
+  it("stops a worker over its subrequest limit with E_LIMIT_EXCEEDED", async () => {
     const r = await t.call(MAIN, "/limits/subrequests");
     const body = await r.text();
     expect(r.status, body).toBe(503);
