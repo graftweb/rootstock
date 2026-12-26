@@ -56,7 +56,8 @@ export type AuditQuery = {
   action?: string;
 };
 
-type Credentials = { key: SigningKey; apiKey?: undefined } | { apiKey: string; key?: undefined };
+/** How the admin client authenticates: private_key_jwt with the tenant's signing key, or a static admin key. */
+export type Credentials = { key: SigningKey; apiKey?: undefined } | { apiKey: string; key?: undefined };
 
 export type AdminClientOptions = Credentials & {
   /** The gateway URL. */

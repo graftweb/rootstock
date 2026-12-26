@@ -22,6 +22,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
+      # The API reference builds, and every type the public API refers to is exported.
+      - run: npm run docs:api -- --treatWarningsAsErrors
       # Unit tests, and the server's tests in a real workerd process.
       - run: npm test
       # The conformance suite against a fresh workerd process.

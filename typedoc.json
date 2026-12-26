@@ -1,0 +1,29 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "Rootstock API",
+  "entryPointStrategy": "packages",
+  "entryPoints": [
+    "packages/protocol",
+    "packages/host",
+    "packages/worker",
+    "packages/graft",
+    "packages/server",
+    "packages/cli"
+  ],
+  "packageOptions": {
+    "entryPoints": [
+      "src/index.ts"
+    ],
+    "tsconfig": "tsconfig.build.json",
+    "validation": {
+      "notExported": true
+    },
+    "excludePrivate": true,
+    "excludeInternal": true,
+    "excludeProtected": true
+  },
+  "readme": "docs/api.md",
+  "out": "dist/api",
+  "includeVersion": false,
+  "sourceLinkTemplate": "https://github.com/graftweb/rootstock/blob/{gitRevision}/{path}#L{line}"
+}
