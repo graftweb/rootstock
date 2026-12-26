@@ -1,6 +1,7 @@
 import type { PlatformEnv } from "../env.js";
 import type { AppStateObject } from "./appstate.js";
 import type { KvObject } from "./kv.js";
+import type { QueueObject } from "./queue.js";
 import { appStateObjectName, resourceObjectName, sharedObjectName } from "./names.js";
 import type { SqlObject } from "./sql.js";
 
@@ -23,6 +24,11 @@ export function kvObject(env: PlatformEnv, name: string): DurableObjectStub<KvOb
 export function appStateObject(env: PlatformEnv, tenantId: string, appId: string): DurableObjectStub<AppStateObject> {
   const ns = typed<AppStateObject>(env.APPSTATE);
   return ns.get(ns.idFromName(appStateObjectName(tenantId, appId)));
+}
+
+export function queueObject(env: PlatformEnv, tenantId: string, appId: string, binding: string): DurableObjectStub<QueueObject> {
+  const ns = typed<QueueObject>(env.QUEUES);
+  return ns.get(ns.idFromName(resourceObjectName(tenantId, appId, "queue", binding)));
 }
 
 export function ownSql(env: PlatformEnv, tenantId: string, appId: string, binding: string): DurableObjectStub<SqlObject> {

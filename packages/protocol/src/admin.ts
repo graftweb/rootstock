@@ -151,8 +151,17 @@ export interface QueueInfo {
   backlog: number;
   inFlight: number;
   deadLetter: number;
+  /** Age of the oldest message in the backlog, ms; absent when it is empty. */
+  oldestAgeMs?: number;
   maxRetries: number;
   deadLetterEnabled: boolean;
+  maxBatchSize: number;
+  maxWaitMs: number;
+  maxConcurrency: number;
+  /** The manifest's alert threshold, when it has one. */
+  backlogAlert?: number;
+  /** The backlog reached backlogAlert and has not fallen below it since. */
+  alerting: boolean;
 }
 
 export interface DeadLetter {
@@ -180,7 +189,20 @@ export interface AppUsage {
   appId: string;
   resources: Record<
     string,
-    { type: "sql" | "kv" | "blob" | "queue"; bytes?: number; quota?: number; objects?: number; reads?: number; writes?: number; backlog?: number }
+    {
+      type: "sql" | "kv" | "blob" | "queue";
+      bytes?: number;
+      quota?: number;
+      objects?: number;
+      reads?: number;
+      writes?: number;
+      backlog?: number;
+      /** Queues: age of the oldest message, ms. */
+      oldestAgeMs?: number;
+      /** Queues with an alert threshold: the threshold, and whether the backlog is at or over it. */
+      backlogAlert?: number;
+      alerting?: boolean;
+    }
   >;
 }
 
@@ -208,7 +230,7 @@ export interface AppDescription {
 }
 
 /** What a log entry is about: a request to the app, a platform event, or a line the app logged. */
-export type LogEntryType = "request" | "event" | "console" | "exception";
+export type LogEntryType = "request" | "event" | "console" | "exception" | "alert";
 
 export type ConsoleLevel = "debug" | "info" | "log" | "warn" | "error";
 
@@ -255,7 +277,17 @@ export interface ConsoleLogEntry extends LogEntryBase {
   message: string;
 }
 
-export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry;
+/** The platform noticed something about one of the app's resources: a queue's backlog reached its alert threshold. */
+export interface AlertLogEntry extends LogEntryBase {
+  type: "alert";
+  /** The binding. */
+  resource: string;
+  message: string;
+  backlog?: number;
+  threshold?: number;
+}
+
+export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry | AlertLogEntry;
 
 /** GET /v1/apps/{appId}/logs: oldest first; cursor is the id of the last item (the next ?after). */
 export interface LogPage {

@@ -32,7 +32,21 @@ export type ResourceRequest =
   | { type: "blob"; quota?: string | number }
   | { type: "kv"; quota?: string | number; shared?: undefined }
   | { type: "kv" | "blob"; shared: string; access: "r" | "rw"; reason?: string }
-  | { type: "queue"; maxRetries?: number; deadLetter?: boolean };
+  | {
+      type: "queue";
+      /** Deliveries of a message after the first before it fails for good. Default 3. */
+      maxRetries?: number;
+      /** Keep messages that failed for good as dead letters. Default true. */
+      deadLetter?: boolean;
+      /** Most messages per delivered batch, 1–100. Default 10. */
+      maxBatchSize?: number;
+      /** Longest a partial batch waits for more messages, ms, 0–60000. Default 0: deliver at once. */
+      maxWaitMs?: number;
+      /** Batches in delivery at once, 1–10. Default 1. */
+      maxConcurrency?: number;
+      /** Alert once the backlog reaches this many messages (in usage, the queue list and the app's log). */
+      backlogAlert?: number;
+    };
 
 export interface ScheduleRequest {
   name: string;

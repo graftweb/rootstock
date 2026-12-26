@@ -1,46 +1,30 @@
 import { DurableObject } from "cloudflare:workers";
-import {
-  RootstockError,
-  type DeadLetter,
-  type PlatformEvent,
-  type PlatformEventOutcome,
-  type QueueInfo,
-  type ResourceDecision,
-  type ScheduleInfo,
-  type SecretInfo,
-} from "@graftweb/rootstock-protocol";
+import { type PlatformEvent, type PlatformEventOutcome, type ResourceDecision, type ScheduleInfo, type SecretInfo } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { EVENTS_ENTRYPOINT, type Events } from "../internal.js";
 import { nextRun, parseCron } from "./cron.js";
-import { capture, type Result } from "./result.js";
 import type { SealedSecret } from "./crypto.js";
+import { queueObject } from "./objects.js";
+import { DELIVERY_TIMEOUT_MS, queueSettings, type QueueRows, type QueueSettings } from "./queue.js";
+import { capture, unwrap, type Result } from "./result.js";
 
 /*
  * AppStateObject: one per (tenant, app). The host's resource decisions and the app's secrets
- * (sealed), the active manifest's queue and schedule settings, and the queues and schedules
- * themselves, driven by the object's alarm. Deliveries go through the runtime's events entrypoint.
+ * (sealed), the active manifest's queue and schedule settings, and the schedules themselves,
+ * driven by the object's alarm. Deliveries go through the runtime's events entrypoint.
  *
- * Queues deliver at least once, without ordering. Schedules run at least once per occurrence,
- * never overlapping themselves; occurrences missed while the platform was down collapse into one.
+ * Each queue is its own QueueObject (queue.ts), which this object configures on activation and
+ * stops on uninstall. Objects written before queues had their own objects still hold messages
+ * in the tables below; moveQueues hands them over, once.
+ *
+ * Schedules run at least once per occurrence, never overlapping themselves; occurrences missed
+ * while the platform was down collapse into one.
  */
 
-export const QUEUE_LIMITS = {
-  messageBytes: 128 * 1024,
-  batchMessages: 100,
-  batchBytes: 256 * 1024,
-  maxDelaySeconds: 12 * 3600,
-  backlog: 100_000,
-  deliveryBatch: 10,
-  defaultMaxRetries: 3,
-  dedupWindowMs: 10 * 60_000,
-} as const;
-
-/** How long a delivery may take before it counts as failed. */
-export const DELIVERY_TIMEOUT_MS = 10 * 60_000;
 /** Failed scheduled runs are tried this many times in all. */
 const SCHEDULE_ATTEMPTS = 3;
-/** While another delivery of the same alarm is still running, queues are polled this often. */
-const POLL_MS = 1000;
+/** Rows handed to a queue object per call when moving queues, by size of their bodies. */
+const MOVE_BYTES = 4 << 20;
 
 export interface Identity {
   tenantId: string;
@@ -50,7 +34,8 @@ export interface Identity {
 export interface ActiveConfig {
   /** quota: bytes the manifest asked for. */
   resources: { binding: string; type: "sql" | "kv" | "blob" | "queue"; shared?: string; access?: "r" | "rw"; quota?: number }[];
-  queues: { binding: string; maxRetries: number; deadLetter: boolean }[];
+  /** Stored by earlier versions with maxRetries and deadLetter only: read through queueSettings(). */
+  queues: ({ binding: string } & QueueSettings)[];
   schedules: { name: string; cron: string; timezone: string }[];
 }
 
@@ -59,21 +44,6 @@ export interface AppStateSnapshot {
   installed: boolean;
   decisions: ResourceDecision[];
   active: ActiveConfig | null;
-}
-
-export interface OutgoingMessage {
-  body: string;
-  delaySeconds?: number;
-  dedupKey?: string;
-}
-
-interface MessageRow {
-  id: string;
-  queue: string;
-  body: string;
-  attempts: number;
-  enqueued_at: number;
-  [column: string]: SqlStorageValue;
 }
 
 interface ScheduleRow {
@@ -92,7 +62,6 @@ interface ScheduleRow {
 
 export class AppStateObject extends DurableObject<PlatformEnv> {
   private readonly sql: SqlStorage;
-  private runningSchedules = 0;
 
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
@@ -102,6 +71,7 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
       CREATE TABLE IF NOT EXISTS decisions (binding TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, iv BLOB NOT NULL, ciphertext BLOB NOT NULL,
         updated_at INTEGER NOT NULL, fingerprint TEXT NOT NULL);
+      -- messages, dedup and dead: queues before they had their own objects (moveQueues).
       CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, queue TEXT NOT NULL, body TEXT NOT NULL, attempts INTEGER NOT NULL,
         enqueued_at INTEGER NOT NULL, not_before INTEGER NOT NULL, lease_until INTEGER);
       CREATE INDEX IF NOT EXISTS messages_due ON messages (queue, not_before);
@@ -180,6 +150,7 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
   activate(who: Identity, config: ActiveConfig): Promise<Result<void>> {
     return capture(async () => {
       this.remember(who);
+      const previous = this.activeConfig();
       const now = Date.now();
       this.ctx.storage.transactionSync(() => {
         this.setConfig("active", JSON.stringify(config));
@@ -200,129 +171,89 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
         }
         this.bump();
       });
+      await this.syncQueues(previous);
+      await this.moveLegacyQueues();
       await this.scheduleAlarm();
     });
   }
 
   uninstall(): Promise<Result<void>> {
     return capture(async () => {
+      const active = this.activeConfig();
       this.setConfig("installed", "false");
       this.bump();
       await this.ctx.storage.deleteAlarm();
+      await this.syncQueues(active);
     });
   }
 
   // ---- Queues ----
 
-  send(queue: string, messages: OutgoingMessage[]): Promise<Result<void>> {
+  /**
+   * Configure the queue objects of the active manifest and stop the ones it no longer has (all
+   * of them once uninstalled). `previous`: the configuration before this change.
+   */
+  private async syncQueues(previous: ActiveConfig | null): Promise<void> {
+    const who = this.identity();
+    if (!who) return;
+    const installed = this.config("installed") !== "false";
+    const active = installed ? (this.activeConfig()?.queues ?? []) : [];
+    const names = new Set(active.map((q) => q.binding));
+    await Promise.all([
+      ...active.map(async (q) => {
+        const { binding, ...settings } = q;
+        unwrap(await queueObject(this.env, who.tenantId, who.appId, binding).configure({ ...who, binding }, queueSettings(settings)));
+      }),
+      ...(previous?.queues ?? [])
+        .filter((q) => !names.has(q.binding))
+        .map(async (q) => unwrap(await queueObject(this.env, who.tenantId, who.appId, q.binding).configure({ ...who, binding: q.binding }, null))),
+    ]);
+    this.setConfig("queues", "objects");
+  }
+
+  /**
+   * Objects written before queues had their own: configure the queue objects, and hand over the
+   * messages, dead letters and dedup keys still in this object. Idempotent; nothing to do after
+   * the first time.
+   */
+  moveQueues(): Promise<Result<void>> {
     return capture(async () => {
-      const config = this.activeConfig()?.queues.find((q) => q.binding === queue);
-      if (!config) throw new RootstockError("E_NOT_FOUND", `no queue ${queue} in the active deployment`);
-      if (messages.length === 0) return;
-      if (messages.length > QUEUE_LIMITS.batchMessages) {
-        throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a batch has at most ${QUEUE_LIMITS.batchMessages} messages`);
+      if (this.config("queues") === "objects" && !this.hasLegacyRows()) return;
+      await this.syncQueues(null);
+      await this.moveLegacyQueues();
+    });
+  }
+
+  private hasLegacyRows(): boolean {
+    return this.sql.exec("SELECT 1 FROM messages UNION ALL SELECT 1 FROM dead LIMIT 1").toArray().length > 0;
+  }
+
+  private async moveLegacyQueues(): Promise<void> {
+    const who = this.identity();
+    if (!who) return;
+    for (;;) {
+      const queue = this.sql.exec<{ queue: string }>("SELECT queue FROM messages UNION SELECT queue FROM dead LIMIT 1").toArray()[0]?.queue;
+      if (queue === undefined) break;
+      const rows: QueueRows = { messages: [], dead: [], dedup: [] };
+      let bytes = 0;
+      for (const m of this.sql.exec<QueueRows["messages"][number] & Record<string, SqlStorageValue>>("SELECT id, body, attempts, enqueued_at, not_before FROM messages WHERE queue = ?", queue)) {
+        if (bytes > 0 && bytes + m.body.length > MOVE_BYTES) break;
+        bytes += m.body.length;
+        rows.messages.push({ id: m.id, body: m.body, attempts: m.attempts, enqueued_at: m.enqueued_at, not_before: m.not_before });
       }
-      let total = 0;
-      for (const m of messages) {
-        if (typeof m.body !== "string") throw new RootstockError("E_INVALID_REQUEST", "a message body must be JSON text");
-        const bytes = new TextEncoder().encode(m.body).byteLength;
-        total += bytes;
-        if (bytes > QUEUE_LIMITS.messageBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a message is at most ${QUEUE_LIMITS.messageBytes} bytes as JSON`);
-        const delay = m.delaySeconds ?? 0;
-        if (!Number.isFinite(delay) || delay < 0 || delay > QUEUE_LIMITS.maxDelaySeconds) {
-          throw new RootstockError("E_INVALID_REQUEST", `delaySeconds must be between 0 and ${QUEUE_LIMITS.maxDelaySeconds}`);
-        }
+      for (const d of this.sql.exec<QueueRows["dead"][number] & Record<string, SqlStorageValue>>("SELECT id, body, attempts, enqueued_at, failed_at, error FROM dead WHERE queue = ?", queue)) {
+        if (bytes > 0 && bytes + d.body.length > MOVE_BYTES) break;
+        bytes += d.body.length;
+        rows.dead.push({ id: d.id, body: d.body, attempts: d.attempts, enqueued_at: d.enqueued_at, failed_at: d.failed_at, error: d.error });
       }
-      if (total > QUEUE_LIMITS.batchBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a batch is at most ${QUEUE_LIMITS.batchBytes} bytes`);
-      const backlog = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM messages").one().n;
-      if (backlog + messages.length > QUEUE_LIMITS.backlog) {
-        throw new RootstockError("E_QUOTA", "the app's queues are full", { backlog, limit: QUEUE_LIMITS.backlog });
-      }
-      const now = Date.now();
+      rows.dedup = this.sql.exec<{ key: string; expires: number }>("SELECT key, expires FROM dedup WHERE queue = ?", queue).toArray().map((k) => ({ key: k.key, expires: k.expires }));
+      unwrap(await queueObject(this.env, who.tenantId, who.appId, queue).adopt(rows));
       this.ctx.storage.transactionSync(() => {
-        this.sql.exec("DELETE FROM dedup WHERE expires <= ?", now);
-        for (const m of messages) {
-          if (m.dedupKey !== undefined) {
-            const seen = this.sql.exec("SELECT 1 FROM dedup WHERE queue = ? AND key = ?", queue, m.dedupKey).toArray().length > 0;
-            if (seen) continue;
-            this.sql.exec("INSERT INTO dedup VALUES (?, ?, ?)", queue, m.dedupKey, now + QUEUE_LIMITS.dedupWindowMs);
-          }
-          this.sql.exec(
-            "INSERT INTO messages VALUES (?, ?, ?, 0, ?, ?, NULL)",
-            crypto.randomUUID(),
-            queue,
-            m.body,
-            now,
-            now + Math.floor((m.delaySeconds ?? 0) * 1000),
-          );
-        }
+        for (const m of rows.messages) this.sql.exec("DELETE FROM messages WHERE id = ?", m.id);
+        for (const d of rows.dead) this.sql.exec("DELETE FROM dead WHERE id = ?", d.id);
+        if (rows.dedup.length) this.sql.exec("DELETE FROM dedup WHERE queue = ?", queue);
       });
-      await this.scheduleAlarm();
-    });
-  }
-
-  queues(): Promise<Result<QueueInfo[]>> {
-    return capture(() => {
-      const now = Date.now();
-      return (this.activeConfig()?.queues ?? []).map((q) => ({
-        binding: q.binding,
-        backlog: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM messages WHERE queue = ?", q.binding).one().n,
-        inFlight: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM messages WHERE queue = ? AND lease_until > ?", q.binding, now).one().n,
-        deadLetter: this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM dead WHERE queue = ?", q.binding).one().n,
-        maxRetries: q.maxRetries,
-        deadLetterEnabled: q.deadLetter,
-      }));
-    });
-  }
-
-  deadLetters(queue: string, limit: number, cursor?: string): Promise<Result<{ items: DeadLetter[]; cursor?: string }>> {
-    return capture(() => {
-      const rows = this.sql
-        .exec<{ id: string; body: string; attempts: number; enqueued_at: number; failed_at: number; error: string | null }>(
-          "SELECT * FROM dead WHERE queue = ? AND id > ? ORDER BY id LIMIT ?",
-          queue,
-          cursor ?? "",
-          limit + 1,
-        )
-        .toArray();
-      const items = rows.slice(0, limit).map((r) => ({
-        id: r.id,
-        body: JSON.parse(r.body) as unknown,
-        attempts: r.attempts,
-        timestamp: r.enqueued_at,
-        failedAt: r.failed_at,
-        ...(r.error !== null ? { error: r.error } : {}),
-      }));
-      return { items, ...(rows.length > limit ? { cursor: items[items.length - 1]!.id } : {}) };
-    });
-  }
-
-  /** Move dead letters back to their queue with a fresh attempt count. */
-  replay(queue: string, ids?: string[]): Promise<Result<number>> {
-    return capture(async () => {
-      const now = Date.now();
-      let moved = 0;
-      this.ctx.storage.transactionSync(() => {
-        const rows = this.sql.exec<{ id: string; body: string; enqueued_at: number }>("SELECT id, body, enqueued_at FROM dead WHERE queue = ?", queue).toArray();
-        for (const r of rows) {
-          if (ids && !ids.includes(r.id)) continue;
-          this.sql.exec("INSERT OR REPLACE INTO messages VALUES (?, ?, ?, 0, ?, ?, NULL)", r.id, queue, r.body, r.enqueued_at, now);
-          this.sql.exec("DELETE FROM dead WHERE id = ?", r.id);
-          moved++;
-        }
-      });
-      await this.scheduleAlarm();
-      return moved;
-    });
-  }
-
-  purge(queue: string, ids?: string[]): Promise<Result<number>> {
-    return capture(() => {
-      if (!ids) return this.sql.exec("DELETE FROM dead WHERE queue = ?", queue).rowsWritten;
-      let n = 0;
-      for (const id of ids) n += this.sql.exec("DELETE FROM dead WHERE queue = ? AND id = ?", queue, id).rowsWritten;
-      return n;
-    });
+    }
   }
 
   schedules(): Promise<Result<ScheduleInfo[]>> {
@@ -346,12 +277,13 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
 
   override async alarm(): Promise<void> {
     if (this.config("installed") === "false" || !this.activeConfig()) return;
+    // An object that still delivers its own queues (written by an earlier version) hands them over.
+    if (this.config("queues") !== "objects" || this.hasLegacyRows()) unwrap(await this.moveQueues());
     const now = Date.now();
     const work: Promise<void>[] = [];
     for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE coalesce(retry_at, next_run) <= ?", now).toArray()) {
       work.push(this.runSchedule(row, now));
     }
-    for (const q of this.activeConfig()?.queues ?? []) work.push(this.drain(q));
     await Promise.allSettled(work);
     await this.scheduleAlarm();
   }
@@ -374,13 +306,7 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
       retrying ? row.next_run : (nextRun(cron, row.timezone, now) ?? null),
       row.name,
     );
-    this.runningSchedules++;
-    let outcome: PlatformEventOutcome;
-    try {
-      outcome = await this.deliver({ type: "scheduled", event: { name: row.name, cron: row.cron, scheduledTime: due, attempt } });
-    } finally {
-      this.runningSchedules--;
-    }
+    const outcome = await this.deliver({ type: "scheduled", event: { name: row.name, cron: row.cron, scheduledTime: due, attempt } });
     const ok = outcome.status >= 200 && outcome.status < 300;
     const retryAt = !ok && attempt < SCHEDULE_ATTEMPTS ? Date.now() + 60_000 * attempt : null;
     this.sql.exec(
@@ -390,70 +316,6 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
       retryAt,
       row.name,
     );
-  }
-
-  /** Deliver due batches of one queue until none is due and no other delivery of this alarm runs. */
-  private async drain(queue: { binding: string; maxRetries: number; deadLetter: boolean }): Promise<void> {
-    for (;;) {
-      const batch = this.lease(queue.binding);
-      if (batch.length === 0) {
-        if (this.runningSchedules === 0) return;
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-        continue;
-      }
-      const outcome = await this.deliver({
-        type: "queue",
-        event: {
-          queue: queue.binding,
-          messages: batch.map((m) => ({ id: m.id, body: JSON.parse(m.body) as unknown, attempts: m.attempts, timestamp: m.enqueued_at })),
-        },
-      });
-      this.settle(queue, batch, outcome);
-    }
-  }
-
-  private lease(queue: string): MessageRow[] {
-    const now = Date.now();
-    return this.ctx.storage.transactionSync(() => {
-      const rows = this.sql
-        .exec<MessageRow>(
-          "SELECT * FROM messages WHERE queue = ? AND not_before <= ? AND (lease_until IS NULL OR lease_until <= ?) ORDER BY not_before LIMIT ?",
-          queue,
-          now,
-          now,
-          QUEUE_LIMITS.deliveryBatch,
-        )
-        .toArray();
-      for (const r of rows) {
-        r.attempts += 1;
-        this.sql.exec("UPDATE messages SET attempts = ?, lease_until = ? WHERE id = ?", r.attempts, now + DELIVERY_TIMEOUT_MS + 60_000, r.id);
-      }
-      return rows;
-    });
-  }
-
-  private settle(queue: { binding: string; maxRetries: number; deadLetter: boolean }, batch: MessageRow[], outcome: PlatformEventOutcome): void {
-    const ok = outcome.status >= 200 && outcome.status < 300;
-    const acked = new Set(outcome.result?.ack ?? []);
-    const retries = new Map((outcome.result?.retry ?? []).map((r) => [r.id, r.delaySeconds]));
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      for (const m of batch) {
-        const retry = retries.has(m.id) || (!ok && !acked.has(m.id));
-        if (!retry) {
-          this.sql.exec("DELETE FROM messages WHERE id = ?", m.id);
-        } else if (m.attempts > queue.maxRetries) {
-          this.sql.exec("DELETE FROM messages WHERE id = ?", m.id);
-          if (queue.deadLetter) {
-            const error = ok ? "retried by the app" : (outcome.error ?? `status ${outcome.status}`);
-            this.sql.exec("INSERT OR REPLACE INTO dead VALUES (?, ?, ?, ?, ?, ?, ?)", m.id, queue.binding, m.body, m.attempts, m.enqueued_at, now, error);
-          }
-        } else {
-          const delay = retries.get(m.id) ?? backoffSeconds(m.attempts);
-          this.sql.exec("UPDATE messages SET lease_until = NULL, not_before = ? WHERE id = ?", now + Math.min(delay, QUEUE_LIMITS.maxDelaySeconds) * 1000, m.id);
-        }
-      }
-    });
   }
 
   private async deliver(event: PlatformEvent): Promise<PlatformEventOutcome> {
@@ -479,9 +341,9 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
   private async scheduleAlarm(): Promise<void> {
     if (this.config("installed") === "false") return;
     const times = [
-      this.sql.exec<{ t: number | null }>("SELECT min(not_before) AS t FROM messages WHERE lease_until IS NULL").one().t,
-      this.sql.exec<{ t: number | null }>("SELECT min(lease_until) AS t FROM messages").one().t,
       this.sql.exec<{ t: number | null }>("SELECT min(coalesce(retry_at, next_run)) AS t FROM schedules").one().t,
+      // Rows of an earlier version's queues: moved on the next alarm.
+      this.hasLegacyRows() ? Date.now() : null,
     ].filter((t): t is number => t !== null);
     if (times.length === 0) return;
     const at = Math.min(...times);
@@ -520,7 +382,3 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
   }
 }
 
-/** 10 s, 20 s, 40 s … up to 15 minutes. */
-export function backoffSeconds(attempts: number): number {
-  return Math.min(10 * 2 ** Math.max(0, attempts - 1), 900);
-}

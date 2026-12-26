@@ -18,14 +18,16 @@
       { "name": "KV", "class_name": "KvObject" },
       { "name": "APPSTATE", "class_name": "AppStateObject" },
       { "name": "LOGS", "class_name": "LogObject" },
-      { "name": "RATELIMIT", "class_name": "RateLimitObject" }
+      { "name": "RATELIMIT", "class_name": "RateLimitObject" },
+      { "name": "QUEUES", "class_name": "QueueObject" }
     ]
   },
   // Classes are only added, each in a new tag; a rename needs a renamed_classes migration.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RegistryObject", "AuthObject", "SqlObject", "KvObject", "AppStateObject"] },
     { "tag": "v2", "new_sqlite_classes": ["LogObject"] },
-    { "tag": "v3", "new_sqlite_classes": ["RateLimitObject"] }
+    { "tag": "v3", "new_sqlite_classes": ["RateLimitObject"] },
+    { "tag": "v4", "new_sqlite_classes": ["QueueObject"] }
   ],
   "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }],
   // Workers on Cloudflare cannot reach private networks, so granted egress may use fetch() directly.

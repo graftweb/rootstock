@@ -12,7 +12,23 @@ import { BINDINGS_SHIM_MODULE, BINDINGS_SHIM_SOURCE, createInfra } from "../../.
 // Module specifiers resolve relative to the importing module: "__rootstock/main.js" imports "./bindings.js".
 import { grants } from "./auth-stub.js";
 
-export { SqlObject, KvObject, AppStateObject, SqlBinding, KvBinding, BlobBinding, QueueBinding } from "../../../src/infra/index.js";
+export { SqlObject, KvObject, QueueObject, SqlBinding, KvBinding, BlobBinding, QueueBinding } from "../../../src/infra/index.js";
+import { AppStateObject as PlatformAppState } from "../../../src/infra/index.js";
+import { appStateObject } from "../../../src/infra/objects.js";
+
+/** The platform's state object, plus a way to write queues the way earlier versions kept them. */
+export class AppStateObject extends PlatformAppState {
+  async seedLegacy(queue: string, messages: { id: string; body: string; attempts: number }[], dead: { id: string; body: string; attempts: number }[]): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    for (const m of messages) sql.exec("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, NULL)", m.id, queue, m.body, m.attempts, now, now);
+    for (const d of dead) sql.exec("INSERT INTO dead VALUES (?, ?, ?, ?, ?, ?, ?)", d.id, queue, d.body, d.attempts, now, now, "seeded");
+    sql.exec("INSERT INTO dedup VALUES (?, ?, ?)", queue, "seeded-key", now + 600_000);
+    sql.exec("DELETE FROM config WHERE key = 'queues'");
+    // As an earlier version would have: its alarm delivers the queue.
+    await this.ctx.storage.setAlarm(now);
+  }
+}
 
 const WRAPPER = `
 import { wrapEnv } from "./bindings.js";
@@ -110,6 +126,11 @@ export default {
       }
       if (action === "grant") {
         grants.set(`${tenantId}/${appId}`, await request.json());
+        return Response.json({ ok: true });
+      }
+      if (action === "legacy") {
+        const body = (await request.json()) as { queue: string; messages: { id: string; body: string; attempts: number }[]; dead: { id: string; body: string; attempts: number }[] };
+        await (appStateObject(env, tenantId, appId) as unknown as { seedLegacy(...args: unknown[]): Promise<void> }).seedLegacy(body.queue, body.messages, body.dead);
         return Response.json({ ok: true });
       }
       if (action === "uninstall") {

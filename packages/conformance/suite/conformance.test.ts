@@ -121,7 +121,7 @@ describe("handler and principal", () => {
 
   it("gives the worker only granted bindings, vars and env.RS", async () => {
     const e = await (await t.call(MAIN, "/env")).json() as { keys: string[]; tenantId: string; appId: string; resources: Record<string, { granted: boolean }> };
-    expect(e.keys).toEqual(expect.arrayContaining(["DB", "CACHE", "SMALL", "FILES", "JOBS", "GREETING", "RS"]));
+    expect(e.keys).toEqual(expect.arrayContaining(["DB", "CACHE", "SMALL", "FILES", "JOBS", "SLOW", "GREETING", "RS"]));
     expect(e).toMatchObject({ tenantId: t.tenantId, appId: MAIN });
     expect(e.resources.DB?.granted).toBe(true);
   });
@@ -221,6 +221,27 @@ describe("events", () => {
     expect(rows.filter((r) => r.body.includes("once")).map((r) => r.attempts)).toEqual([1]);
     expect(rows.filter((r) => r.body.includes("retry")).map((r) => r.attempts)).toEqual([1, 2]);
     expect(new Set(rows.map((r) => r.kind))).toEqual(new Set(["app"]));
+  }, 60_000);
+
+  it("delivers a partial batch after maxWaitMs, and a full batch at maxBatchSize", async () => {
+    await value(t.call(MAIN, "/slow", { method: "POST", body: JSON.stringify([{ body: 1 }, { body: 2 }]) }));
+    const first = await eventually(() => value<{ size: number; waited: number }[]>(t.call(MAIN, "/slow/batches")), (bs) => bs.length >= 1);
+    expect(first.map((b) => b.size)).toEqual([2]);
+    expect(first[0]!.waited).toBeGreaterThanOrEqual(1500);
+    await value(t.call(MAIN, "/slow", { method: "POST", body: JSON.stringify([{ body: 3 }, { body: 4 }, { body: 5 }]) }));
+    const both = await eventually(() => value<{ size: number }[]>(t.call(MAIN, "/slow/batches")), (bs) => bs.length >= 2);
+    expect(both.map((b) => b.size)).toEqual([2, 3]);
+    const info = (await t.admin.queues(MAIN)).find((q) => q.binding === "SLOW");
+    expect(info).toMatchObject({ maxBatchSize: 3, maxWaitMs: 2000, maxConcurrency: 1, backlogAlert: 3 });
+  }, 60_000);
+
+  it("alerts when a queue's backlog reaches its threshold", async () => {
+    await value(t.call(MAIN, "/slow", { method: "POST", body: JSON.stringify([1, 2, 3].map((n) => ({ body: n, delaySeconds: 600 }))) }));
+    const slow = async () => (await t.admin.queues(MAIN)).find((q) => q.binding === "SLOW")!;
+    expect(await eventually(slow, (q) => q.backlog === 3, 10_000)).toMatchObject({ backlog: 3, alerting: true });
+    expect((await t.admin.usage(MAIN)).resources.SLOW).toMatchObject({ backlog: 3, alerting: true });
+    const logs = await eventually(() => t.admin.logs(MAIN, { type: "alert" }), (p) => p.items.length > 0);
+    expect(logs.items[0]).toMatchObject({ type: "alert", resource: "SLOW", backlog: 3, threshold: 3 });
   }, 60_000);
 
   it.runIf(process.env.CONFORMANCE_SLOW)("runs schedules as the app", async () => {

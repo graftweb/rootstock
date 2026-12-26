@@ -21,7 +21,7 @@ export { consoleEntries, MAX_CONSOLE_BATCH, MAX_MESSAGE } from "./entries.js";
 export const FLUSH_MS = 250;
 /** Entries an isolate holds per app until a flush; beyond, the oldest are dropped. */
 const MAX_PENDING = 1000;
-const TYPES: ReadonlySet<string> = new Set<LogEntryType>(["request", "event", "console", "exception"]);
+const TYPES: ReadonlySet<string> = new Set<LogEntryType>(["request", "event", "console", "exception", "alert"]);
 
 export interface Observe {
   /** Add entries to an app's log: printed now, stored within FLUSH_MS (ctx keeps the write alive). */

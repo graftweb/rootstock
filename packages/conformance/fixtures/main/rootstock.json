@@ -22,6 +22,12 @@
       "type": "queue",
       "maxRetries": 2,
       "deadLetter": true
+    },
+    "SLOW": {
+      "type": "queue",
+      "maxBatchSize": 3,
+      "maxWaitMs": 2000,
+      "backlogAlert": 3
     }
   },
   "schedules": [

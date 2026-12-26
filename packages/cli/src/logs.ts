@@ -13,11 +13,11 @@ import { CliError } from "./report.js";
 export const LOGS_USAGE = `  logs                    The app's log: requests, events, console output and exceptions, oldest first
       --follow, -f          Keep printing new entries
       --limit <n>           Entries to show first, default 50, at most 1000
-      --type <type>         Only request, event, console or exception entries
+      --type <type>         Only request, event, console, exception or alert entries
       --request <id>        Only the entries of one request (its Rootstock-Request-Id)
       --app <id>            Default: the id in ./rootstock.json; and --url, --key, --tenant, --private-key`;
 
-const TYPES = ["request", "event", "console", "exception"];
+const TYPES = ["request", "event", "console", "exception", "alert"];
 /** How often --follow asks for new entries. */
 export const FOLLOW_MS = 1000;
 
@@ -35,6 +35,8 @@ export function formatEntry(e: LogEntry, options: { time?: "iso" | "clock"; app?
       return time + " " + app + e.method + " " + e.path + " " + e.status + " " + e.wallMs + "ms" + (e.code ? " " + e.code : "") + (e.via ? " (from " + e.via + ")" : "") + (e.principal ? " " + e.principal : "") + req;
     case "event":
       return time + " " + app + "event " + e.event + " " + e.status + " " + e.wallMs + "ms" + (e.error ? " " + e.error : "") + req;
+    case "alert":
+      return time + " " + app + "alert " + e.resource + ": " + e.message;
     default:
       return time + " " + app + (e.type === "exception" ? "exception" : e.level) + ": " + e.message + req;
   }

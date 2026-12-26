@@ -80,6 +80,7 @@ const main :Workerd.Worker = (
     (name = "SQL", durableObjectNamespace = "SqlObject"),
     (name = "KV", durableObjectNamespace = "KvObject"),
     (name = "APPSTATE", durableObjectNamespace = "AppStateObject"),
+    (name = "QUEUES", durableObjectNamespace = "QueueObject"),
     (name = "BLOBS", service = "blobs"),
     (name = "LOADER", workerLoader = ()),
     ${vars}
@@ -88,6 +89,7 @@ const main :Workerd.Worker = (
     (className = "SqlObject", uniqueKey = "rootstock-sql", enableSql = true),
     (className = "KvObject", uniqueKey = "rootstock-kv", enableSql = true),
     (className = "AppStateObject", uniqueKey = "rootstock-appstate", enableSql = true),
+    (className = "QueueObject", uniqueKey = "rootstock-queues", enableSql = true),
   ],
   durableObjectStorage = (localDisk = "do"),
 );
