@@ -4,7 +4,7 @@
  * props fix this request's principal. The wrapper builds env.RS from it, wraps infra's binding
  * stubs into the protocol's interfaces (wrapEnv) and puts the principal on ctx. Platform events
  * arrive by a separate method, event(type, body, principal, rs), which only the platform calls:
- * no request, whatever its path, can reach scheduled() or queue().
+ * no request, whatever its path, can reach scheduled(), queue() or health().
  *
  * The wrapper also takes over console: what the worker logs (and the exceptions it throws) is
  * collected, secret values masked, and sent to the app's log with rs.log() before the response
@@ -277,7 +277,8 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     return response;
   }
 
-  // A platform event, only from the platform's events entrypoint: to scheduled() or queue(), or
+  // A platform event, only from the platform (its events entrypoint, or control's smoke check):
+  // to scheduled(), queue() or health(), or
   // as POST ${EVENTS_PATH}<type> to fetch() when the app has no such handler.
   async event(type, body, principal, rs) {
     const requestId = principal?.requestId;
@@ -303,6 +304,10 @@ async function dispatch(type, body, principal, env, ctx) {
     return new Response(null, { status: 204 });
   }
   if (type === "queue" && typeof app.queue === "function") return await queueBatch(app.queue.bind(app), body, env, ctx);
+  if (type === "health" && typeof app.health === "function") {
+    const result = await app.health(body, env, ctx);
+    return result instanceof Response ? result : new Response(null, { status: 204 });
+  }
   if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker handles no " + type + " events", requestId);
   const request = new Request(BASE + EVENTS + type, { method: "POST", headers: { "content-type": "application/json", [PRINCIPAL]: principalHeader(principal), [REQUEST_ID]: requestId ?? "" }, body: JSON.stringify(body) });
   return await app.fetch(request, env, ctx);

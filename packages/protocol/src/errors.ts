@@ -15,6 +15,8 @@ export const ERRORS = {
   E_PACKAGE_INVALID: { status: 422, hint: "The package digest does not match its content, or a required file is missing." },
   E_MIGRATION_FAILED: { status: 422, hint: "A migration failed; nothing was switched. Fix the migration (never edit one already applied) and deploy again." },
   E_MIGRATION_CHANGED: { status: 422, hint: "An applied migration was edited. Migrations only move forward: add a new file instead." },
+  E_DEPLOY_CHECK_FAILED: { status: 422, hint: "The new deployment failed its smoke check (loading it, or its health handler); nothing was switched. See detail and the app's log, fix, and deploy again." },
+  E_CANARY_FAILED: { status: 422, hint: "The canary served too many failed requests, or was aborted; the active deployment stayed. See the deployment's canary counts and the app's log." },
   E_SCHEMA_MISMATCH: { status: 409, hint: "The target package expects an older schema than the database has; pass allowSchemaMismatch to roll back anyway." },
   E_SECRET_MISSING: { status: 422, hint: "A required secret is not set; set it with PUT /v1/apps/{id}/secrets/{name} before deploying." },
   E_SQL_TX_UNSUPPORTED: { status: 400, hint: "Interactive transactions are not supported; put the statements in one db.batch([...]) and use conditional updates (UPDATE … WHERE version = ?)." },

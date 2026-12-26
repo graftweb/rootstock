@@ -10,7 +10,8 @@ rootstock types                 # rootstock-env.d.ts: the worker's Env from root
 rootstock dev                   # local Rootstock + local host; redeploys on every change
 rootstock serve --port 8787     # Rootstock on workerd with a data directory
 rootstock deploy --url https://rs.example.com --key $ROOTSTOCK_ADMIN_KEY
-rootstock deployments | rollback [--to <id>] | promote <draft> | describe
+rootstock deploy --canary 10    # serve 10% of the requests from the new deployment first
+rootstock deployments | rollback [--to <id>] | promote <draft> | canary promote|abort | describe
 rootstock secrets list | secrets set <NAME> [value]
 rootstock grant show
 rootstock shared list | show <kv|blob> <name> | quota <kv|blob> <name> <size|default> | delete <kv|blob> <name> [--force]

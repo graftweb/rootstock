@@ -1,6 +1,6 @@
 /*
  * The Worker SDK for Rootstock app backends. The platform already puts the caller's principal on
- * ctx and maps platform events to scheduled() and queue(); defineWorker adds the types, reads the
+ * ctx and maps platform events to scheduled(), queue() and health(); defineWorker adds the types, reads the
  * principal from the request where a test harness did not set ctx.principal, and turns a thrown
  * RootstockError (requireScope's, for example) into its JSON error response.
  */
@@ -9,6 +9,7 @@ import {
   REQUEST_ID_HEADER,
   RootstockError,
   decodePrincipal,
+  type HealthEvent,
   type MessageBatch,
   type Principal,
   type RootstockPlatform,
@@ -21,6 +22,7 @@ export type {
   BlobObject,
   BlobStore,
   ErrorCode,
+  HealthEvent,
   KvStore,
   MessageBatch,
   Principal,
@@ -51,6 +53,12 @@ export interface WorkerHandlers<Env = Record<string, unknown>> {
   fetch?(request: Request, env: WorkerEnv<Env>, ctx: WorkerContext): Response | Promise<Response>;
   scheduled?(event: ScheduledEvent, env: WorkerEnv<Env>, ctx: WorkerContext): void | Promise<void>;
   queue?(batch: MessageBatch, env: WorkerEnv<Env>, ctx: WorkerContext): void | Promise<void>;
+  /**
+   * The smoke check of a new deployment, after its migrations and before it takes traffic. Return
+   * nothing (or a 2xx) to pass; throw, or return any other status, to fail the deployment and keep
+   * the active one. It has 10 s, loading included. Without it, loading the worker is the check.
+   */
+  health?(event: HealthEvent, env: WorkerEnv<Env>, ctx: WorkerContext): void | Response | Promise<void | Response>;
 }
 
 /** The principal the gateway put on a request (undefined when there is none). */
@@ -109,6 +117,16 @@ export function defineWorker<Env = Record<string, unknown>>(handlers: WorkerHand
     ...(handlers.queue && {
       async queue(batch: MessageBatch, env: WorkerEnv<Env>, ctx: PlatformContext): Promise<void> {
         await handlers.queue!(batch, env, withPrincipal(ctx));
+      },
+    }),
+    ...(handlers.health && {
+      async health(event: HealthEvent, env: WorkerEnv<Env>, ctx: PlatformContext): Promise<Response | void> {
+        try {
+          return await handlers.health!(event, env, withPrincipal(ctx));
+        } catch (e) {
+          if (e instanceof RootstockError) return e.toResponse(ctx.principal?.requestId);
+          throw e;
+        }
       },
     }),
   };

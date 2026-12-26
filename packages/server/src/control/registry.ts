@@ -4,8 +4,25 @@
  * the compare-and-swap the deployment state machine relies on.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { AppSuspension, AuditEntry, AuditPage, Deployment, DeploymentStatus, ErrorCode, RootstockManifest, Strike, StrikeKind, Suspension, UsageAlertRule } from "@graftweb/rootstock-protocol";
+import type {
+  AppSuspension,
+  AuditActor,
+  AuditEntry,
+  AuditPage,
+  CanaryOptions,
+  CanaryState,
+  Deployment,
+  DeploymentCheck,
+  DeploymentStatus,
+  ErrorCode,
+  RootstockManifest,
+  Strike,
+  StrikeKind,
+  Suspension,
+  UsageAlertRule,
+} from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { createInfra } from "../infra/index.js";
 import type { BreakerPolicy } from "./breaker.js";
 
 /** Audit entries kept per tenant, and for how long. */
@@ -33,7 +50,7 @@ export interface AuditQuery {
 
 /** SQLite rows hold at most 2 MB; package files are stored in chunks of this size. */
 const CHUNK = 1 << 20;
-/** A deployment stuck in pending, migrating or activating this long no longer blocks the next one. */
+/** A deployment stuck in pending, migrating, checking or activating this long no longer blocks the next one (a canary blocks until it ends). */
 export const STALE_DEPLOYMENT_MS = 15 * 60 * 1000;
 
 export interface StoredPackage {
@@ -58,6 +75,28 @@ export interface StrikeInput {
   deployment: string;
   requestId?: string;
   cause?: string;
+}
+
+/** What the gateway needs to send a share of an app's requests to its canary. */
+export interface CanaryRoute {
+  deployment: Deployment;
+  manifest: RootstockManifest;
+  percent: number;
+}
+
+/** The pointer of an app: its active deployment, a running canary, and a suspension. */
+export interface Pointer {
+  deployment: Deployment;
+  manifest: RootstockManifest;
+  suspended?: Suspension;
+  canary?: CanaryRoute;
+}
+
+/** A canary that ended: promoted ones still need infra's activation (schedules, queues). */
+export interface CanaryEnd {
+  deployment: Deployment;
+  manifest: RootstockManifest;
+  outcome: NonNullable<CanaryState["outcome"]>;
 }
 
 type Row = Record<string, SqlStorageValue>;
@@ -93,7 +132,13 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE TABLE IF NOT EXISTS strikes (app_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, deployment TEXT NOT NULL, request_id TEXT, cause TEXT);
       CREATE INDEX IF NOT EXISTS strikes_app ON strikes (app_id, at);
       CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    // Columns added after the table first shipped.
+    const columns = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(deployments)").toArray().map((c) => c.name));
+    for (const [name, type] of [["migrated_at", "INTEGER"], ["check_result", "TEXT"], ["canary", "TEXT"]] as const) {
+      if (!columns.has(name)) this.sql.exec(`ALTER TABLE deployments ADD COLUMN ${name} ${type}`);
+    }
   }
 
   // ---- usage alerts (observe/webhook.ts) ----
@@ -177,15 +222,22 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
 
   // ---- deployments ----
 
-  /** The active deployment of an app, its manifest, and its suspension if the circuit breaker took it offline. */
-  active(appId: string): { deployment: Deployment; manifest: RootstockManifest; suspended?: Suspension } | null {
+  /** The active deployment of an app, its manifest, its suspension if the circuit breaker took it offline, and its canary if one runs. */
+  active(appId: string): Pointer | null {
     const row = this.sql
       .exec<Row>("SELECT d.*, p.manifest FROM apps a JOIN deployments d ON d.id = a.active JOIN packages p ON p.digest = d.digest WHERE a.app_id = ?", appId)
       .toArray()[0];
     if (!row) return null;
-    const out: { deployment: Deployment; manifest: RootstockManifest; suspended?: Suspension } = { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest };
+    const out: Pointer = { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest };
     const suspended = this.suspended(appId);
     if (suspended) out.suspended = suspended;
+    const canary = this.sql
+      .exec<Row>("SELECT d.*, p.manifest FROM deployments d JOIN packages p ON p.digest = d.digest WHERE d.app_id = ? AND d.status = 'canary'", appId)
+      .toArray()[0];
+    if (canary) {
+      const deployment = toDeployment(canary);
+      out.canary = { deployment, manifest: JSON.parse(canary.manifest as string) as RootstockManifest, percent: deployment.canary!.percent };
+    }
     return out;
   }
 
@@ -213,9 +265,9 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return { active, deployments };
   }
 
-  /** The highest schema version of any deployment of the app that became active. */
+  /** The highest schema version of any deployment of the app that was migrated (even if it failed its check or canary afterwards) or became active. */
   schemaHighWater(appId: string): number {
-    const row = this.sql.exec<Row>("SELECT MAX(schema_version) AS v FROM deployments WHERE app_id = ? AND activated_at IS NOT NULL", appId).toArray()[0];
+    const row = this.sql.exec<Row>("SELECT MAX(schema_version) AS v FROM deployments WHERE app_id = ? AND (activated_at IS NOT NULL OR migrated_at IS NOT NULL)", appId).toArray()[0];
     return (row?.v as number | null) ?? 0;
   }
 
@@ -227,8 +279,12 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return this.ctx.storage.transactionSync((): Result<Deployment> => {
       const now = Date.now();
       const busy = this.sql
-        .exec<Row>("SELECT id FROM deployments WHERE app_id = ? AND status IN ('pending', 'migrating', 'activating') AND created_at > ?", input.appId, now - STALE_DEPLOYMENT_MS)
+        .exec<Row>(
+          "SELECT id, status FROM deployments WHERE app_id = ? AND (status = 'canary' OR (status IN ('pending', 'migrating', 'checking', 'activating') AND created_at > ?))",
+          input.appId, now - STALE_DEPLOYMENT_MS,
+        )
         .toArray()[0];
+      if (busy?.status === "canary") return err("E_CONFLICT", "a canary of this app is running; promote or abort it first (POST /v1/apps/{appId}/canary)", { deployment: busy.id });
       if (busy) return err("E_CONFLICT", "another deployment of this app is in progress", { deployment: busy.id });
       const active = this.activeId(input.appId);
       if (input.expectedActive !== undefined && input.expectedActive !== active) {
@@ -244,34 +300,110 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     });
   }
 
+  /** The migrations ran: the database is at the deployment's schema from now on, whatever happens next. */
+  migrated(appId: string, id: string): void {
+    this.sql.exec("UPDATE deployments SET status = 'checking', migrated_at = ? WHERE app_id = ? AND id = ? AND status = 'migrating'", Date.now(), appId, id);
+  }
+
   /** Switch the active pointer to a migrated deployment: a compare-and-swap against the pointer seen at begin. */
-  activate(appId: string, id: string): Result<Deployment> {
+  activate(appId: string, id: string, check?: DeploymentCheck): Result<Deployment> {
     return this.ctx.storage.transactionSync((): Result<Deployment> => {
       const row = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND id = ?", appId, id).toArray()[0];
-      if (!row || row.status !== "migrating") return err("E_CONFLICT", "the deployment is not waiting to be activated", { deployment: id });
-      const active = this.activeId(appId);
-      if (active !== ((row.expected_active as string | null) ?? null)) {
-        const message = "the active deployment changed while migrating";
-        this.fail(appId, id, { code: "E_CONFLICT", message });
-        return err("E_CONFLICT", message, { active });
-      }
-      const now = Date.now();
-      if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
-      this.sql.exec("UPDATE deployments SET status = 'active', activated_at = ? WHERE id = ?", now, id);
-      this.sql.exec("UPDATE apps SET active = ? WHERE app_id = ?", id, appId);
-      // A new deployment, or a rollback, starts with a clean record.
-      this.clearBreaker(appId);
+      if (!row || (row.status !== "migrating" && row.status !== "checking")) return err("E_CONFLICT", "the deployment is not waiting to be activated", { deployment: id });
+      const cas = this.expected(row);
+      if (!cas.ok) return cas;
+      if (check) this.sql.exec("UPDATE deployments SET check_result = ? WHERE id = ?", JSON.stringify(check), id);
+      this.switchTo(appId, id);
       return ok(this.deployment(appId, id)!);
     });
   }
 
-  fail(appId: string, id: string, error: { code: string; message: string }): void {
-    this.sql.exec("UPDATE deployments SET status = 'failed', error = ? WHERE app_id = ? AND id = ? AND status IN ('pending', 'migrating', 'activating')", JSON.stringify(error), appId, id);
+  /** Start the canary of a checked deployment: it serves options.percent of the requests until it ends. */
+  startCanary(tenantId: string, appId: string, id: string, options: Required<CanaryOptions>, check: DeploymentCheck): Result<Deployment> {
+    return this.thenSchedule((): Result<Deployment> => {
+      const row = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND id = ?", appId, id).toArray()[0];
+      if (!row || row.status !== "checking") return err("E_CONFLICT", "the deployment is not waiting to be activated", { deployment: id });
+      const cas = this.expected(row);
+      if (!cas.ok) return cas;
+      if (this.activeId(appId) === null) {
+        this.fail(appId, id, { code: "E_CONFLICT", message: "a canary needs an active deployment to run next to" });
+        return err("E_CONFLICT", "a canary needs an active deployment to run next to; deploy without canary first");
+      }
+      const now = Date.now();
+      const state: CanaryState = { ...options, startedAt: now, deadline: now + options.minutes * 60_000, served: 0, failed: 0 };
+      this.sql.exec("UPDATE deployments SET status = 'canary', check_result = ?, canary = ? WHERE id = ?", JSON.stringify(check), JSON.stringify(state), id);
+      // The alarm that decides canaries at their deadline runs without a request, so it needs to know its tenant.
+      this.sql.exec("INSERT INTO meta (key, value) VALUES ('tenant', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", tenantId);
+      return ok(this.deployment(appId, id)!);
+    });
+  }
+
+  /**
+   * One request the canary served, failed or not. Ends the canary once its numbers decide it:
+   * failed as soon as more than maxErrorRate of its requests can no longer be avoided, promoted
+   * after requests with at most that share failed. Null while it runs (or when it already ended).
+   */
+  canaryOutcome(appId: string, id: string, failed: boolean): CanaryEnd | null {
+    return this.thenSchedule((): CanaryEnd | null => {
+      const row = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND id = ? AND status = 'canary'", appId, id).toArray()[0];
+      if (!row) return null;
+      const state = JSON.parse(row.canary as string) as CanaryState;
+      state.served++;
+      if (failed) state.failed++;
+      if (state.failed > state.maxErrorRate * state.requests) return this.endCanary(row, state, "failed", { kind: "platform" });
+      if (state.served >= state.requests) return this.endCanary(row, state, "promoted", { kind: "platform" });
+      this.sql.exec("UPDATE deployments SET canary = ? WHERE id = ?", JSON.stringify(state), id);
+      return null;
+    });
+  }
+
+  /** An admin ends the running canary: promote it now, or abort it. The gateway audits the request. */
+  decideCanary(appId: string, action: "promote" | "abort"): Result<CanaryEnd> {
+    return this.thenSchedule((): Result<CanaryEnd> => {
+      const row = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND status = 'canary'", appId).toArray()[0];
+      if (!row) return err("E_CONFLICT", "no canary of this app is running", { appId });
+      return ok(this.endCanary(row, canaryOf(row), action === "promote" ? "promoted" : "aborted"));
+    });
+  }
+
+  /** Canaries past their deadline: decided on what they served by then (none failed too often: promoted). */
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    const ended: CanaryEnd[] = this.thenSchedule(() =>
+      this.sql
+        .exec<Row>("SELECT * FROM deployments WHERE status = 'canary'")
+        .toArray()
+        .filter((row) => canaryOf(row).deadline <= now)
+        .map((row) => {
+          const s = canaryOf(row);
+          return this.endCanary(row, s, s.failed > s.maxErrorRate * Math.max(s.served, 1) ? "failed" : "promoted", { kind: "platform" });
+        }),
+    );
+    const tenantId = this.sql.exec<Row>("SELECT value FROM meta WHERE key = 'tenant'").toArray()[0]?.value as string | undefined;
+    if (!tenantId) return;
+    const infra = createInfra(this.env);
+    for (const end of ended) {
+      if (end.outcome !== "promoted") continue;
+      try {
+        await infra.activate(tenantId, end.deployment.appId, end.manifest);
+      } catch (e) {
+        console.error(JSON.stringify({ rootstock: "error", tenantId, appId: end.deployment.appId, message: "could not activate the promoted canary's schedules and queues", cause: String(e) }));
+      }
+    }
+  }
+
+  fail(appId: string, id: string, error: { code: string; message: string; detail?: Record<string, unknown> }, check?: DeploymentCheck): void {
+    this.sql.exec(
+      "UPDATE deployments SET status = 'failed', error = ?, check_result = coalesce(?, check_result) WHERE app_id = ? AND id = ? AND status IN ('pending', 'migrating', 'checking', 'activating')",
+      JSON.stringify(error), check ? JSON.stringify(check) : null, appId, id,
+    );
   }
 
   /** Uninstall: no active deployment any more; history and packages stay. */
   uninstall(appId: string): boolean {
-    return this.ctx.storage.transactionSync(() => {
+    return this.thenSchedule(() => {
+      const canary = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND status = 'canary'", appId).toArray()[0];
+      if (canary) this.endCanary(canary, canaryOf(canary), "aborted");
       const active = this.activeId(appId);
       if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
       const known = this.sql.exec<Row>("SELECT app_id FROM apps WHERE app_id = ?", appId).toArray().length > 0;
@@ -345,6 +477,64 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.sql.exec("DELETE FROM strikes WHERE app_id = ?", appId);
   }
 
+  /** The compare-and-swap of a deployment against the pointer it saw at begin; a mismatch fails it. */
+  private expected(row: Row): Result<true> {
+    const active = this.activeId(row.app_id as string);
+    if (active === ((row.expected_active as string | null) ?? null)) return ok(true);
+    const message = "the active deployment changed while migrating";
+    this.fail(row.app_id as string, row.id as string, { code: "E_CONFLICT", message });
+    return err("E_CONFLICT", message, { active });
+  }
+
+  private switchTo(appId: string, id: string): void {
+    const active = this.activeId(appId);
+    if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
+    this.sql.exec("UPDATE deployments SET status = 'active', activated_at = ? WHERE id = ?", Date.now(), id);
+    this.sql.exec("UPDATE apps SET active = ? WHERE app_id = ?", id, appId);
+    // A new deployment, or a rollback, starts with a clean record.
+    this.clearBreaker(appId);
+  }
+
+  /** End a canary (inside a transaction): promoted switches the pointer, the others fail it. Platform decisions are audited here. */
+  private endCanary(row: Row, current: CanaryState, outcome: CanaryEnd["outcome"], actor?: AuditActor): CanaryEnd {
+    const appId = row.app_id as string;
+    const id = row.id as string;
+    const now = Date.now();
+    const state: CanaryState = { ...current, outcome, endedAt: now };
+    this.sql.exec("UPDATE deployments SET canary = ? WHERE id = ?", JSON.stringify(state), id);
+    if (outcome === "promoted") this.switchTo(appId, id);
+    else {
+      const message = outcome === "failed" ? state.failed + " of " + state.served + " canary requests failed (at most " + state.maxErrorRate * 100 + "% allowed)" : "the canary was aborted";
+      this.sql.exec("UPDATE deployments SET status = 'failed', error = ? WHERE id = ?", JSON.stringify({ code: "E_CANARY_FAILED", message }), id);
+    }
+    if (actor) {
+      this.appendAudit({
+        at: now,
+        action: "canary.end",
+        actor,
+        appId,
+        detail: { deployment: id, outcome, served: state.served, failed: state.failed },
+      });
+    }
+    return { deployment: this.deployment(appId, id)!, manifest: this.manifestOf(row.digest as string), outcome };
+  }
+
+  /** A transaction that may start or end canaries; afterwards, the alarm is at the earliest deadline of those still running (none without any). */
+  private thenSchedule<T>(fn: () => T): T {
+    const out = this.ctx.storage.transactionSync(fn);
+    const deadlines = this.sql
+      .exec<Row>("SELECT canary FROM deployments WHERE status = 'canary'")
+      .toArray()
+      .map((r) => (JSON.parse(r.canary as string) as CanaryState).deadline);
+    if (deadlines.length) void this.ctx.storage.setAlarm(Math.min(...deadlines));
+    else void this.ctx.storage.deleteAlarm();
+    return out;
+  }
+
+  private manifestOf(digest: string): RootstockManifest {
+    return JSON.parse(this.sql.exec<Row>("SELECT manifest FROM packages WHERE digest = ?", digest).one().manifest as string) as RootstockManifest;
+  }
+
   private activeId(appId: string): string | null {
     return (this.sql.exec<Row>("SELECT active FROM apps WHERE app_id = ?", appId).toArray()[0]?.active as string | null | undefined) ?? null;
   }
@@ -352,6 +542,10 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
 
 function toPackage(row: Row): StoredPackage {
   return { digest: row.digest as string, manifest: JSON.parse(row.manifest as string) as RootstockManifest, size: row.size as number, createdAt: row.created_at as number };
+}
+
+function canaryOf(row: Row): CanaryState {
+  return JSON.parse(row.canary as string) as CanaryState;
 }
 
 function toStrike(row: Row): Strike {
@@ -372,7 +566,9 @@ function toDeployment(row: Row): Deployment {
     createdAt: row.created_at as number,
   };
   if (row.activated_at != null) d.activatedAt = row.activated_at as number;
-  if (row.error != null) d.error = JSON.parse(row.error as string) as { code: string; message: string };
+  if (row.error != null) d.error = JSON.parse(row.error as string) as NonNullable<Deployment["error"]>;
+  if (row.check_result != null) d.check = JSON.parse(row.check_result as string) as DeploymentCheck;
+  if (row.canary != null) d.canary = JSON.parse(row.canary as string) as CanaryState;
   return d;
 }
 

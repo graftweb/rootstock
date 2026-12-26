@@ -397,6 +397,59 @@ describe("deployments", () => {
   });
 });
 
+describe("deployment safety", () => {
+  const SAFE = "conformance.safety";
+  const version = async () => ((await (await t.call(SAFE, "/")).json()) as { version: string }).version;
+  const history = () => t.admin.deployments(SAFE);
+  const mode = (version: string, MODE: string) => ({ manifest: { version, vars: { MODE } } });
+
+  it("checks a deployment before it takes traffic, and keeps the active one when the check fails", async () => {
+    const first = await t.deploy("safety", mode("1.0.0", "ok"));
+    expect(first.check).toMatchObject({ result: "passed", status: 204 });
+    await t.grantAll(SAFE);
+    await expect(t.deploy("safety", mode("1.1.0", "unhealthy"))).rejects.toMatchObject({ code: "E_DEPLOY_CHECK_FAILED" });
+    const h = await history();
+    expect(h.active).toBe(first.id);
+    expect(h.deployments[0]).toMatchObject({ version: "1.1.0", status: "failed", error: { code: "E_DEPLOY_CHECK_FAILED" }, check: { result: "failed", status: 503 } });
+    expect(await version()).toBe("1.0.0");
+  });
+
+  it("rolls back a canary whose requests fail, and promotes one whose requests succeed", async () => {
+    const bad = await t.deploy("safety", { ...mode("2.0.0", "failing"), canary: { percent: 50, requests: 20, maxErrorRate: 0.1 } });
+    expect(bad.status).toBe("canary");
+    const failed = await eventually(
+      async () => {
+        await t.call(SAFE, "/");
+        return (await history()).deployments.find((d) => d.id === bad.id)!;
+      },
+      (d) => d.status !== "canary",
+    );
+    expect(failed).toMatchObject({ status: "failed", error: { code: "E_CANARY_FAILED" }, canary: { outcome: "failed", failed: 3 } });
+    expect(await eventually(version, (v) => v === "1.0.0")).toBe("1.0.0");
+
+    const good = await t.deploy("safety", { ...mode("3.0.0", "ok"), canary: { percent: 50, requests: 10, maxErrorRate: 0 } });
+    const seen = new Set<string>();
+    const h = await eventually(
+      async () => {
+        seen.add(await version());
+        return history();
+      },
+      (h) => h.active === good.id,
+    );
+    expect(h.active).toBe(good.id);
+    expect([...seen].sort()).toEqual(["1.0.0", "3.0.0"]);
+    expect(await eventually(version, (v) => v === "3.0.0")).toBe("3.0.0");
+  }, 90_000);
+
+  it("decides a canary at its deadline, and lets an admin abort one", async () => {
+    const timed = await t.deploy("safety", { ...mode("4.0.0", "ok"), canary: { percent: 1, minutes: 0.05 } });
+    expect((await eventually(history, (h) => h.active === timed.id)).active).toBe(timed.id);
+    const aborted = await t.deploy("safety", { ...mode("5.0.0", "ok"), canary: { percent: 1 } });
+    expect(await t.admin.canary(SAFE, "abort")).toMatchObject({ id: aborted.id, status: "failed", canary: { outcome: "aborted" } });
+    expect((await history()).active).toBe(timed.id);
+  }, 60_000);
+});
+
 describe("rate limits", () => {
   const BENCH = "bench.main";
   const ping = (userId: string) => t.call(BENCH, "/ping", { as: { userId } });

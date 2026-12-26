@@ -65,8 +65,10 @@ or from your backend, for example when an AI assistant in your host built the pa
 
 ```ts
 await admin.putPackage("com.example.notes", digest, zip);           // idempotent; the digest is checked
-const d = await admin.deploy("com.example.notes", { digest });     // migrations, then the switch
+const d = await admin.deploy("com.example.notes", { digest });     // migrations, the smoke check, then the switch
 ```
+
+Before the switch the new deployment is loaded and gets the platform event `health` (the app's `health()` handler); if it fails, the deployment fails with `E_DEPLOY_CHECK_FAILED`, the active one stays, and `d.check` says why. With `{ digest, canary: { percent: 10 } }` it becomes a canary instead: it serves 10% of the requests until its numbers promote it (or roll it back with `E_CANARY_FAILED`), or until `admin.canary(appId, "promote" | "abort")`; `deployment.canary` has its settings and counts.
 
 `admin.deployments(appId)` (`{ active, deployments }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
 
@@ -226,7 +228,7 @@ Each rule calls the webhook once per window and app when the threshold is reache
 
 ## 12. Audit
 
-Every change made through the admin API is recorded once it succeeded: deployments, rollbacks and promotions, grants, resource decisions, secrets (the name and a fingerprint, never the value), consents, revocations, dead-letter replays, exports, and the operator's tenant registrations. Each entry says who made it (a static admin key, the tenant key by `kid`, or the operator), when, for which app, and the request id.
+Every change made through the admin API is recorded once it succeeded: deployments, rollbacks and promotions, the end of a canary (`canary.end`, also when the platform decided it, as actor `platform`), grants, resource decisions, secrets (the name and a fingerprint, never the value), consents, revocations, dead-letter replays, exports, and the operator's tenant registrations. Each entry says who made it (a static admin key, the tenant key by `kid`, or the operator), when, for which app, and the request id.
 
 ```ts
 const page = await admin.audit({ appId: "com.acme.notes" }); // the newest 100, oldest first

@@ -379,7 +379,8 @@ describe("gateway, control and runtime on workerd", () => {
     const res = await asHost("/acme/com.acme.db/b");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { results: { text: string }[]; kinds: string[] };
-    expect(body.results.map((r) => r.text)).toEqual(["/a", "/b"]);
+    // The smoke check reached fetch() first: the app has no health() handler.
+    expect(body.results.map((r) => r.text)).toEqual(["/__rootstock/events/health", "/a", "/b"]);
     expect(body.kinds).toEqual(["DB", "RS"]);
 
     // A failing migration leaves the active deployment as it was.

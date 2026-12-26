@@ -79,7 +79,8 @@ describe.skipIf(!built)("rootstock logs with workerd", () => {
   it("prints the newest entries", async () => {
     await call("/one");
     let printed: LogEntry[] = [];
-    for (let i = 0; i < 30 && !printed.some((e) => e.type === "console"); i++) {
+    const saw = (e: LogEntry) => e.type === "console" && e.message === "saw /one";
+    for (let i = 0; i < 30 && !printed.some(saw); i++) {
       await new Promise((r) => setTimeout(r, 100));
       const log = vi.spyOn(console, "log").mockImplementation(() => {});
       try {
@@ -90,7 +91,7 @@ describe.skipIf(!built)("rootstock logs with workerd", () => {
       }
     }
     expect(printed.find((e) => e.type === "request")).toMatchObject({ method: "GET", path: "/one", status: 200 });
-    expect(printed.find((e) => e.type === "console")).toMatchObject({ level: "log", message: "saw /one" });
+    expect(printed.find(saw)).toMatchObject({ level: "log", message: "saw /one" });
     await expect(runLogs(["--app", APP, "--limit", "0", "--url", url, "--key", "key1"])).rejects.toThrow(/--limit/);
     await expect(runLogs(["--app", APP, "--type", "x", "--url", url, "--key", "key1"])).rejects.toThrow(/--type/);
   });

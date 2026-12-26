@@ -1,5 +1,5 @@
 /*
- * The admin commands: deployments, rollback, promote, describe, secrets, grant and shared, on the admin API
+ * The admin commands: deployments, rollback, promote, canary, describe, secrets, grant and shared, on the admin API
  * (docs/design §4). Each prints text, or with --json what the gateway answered.
  */
 import { existsSync } from "node:fs";
@@ -10,7 +10,7 @@ import { admin, adminClient, adminTarget, ADMIN_OPTIONS } from "./admin.js";
 import { readManifest } from "./build.js";
 import { CliError } from "./report.js";
 
-export const MANAGE_COMMANDS = ["deployments", "rollback", "promote", "describe", "secrets", "grant", "shared"] as const;
+export const MANAGE_COMMANDS = ["deployments", "rollback", "promote", "canary", "describe", "secrets", "grant", "shared"] as const;
 export type ManageCommand = (typeof MANAGE_COMMANDS)[number];
 
 export const MANAGE_USAGE = `  deployments             List the app's deployments, newest first; * marks the active one
@@ -19,6 +19,7 @@ export const MANAGE_USAGE = `  deployments             List the app's deployment
       --to <deployment>     Default: the deployment that was active before the current one
       --allow-schema-mismatch  Roll back to code that expects an older schema
   promote <draft>         Deploy a draft's package (<id>--draft-<n>) as the next deployment of its app
+  canary promote|abort    End the app's running canary (deploy --canary): make it active now, or roll it back
   describe                The active version, its scopes, public paths and API description
   secrets list            The app's secrets: whether each is set, when, and a fingerprint (never the value)
   secrets set <NAME> [value]
@@ -73,11 +74,17 @@ export function previousDeployment(history: DeploymentHistory): Deployment | und
   return history.deployments.slice(i + 1).find((d) => d.status === "superseded" && d.digest !== current.digest);
 }
 
+/** "; served n requests, m failed" for a deployment that had a canary. */
+export function canaryCounts(d: Deployment): string {
+  return d.canary ? "; it served " + d.canary.served + " request" + (d.canary.served === 1 ? "" : "s") + ", " + d.canary.failed + " failed" : "";
+}
+
 export function formatDeployments(history: DeploymentHistory): string {
   if (!history.deployments.length) return "no deployments";
   const rows = [["", "ID", "VERSION", "SCHEMA", "STATUS", "CREATED", "ERROR"]];
   for (const d of history.deployments) {
-    rows.push([d.id === history.active ? "*" : "", d.id, d.version, String(d.schemaVersion), d.status, time(d.createdAt), d.error ? d.error.code + " " + d.error.message : ""]);
+    const status = d.status === "canary" && d.canary ? "canary " + d.canary.percent + "% (" + d.canary.served + "/" + d.canary.requests + ", " + d.canary.failed + " failed)" : d.status;
+    rows.push([d.id === history.active ? "*" : "", d.id, d.version, String(d.schemaVersion), status, time(d.createdAt), d.error ? d.error.code + " " + d.error.message : ""]);
   }
   return table(rows);
 }
@@ -100,8 +107,8 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
   const print = (value: unknown, text: () => string) => console.log(json ? JSON.stringify(value) : text());
   let args = positionals;
   let sub: string | undefined;
-  if (cmd === "secrets" || cmd === "grant" || cmd === "shared") {
-    const allowed = cmd === "secrets" ? ["list", "set"] : cmd === "grant" ? ["show"] : ["list", "show", "quota", "delete"];
+  if (cmd === "secrets" || cmd === "grant" || cmd === "shared" || cmd === "canary") {
+    const allowed = cmd === "secrets" ? ["list", "set"] : cmd === "grant" ? ["show"] : cmd === "canary" ? ["promote", "abort"] : ["list", "show", "quota", "delete"];
     sub = args[0];
     if (!sub || !allowed.includes(sub)) throw new CliError(cmd + " needs a subcommand: " + allowed.join(" or "), [], "Run rootstock help.");
     args = args.slice(1);
@@ -165,6 +172,11 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
       }
       const d = await call("rollback", client.rollback(app, { to, ...(v["allow-schema-mismatch"] ? { allowSchemaMismatch: true } : {}) }));
       print(d, () => "rolled back " + app + " to " + d.version + " (from " + to + ") as " + d.id + "; the schema stays at its version");
+      return 0;
+    }
+    case "canary": {
+      const d = await call("canary " + sub, client.canary(app, sub as "promote" | "abort"));
+      print(d, () => (sub === "promote" ? "promoted the canary " + d.id + ": " + d.appId + "@" + d.version + " is active" : "aborted the canary " + d.id + " (" + d.version + "); the active deployment stays") + canaryCounts(d));
       return 0;
     }
     case "describe": {

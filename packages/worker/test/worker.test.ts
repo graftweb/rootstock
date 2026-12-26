@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodePrincipal, type Principal } from "@graftweb/rootstock-protocol";
-import { defineWorker, hasScope, principalOf, requireScope, requireUser } from "../src/index.js";
+import { defineWorker, hasScope, principalOf, requireScope, requireUser, RootstockError } from "../src/index.js";
 
 const principal: Principal = { tenantId: "acme", kind: "client", userId: "u1", scopes: ["notes.read"], requestId: "r1" };
 const env = {} as never;
@@ -27,7 +27,21 @@ describe("defineWorker", () => {
 
   it("only defines the handlers given", () => {
     expect(Object.keys(defineWorker({ fetch: () => new Response() }))).toEqual(["fetch"]);
-    expect(Object.keys(defineWorker({ scheduled() {}, queue() {} })).sort()).toEqual(["fetch", "queue", "scheduled"]);
+    expect(Object.keys(defineWorker({ scheduled() {}, queue() {}, health() {} })).sort()).toEqual(["fetch", "health", "queue", "scheduled"]);
+  });
+
+  it("passes health() through, and maps its RootstockError to a response", async () => {
+    const event = { deployment: "d1", version: "1.0.0" };
+    const ctx = { waitUntil() {}, principal: { ...principal, kind: "app" as const, scopes: ["*"] } };
+    expect(await defineWorker({ health() {} }).health!(event, env, ctx)).toBeUndefined();
+    const failing = defineWorker({
+      health() {
+        throw new RootstockError("E_INTERNAL", "the database is not reachable");
+      },
+    });
+    const res = (await failing.health!(event, env, ctx)) as Response;
+    expect(res.status).toBe(500);
+    expect(((await res.json()) as { error: { message: string } }).error.message).toBe("the database is not reachable");
   });
 
   it("checks scopes and users", () => {

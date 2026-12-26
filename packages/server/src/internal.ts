@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { AuditActor, Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
+import type { AuditActor, Deployment, DeploymentCheck, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv, WorkerCode } from "./env.js";
 
 export interface Target {
@@ -62,8 +62,14 @@ export interface Control {
   /**
    * The active deployment of an app and what the loader needs to run it. The pointer is cached in
    * the isolate for about a second (the switch window); package content is cached by digest.
+   * split: an HTTP request, which a running canary gets its share of (ActiveApp.canary).
    */
-  active(tenantId: string, appId: string): Promise<ActiveApp | undefined>;
+  active(tenantId: string, appId: string, options?: { split?: boolean }): Promise<ActiveApp | undefined>;
+  /**
+   * Count one request a canary served (failed: a 5xx, or no answer). Its numbers may end it:
+   * promoted (the pointer switches) or failed. Never throws.
+   */
+  canaryOutcome(tenantId: string, appId: string, deployment: string, failed: boolean): Promise<void>;
   /**
    * The circuit breaker: count a timeout, a limit error or an attributed restart against the
    * deployment that was active. Enough of them within the policy's window suspend the app until it
@@ -77,6 +83,11 @@ export interface Control {
 /** What control needs from the other modules. src/control exports createControl(env: PlatformEnv, deps: ControlDeps): Control. */
 export interface ControlDeps {
   infra: Infra;
+  /**
+   * The smoke check of a deployment that is not active yet: load it and deliver the health event
+   * (the runtime). Without it deployments are not checked (result "none").
+   */
+  check?(tenantId: string, app: ActiveApp): Promise<DeploymentCheck>;
 }
 
 export interface ActiveApp {
@@ -87,6 +98,8 @@ export interface ActiveApp {
   mainModule: string;
   /** Set while the circuit breaker holds the app offline: the runtime refuses to run it (E_APP_SUSPENDED). */
   suspended?: Suspension;
+  /** The deployment is a running canary, not the active one: report each request's outcome with canaryOutcome. */
+  canary?: true;
 }
 
 /** src/infra. It exports createInfra(env: PlatformEnv, deps?: InfraDeps): Infra. */

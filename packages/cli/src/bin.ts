@@ -9,6 +9,7 @@ import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./
 import { TYPES_FILE, writeTypes } from "./types.js";
 import { METRICS_USAGE, runMetrics } from "./metrics.js";
 import { CliError, formatIssues, type Issue } from "./report.js";
+import type { CanaryOptions } from "@graftweb/rootstock-protocol";
 
 const USAGE = `rootstock <command> [options]
 
@@ -33,6 +34,10 @@ Commands:
                             Or private_key_jwt with the tenant's key (env ROOTSTOCK_TENANT, ROOTSTOCK_PRIVATE_KEY)
       --app <id>            Deploy as another app id, such as a draft "<id>--draft-1"
       --expect <id|none>    Deploy only if this deployment is still active
+      --canary <percent>    Serve percent (1-99) of the requests from it first; promoted after
+                            --canary-requests (default 100) with at most --canary-error-rate
+                            (default 0.05) failed, else rolled back; decided after --canary-minutes
+                            (default 30) at the latest. rootstock canary promote|abort ends it early
       --entry <file>
 ${MANAGE_USAGE}
 ${LOGS_USAGE}
@@ -60,6 +65,24 @@ ${METRICS_USAGE}
 Every command accepts --json for machine-readable output.`;
 
 type Out = { json: boolean };
+
+/** --canary and its settings as DeployOptions.canary; the gateway checks the bounds. */
+function canaryOption(v: Record<string, string | boolean | undefined>): { canary?: CanaryOptions } {
+  const num = (name: string) => {
+    const raw = v[name];
+    if (raw === undefined) return undefined;
+    const n = Number(raw);
+    if (typeof raw !== "string" || raw.trim() === "" || !Number.isFinite(n)) throw new CliError("--" + name + " must be a number");
+    return n;
+  };
+  const percent = num("canary");
+  const settings = { requests: num("canary-requests"), maxErrorRate: num("canary-error-rate"), minutes: num("canary-minutes") };
+  if (percent === undefined) {
+    if (Object.values(settings).some((s) => s !== undefined)) throw new CliError("--canary-requests, --canary-error-rate and --canary-minutes need --canary <percent>");
+    return {};
+  }
+  return { canary: { percent, ...Object.fromEntries(Object.entries(settings).filter(([, s]) => s !== undefined)) } };
+}
 
 function printIssues(issues: Issue[], out: Out): void {
   if (!out.json && issues.length) console.error(formatIssues(issues));
@@ -91,6 +114,10 @@ async function main(argv: string[]): Promise<number> {
       ...ADMIN_OPTIONS,
       app: { type: "string" },
       expect: { type: "string" },
+      canary: { type: "string" },
+      "canary-requests": { type: "string" },
+      "canary-error-rate": { type: "string" },
+      "canary-minutes": { type: "string" },
       json: { type: "boolean" },
     },
   });
@@ -134,10 +161,17 @@ async function main(argv: string[]): Promise<number> {
         ...entry,
         ...(v.app ? { app: v.app } : {}),
         ...(v.expect ? { expectedActive: v.expect === "none" ? null : v.expect } : {}),
+        ...canaryOption(v),
         onProgress: (m) => out.json || console.error(m),
       });
       if (out.json) console.log(JSON.stringify(r.deployment));
-      else console.log("deployed " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + " (schema " + r.deployment.schemaVersion + ")");
+      else if (r.deployment.status === "canary") {
+        const c = r.deployment.canary!;
+        console.log(
+          "canary " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + ": " + c.percent + "% of requests until " + c.requests + " are served or " + new Date(c.deadline).toISOString() +
+            "\n  rootstock deployments shows its numbers; rootstock canary promote|abort ends it now",
+        );
+      } else console.log("deployed " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + " (schema " + r.deployment.schemaVersion + ")");
       return 0;
     }
     default:

@@ -1,7 +1,8 @@
 /*
- * The control plane: package upload, deployments (migrate, then switch the active pointer),
- * rollback with a schema guard, draft promotion, uninstall, history and describe, and the circuit
- * breaker that suspends an app after repeated timeouts, limit errors or restarts.
+ * The control plane: package upload, deployments (migrate, smoke check, then switch the active
+ * pointer, or run a canary first), rollback with a schema guard, draft promotion, uninstall,
+ * history and describe, and the circuit breaker that suspends an app after repeated timeouts,
+ * limit errors or restarts.
  */
 import {
   DEFAULT_MAIN,
@@ -19,18 +20,20 @@ import {
   validateManifest,
   type AppDescription,
   type AppSuspension,
+  type CanaryOptions,
+  type CanaryRequest,
   type Deployment,
+  type DeploymentCheck,
   type DeployRequest,
   type RollbackRequest,
   type RootstockManifest,
   type StrikeKind,
   type StrikeRequest,
-  type Suspension,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import type { ActiveApp, Control, ControlDeps } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
-import type { RegistryObject, Result, StoredPackage } from "./registry.js";
+import type { CanaryEnd, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
 import { readZip } from "./zip.js";
 import { zipStream, type ZipEntry } from "../infra/zip.js";
@@ -47,6 +50,8 @@ export const PACKAGE_LIMITS = { maxUploadBytes: 10 << 20, maxEntries: 1000, maxB
 export const POINTER_TTL_MS = 1000;
 /** Files the loader gets as modules. */
 const MODULE_PATTERN = /\.(m?js|json|wasm)$/;
+/** Defaults and bounds of a canary (DeployRequest.canary). */
+export const CANARY = { requests: 100, maxErrorRate: 0.05, minutes: 30, maxMinutes: 1440, maxRequests: 1_000_000 } as const;
 /** Package paths the runtime uses for its own modules. */
 const RESERVED_PREFIX = "__rootstock/";
 /** Optional API descriptions a package can ship for describe. */
@@ -56,7 +61,7 @@ type Registry = DurableObjectStub<RegistryObject>;
 
 interface PointerEntry {
   at: number;
-  value: { deployment: Deployment; manifest: RootstockManifest; suspended?: Suspension } | null;
+  value: Pointer | null;
 }
 
 // Isolate caches. Pointers expire quickly; package content never changes for a digest.
@@ -111,13 +116,47 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return hit;
   }
 
-  async function active(tenantId: string, appId: string): Promise<ActiveApp | undefined> {
+  async function active(tenantId: string, appId: string, options: { split?: boolean } = {}): Promise<ActiveApp | undefined> {
     const p = await pointer(tenantId, appId);
     if (!p) return undefined;
+    // A request goes to the canary with its share; the active deployment's suspension does not hold the canary back.
+    if (options.split && p.canary && Math.random() * 100 < p.canary.percent) {
+      const c = p.canary;
+      return { deployment: c.deployment, manifest: c.manifest, ...(await content(tenantId, c.deployment.digest, c.manifest)), canary: true };
+    }
     const { modules, mainModule } = await content(tenantId, p.deployment.digest, p.manifest);
     const app: ActiveApp = { deployment: p.deployment, manifest: p.manifest, modules, mainModule };
     if (p.suspended) app.suspended = p.suspended;
     return app;
+  }
+
+  /** A promoted canary takes over the schedules and queues; any end changes the pointer. */
+  async function ended(tenantId: string, end: CanaryEnd | null): Promise<void> {
+    if (!end) return;
+    pointers.delete(tenantId + "/" + end.deployment.appId);
+    if (end.outcome === "promoted") await deps.infra.activate(tenantId, end.deployment.appId, end.manifest);
+  }
+
+  async function canaryOutcome(tenantId: string, appId: string, deployment: string, failed: boolean): Promise<void> {
+    try {
+      await ended(tenantId, (await registry(tenantId).canaryOutcome(appId, deployment, failed)) as CanaryEnd | null);
+    } catch (e) {
+      // Counting is best effort; the deadline still decides the canary.
+      console.error(JSON.stringify({ rootstock: "error", tenantId, appId, message: "could not count a canary request", cause: String(e) }));
+    }
+  }
+
+  async function decideCanary(tenantId: string, appId: string, body: CanaryRequest): Promise<Deployment> {
+    if (body?.action !== "promote" && body?.action !== "abort") throw new RootstockError("E_INVALID_REQUEST", 'the canary needs { action: "promote" | "abort" }');
+    const end = unwrap((await registry(tenantId).decideCanary(appId, body.action)) as Result<CanaryEnd>);
+    await ended(tenantId, end);
+    return end.deployment;
+  }
+
+  /** Load the deployment before it takes traffic and deliver it the health event. */
+  async function smoke(tenantId: string, deployment: Deployment, manifest: RootstockManifest): Promise<DeploymentCheck> {
+    if (!deps.check) return { result: "none", status: 0, wallMs: 0 };
+    return deps.check(tenantId, { deployment, manifest, ...(await content(tenantId, deployment.digest, manifest)) });
   }
 
   async function strike(tenantId: string, appId: string, input: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<void> {
@@ -198,15 +237,15 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
 
   /**
    * Deploy a stored package to an app: infra preflight (limits, required secrets), begin
-   * (E_CONFLICT while another deployment runs), apply
-   * each SQL binding's pending migrations, then switch the pointer by compare-and-swap. A failure
-   * before the switch leaves the active deployment as it was.
+   * (E_CONFLICT while another deployment or a canary runs), apply each SQL binding's pending
+   * migrations, the smoke check (not for rollbacks), then switch the pointer by compare-and-swap,
+   * or start the canary. A failure before the switch leaves the active deployment as it was.
    */
   async function deploy(
     tenantId: string,
     appId: string,
     digest: string,
-    options: { expectedActive?: string | null; migrate: boolean; dryRunFirst?: boolean },
+    options: { expectedActive?: string | null; migrate: boolean; dryRunFirst?: boolean; check: boolean; canary?: Required<CanaryOptions> },
   ): Promise<Deployment> {
     const reg = registry(tenantId);
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
@@ -228,7 +267,22 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       await reg.fail(appId, deployment.id, { code: error.code, message: error.message });
       throw error;
     }
-    const activated = unwrap((await reg.activate(appId, deployment.id)) as Result<Deployment>);
+    await reg.migrated(appId, deployment.id);
+    let check: DeploymentCheck | undefined;
+    if (options.check) {
+      check = await smoke(tenantId, deployment, pkg.manifest);
+      if (check.result === "failed") {
+        const error = new RootstockError("E_DEPLOY_CHECK_FAILED", "the new deployment failed its smoke check" + (check.error ? ": " + check.error : ""), {
+          deployment: deployment.id,
+          status: check.status,
+          ...(check.error ? { cause: check.error } : {}),
+        });
+        await reg.fail(appId, deployment.id, { code: error.code, message: error.message, detail: error.detail! }, check);
+        throw error;
+      }
+    }
+    if (options.canary) return unwrap((await reg.startCanary(tenantId, appId, deployment.id, options.canary, check!)) as Result<Deployment>);
+    const activated = unwrap((await reg.activate(appId, deployment.id, check)) as Result<Deployment>);
     pointers.delete(tenantId + "/" + appId);
     await deps.infra.activate(tenantId, appId, pkg.manifest);
     return activated;
@@ -250,7 +304,8 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       });
     }
     // The schema stays where it is: rollback switches code only.
-    return deploy(tenantId, appId, target.digest, { expectedActive: current?.deployment.id ?? null, migrate: false });
+    // Not checked either: the target ran before, and a rollback must not be held up.
+    return deploy(tenantId, appId, target.digest, { expectedActive: current?.deployment.id ?? null, migrate: false, check: false });
   }
 
   async function promote(tenantId: string, draftId: string, body: { expectedActive?: string | null }): Promise<Deployment> {
@@ -258,7 +313,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (!base) throw new RootstockError("E_INVALID_REQUEST", draftId + " is not a draft id (<appId>--draft-<n>)");
     const draft = await pointer(tenantId, draftId, true);
     if (!draft) throw new RootstockError("E_NO_DEPLOYMENT", "the draft has no active deployment to promote");
-    return deploy(tenantId, base, draft.deployment.digest, { expectedActive: body?.expectedActive, migrate: true, dryRunFirst: true });
+    return deploy(tenantId, base, draft.deployment.digest, { expectedActive: body?.expectedActive, migrate: true, dryRunFirst: true, check: true });
   }
 
   async function describe(tenantId: string, appId: string): Promise<AppDescription> {
@@ -292,7 +347,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
-    const known = rest === "" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest.startsWith("/packages/");
+    const known = rest === "" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
@@ -301,8 +356,10 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (route("/deployments", "POST")) {
       const body = await json<DeployRequest>(request);
       if (typeof body.digest !== "string") throw new RootstockError("E_INVALID_REQUEST", "a deployment needs { digest }");
-      return Response.json(await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true }), { status: 201 });
+      const canary = body.canary === undefined ? undefined : canaryOptions(body.canary);
+      return Response.json(await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true, check: true, ...(canary ? { canary } : {}) }), { status: 201 });
     }
+    if (route("/canary", "POST")) return Response.json(await decideCanary(tenantId, appId, await json<CanaryRequest>(request)));
     if (route("/deployments", "GET")) {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "50") || 50));
       return Response.json(await registry(tenantId).deployments(appId, limit));
@@ -356,7 +413,19 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return (await registry(tenantId).appIds()) as string[];
   }
 
-  return { active, strike, handle, handleOperator, exists, appIds };
+  return { active, strike, canaryOutcome, handle, handleOperator, exists, appIds };
+}
+
+/** DeployRequest.canary with its defaults; E_INVALID_REQUEST when out of bounds. */
+export function canaryOptions(input: CanaryOptions): Required<CanaryOptions> {
+  if (!input || typeof input !== "object") throw new RootstockError("E_INVALID_REQUEST", "canary must be { percent, requests?, maxErrorRate?, minutes? }");
+  const out = { percent: input.percent, requests: input.requests ?? CANARY.requests, maxErrorRate: input.maxErrorRate ?? CANARY.maxErrorRate, minutes: input.minutes ?? CANARY.minutes };
+  const bad = (field: string, rule: string) => new RootstockError("E_INVALID_REQUEST", "canary." + field + " must be " + rule, { [field]: (input as unknown as Record<string, unknown>)[field] });
+  if (typeof out.percent !== "number" || !(out.percent >= 1 && out.percent <= 99)) throw bad("percent", "a number from 1 to 99");
+  if (!Number.isInteger(out.requests) || out.requests < 1 || out.requests > CANARY.maxRequests) throw bad("requests", "an integer from 1 to " + CANARY.maxRequests);
+  if (typeof out.maxErrorRate !== "number" || !(out.maxErrorRate >= 0 && out.maxErrorRate <= 1)) throw bad("maxErrorRate", "a number from 0 to 1");
+  if (typeof out.minutes !== "number" || !(out.minutes > 0 && out.minutes <= CANARY.maxMinutes)) throw bad("minutes", "a number above 0 and at most " + CANARY.maxMinutes);
+  return out;
 }
 
 function allowFor(rest: string): string {

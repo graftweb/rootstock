@@ -106,6 +106,11 @@ export default defineWorker<Env>({
   async scheduled(event, env) {
     // event.name === "digest": runs as the app itself (kind "app")
   },
+
+  async health(event, env) {
+    // before this deployment takes traffic: throw (or return a non-2xx) to keep the active one
+    await env.DB.prepare("SELECT count(*) FROM notes").first();
+  },
 });
 ```
 
@@ -115,7 +120,8 @@ export default defineWorker<Env>({
 - `requireScope(ctx, ...scopes)` throws `E_FORBIDDEN` (`detail.missing`), `requireUser(ctx)` throws `E_UNAUTHENTICATED` and returns the user id, `hasScope(principal, scope)` only tests. `defineWorker` turns a thrown `RootstockError` into its JSON error response; any other uncaught error is a 500 `E_INTERNAL`.
 - **Data belongs to the app, not to the user.** Rootstock separates tenants and apps; scoping rows to `userId` is the worker's job, as above.
 - `ctx.waitUntil(promise)` keeps work going after the response; do not rely on `env.RS` there (its per-request handle stops working at the request's time limit).
-- Platform events go to `scheduled` and `queue`. A worker without those handlers gets them in `fetch` as `POST /__rootstock/events/<type>`; if you handle them there, check `ctx.principal.kind === "app"` and `ctx.principal.appId` is your own app, because the path alone proves nothing.
+- `health` is the smoke check of a new deployment: after its migrations and before it takes any traffic, the platform loads it and calls `health` (10 s, loading included). Returning nothing or a 2xx passes; throwing, another status or no answer fails the deployment with `E_DEPLOY_CHECK_FAILED` and the active deployment stays. Without `health`, loading the worker is the check (a module that throws at its top level fails it). Rollbacks are not checked.
+- Platform events go to `scheduled`, `queue` and `health`. A worker without those handlers gets them in `fetch` as `POST /__rootstock/events/<type>`; if you handle them there, check `ctx.principal.kind === "app"` and `ctx.principal.appId` is your own app, because the path alone proves nothing.
 - A request has 30 s of wall-clock time until its response headers, scheduled and queue handlers 15 minutes (`E_LIMIT_EXCEEDED`); request bodies are at most 100 MB; each app has a request rate limit, and each caller (a user, an app, a client address) a share of it (`E_RATE_LIMITED`, with `Retry-After`).
 
 ## 4. Bindings
@@ -253,3 +259,13 @@ npx rootstock grant show                   # the grant, and what the active vers
 ```
 
 A rollback switches code only: the database keeps its schema, so rolling back to code that expects an older one fails with `E_SCHEMA_MISMATCH` unless you pass `--allow-schema-mismatch`.
+
+### Canary deployments
+
+```sh
+npx rootstock deploy notes --canary 10      # 10% of the requests go to the new deployment first
+npx rootstock deployments                  # canary 10% (37/100, 0 failed)
+npx rootstock canary promote               # or: canary abort
+```
+
+A canary passes the smoke check, then serves its share of the app's requests (from the gateway and from other apps; scheduled and queue events stay on the active deployment). After `--canary-requests` (default 100) it is promoted if at most `--canary-error-rate` (default 0.05) of them failed (5xx, timeouts, limit errors), and rolled back (`E_CANARY_FAILED`) as soon as that share can no longer be met; after `--canary-minutes` (default 30) it is decided on what it served by then. Until it ends, the app takes no other deployment or rollback. Its migrations ran before it started, so they must suit the active code too.

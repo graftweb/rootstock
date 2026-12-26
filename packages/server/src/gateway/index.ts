@@ -22,7 +22,7 @@ import {
 import { auditRequest, handleAudit } from "../audit.js";
 import { compose } from "../compose.js";
 import { limitBody, safeDecode } from "../http.js";
-import { appRequestUrl } from "../runtime/index.js";
+import { appRequestUrl, invokeCounted } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
 import { clientAddress, createLimiter, type Limiter } from "../ratelimit.js";
@@ -105,7 +105,7 @@ async function dispatch(
 
   // An app's own origin: every path is the app's.
   const own = await appForHost(env, url.host, { tenantIds: () => m.auth.tenantIds(), appIds: (tenantId) => m.control.appIds(tenantId) });
-  if (own) return serveApp(request, url, m, requestId, served, limiter, address, { ...own, path: url.pathname, origin: true });
+  if (own) return serveApp(request, url, ctx, m, requestId, served, limiter, address, { ...own, path: url.pathname, origin: true });
 
   if (url.pathname === "/.well-known/jwks.json" || url.pathname.startsWith("/v1/")) {
     if (url.pathname.startsWith("/v1/") && !NOT_ADMIN.test(url.pathname)) {
@@ -142,13 +142,14 @@ async function dispatch(
   const appId = safeDecode(parts[2]!);
   const path = parts[3] ?? "/";
   if (!TENANT_ID_PATTERN.test(tenantId) || appId === undefined || !isAppId(appId)) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
-  return serveApp(request, url, m, requestId, served, limiter, address, { tenantId, appId, path, origin: false });
+  return serveApp(request, url, ctx, m, requestId, served, limiter, address, { tenantId, appId, path, origin: false });
 }
 
 /** A request to an app, on the gateway's origin (/<tenant>/<appId>/<path>) or on the app's own. */
 async function serveApp(
   request: Request,
   url: URL,
+  ctx: ExecutionContext,
   m: ReturnType<typeof compose>,
   requestId: string,
   served: { app?: Served },
@@ -161,7 +162,7 @@ async function serveApp(
   const target = appRequestUrl(url.origin, path, url.search);
   if (Number(request.headers.get("content-length") ?? "0") > MAX_REQUEST_BYTES) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the request body is over " + MAX_REQUEST_BYTES + " bytes");
 
-  const app = await m.control.active(tenantId, appId);
+  const app = await m.control.active(tenantId, appId, { split: true });
   if (!app) {
     if (!(await m.control.exists(tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
     throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
@@ -190,7 +191,7 @@ async function serveApp(
     body: request.body && limitBody(request.body, MAX_REQUEST_BYTES),
     redirect: "manual",
   });
-  const res = await m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId });
+  const res = await invokeCounted(ctx, m.control, tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId }));
   return { response: to.origin ? appOriginResponse(res) : appResponse(res), platform: false };
 }
 

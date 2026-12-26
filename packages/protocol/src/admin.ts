@@ -85,7 +85,11 @@ export interface Tenant extends TenantRegistration {
 /** PUT /v1/host-scopes: the scopes the host backend offers to apps, by local name ("profile.read"). */
 export type HostScopes = Record<string, ScopeDeclaration>;
 
-export type DeploymentStatus = "pending" | "migrating" | "activating" | "active" | "superseded" | "failed";
+/**
+ * checking: migrated, the smoke check is running. canary: checked, serving a share of the app's
+ * requests next to the active deployment until it is promoted or rolled back.
+ */
+export type DeploymentStatus = "pending" | "migrating" | "checking" | "canary" | "activating" | "active" | "superseded" | "failed";
 
 export interface Deployment {
   id: string;
@@ -97,7 +101,52 @@ export interface Deployment {
   /** Epoch milliseconds. */
   createdAt: number;
   activatedAt?: number;
-  error?: { code: string; message: string };
+  error?: { code: string; message: string; detail?: Record<string, unknown> };
+  /** The smoke check before the deployment took traffic; absent for rollbacks, which are not checked. */
+  check?: DeploymentCheck;
+  /** The canary phase, when the deployment asked for one: settings, counts and how it ended. */
+  canary?: CanaryState;
+}
+
+/**
+ * The smoke check: the new deployment is loaded and gets the platform event "health".
+ * passed: it answered 2xx; none: it has no health check (404); failed: anything else.
+ */
+export interface DeploymentCheck {
+  result: "passed" | "none" | "failed";
+  /** The app's status; 0 when it did not answer (exception while loading, timeout). */
+  status: number;
+  wallMs: number;
+  error?: string;
+}
+
+/** POST /deployments { canary }: serve a share of requests from the new deployment first. */
+export interface CanaryOptions {
+  /** Share of the app's HTTP requests (gateway and App → App) for the new deployment, 1-99. Events stay on the active one. */
+  percent: number;
+  /** Requests to the canary after which it is decided. Default 100. */
+  requests?: number;
+  /** Highest share of failed requests (5xx) that still promotes, 0-1. Default 0.05. */
+  maxErrorRate?: number;
+  /** When the canary is decided at the latest, on the requests seen by then. Default 30, at most 1440. */
+  minutes?: number;
+}
+
+export interface CanaryState extends Required<CanaryOptions> {
+  /** Epoch ms when the canary started and by when it is decided. */
+  startedAt: number;
+  deadline: number;
+  /** Requests the canary served, and how many of them failed. */
+  served: number;
+  failed: number;
+  /** How it ended: promoted (by its numbers, its deadline or an admin), failed (its numbers), aborted (an admin, or the app was uninstalled). */
+  outcome?: "promoted" | "failed" | "aborted";
+  endedAt?: number;
+}
+
+/** POST /v1/apps/{appId}/canary: end the running canary now. */
+export interface CanaryRequest {
+  action: "promote" | "abort";
 }
 
 /** GET /v1/apps/{appId}/deployments: the newest first. */
@@ -111,6 +160,8 @@ export interface DeployRequest {
   digest: string;
   /** Deploy only if the active deployment is still this one. */
   expectedActive?: string | null;
+  /** Start as a canary next to the active deployment instead of switching at once. */
+  canary?: CanaryOptions;
 }
 
 export interface RollbackRequest {
@@ -288,10 +339,10 @@ export interface RequestLogEntry extends LogEntryBase {
   via?: string;
 }
 
-/** A scheduled or queue event delivered to the app. */
+/** A scheduled, queue or health event delivered to the app (health: the smoke check of a new deployment). */
 export interface EventLogEntry extends LogEntryBase {
   type: "event";
-  event: "scheduled" | "queue";
+  event: "scheduled" | "queue" | "health";
   /** The app's status; 0 when it did not answer. */
   status: number;
   wallMs: number;
