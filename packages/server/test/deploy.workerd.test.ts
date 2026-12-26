@@ -191,6 +191,35 @@ describe("canaries on workerd", () => {
     expect(audit.items.at(-1)).toMatchObject({ actor: { kind: "platform" }, detail: { deployment: canary.id, outcome: "failed" } });
   }, 30_000);
 
+  it("counts limit errors and wall-clock timeouts of the canary as failures, not as strikes against the active deployment", async () => {
+    const active = (await history()).active;
+    const failedBy = async (source: string) => {
+      const res = await deploy(await upload("7.1." + Math.floor(Math.random() * 1e6), source), { canary: { percent: 99, requests: 5, maxErrorRate: 0 } });
+      expect(res.status, await res.clone().text()).toBe(201);
+      const canary = (await res.json()) as Deployment;
+      const h = await until(
+        async () => {
+          await call();
+          return history();
+        },
+        (h) => h.deployments.find((d) => d.id === canary.id)!.status === "failed",
+        "the canary's failure",
+        70_000,
+      );
+      return h.deployments.find((d) => d.id === canary.id)!;
+    };
+    // The platform's limit error, as the app's code would see it.
+    const limited = await failedBy(`export default { fetch() { throw new Error("Too many subrequests."); }, health() {} };`);
+    expect(limited).toMatchObject({ error: { code: "E_CANARY_FAILED" }, canary: { failed: 1, outcome: "failed" } });
+    // No answer within the 30 s wall clock.
+    const stalled = await failedBy(`export default { fetch: () => new Promise((r) => setTimeout(() => r(new Response("late")), 40_000)), health() {} };`);
+    expect(stalled).toMatchObject({ error: { code: "E_CANARY_FAILED" }, canary: { failed: 1, outcome: "failed" } });
+    expect((await history()).active).toBe(active);
+    // The breaker counts strikes against the active deployment only: the canary's are its own numbers.
+    const suspension = (await (await admin("/v1/apps/" + APP + "/suspension")).json()) as { suspended: unknown; strikes: unknown[] };
+    expect(suspension).toMatchObject({ suspended: null, strikes: [] });
+  }, 120_000);
+
   it("is promoted or aborted by an admin", async () => {
     expect((await admin("/v1/apps/" + APP + "/canary", { method: "POST", body: JSON.stringify({ action: "promote" }) })).status).toBe(409);
     const one = (await (await deploy(await upload("8.0.0", answering("v8")), { canary: { percent: 1 } })).json()) as Deployment;
