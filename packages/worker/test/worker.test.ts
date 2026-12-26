@@ -28,6 +28,7 @@ describe("defineWorker", () => {
   it("only defines the handlers given", () => {
     expect(Object.keys(defineWorker({ fetch: () => new Response() }))).toEqual(["fetch"]);
     expect(Object.keys(defineWorker({ scheduled() {}, queue() {}, health() {} })).sort()).toEqual(["fetch", "health", "queue", "scheduled"]);
+    expect(Object.keys(defineWorker({ purgeUser() {} })).sort()).toEqual(["fetch", "purgeUser"]);
   });
 
   it("passes health() through, and maps its RootstockError to a response", async () => {
@@ -42,6 +43,13 @@ describe("defineWorker", () => {
     const res = (await failing.health!(event, env, ctx)) as Response;
     expect(res.status).toBe(500);
     expect(((await res.json()) as { error: { message: string } }).error.message).toBe("the database is not reachable");
+  });
+
+  it("passes purge-user events with the app's principal", async () => {
+    const seen: unknown[] = [];
+    const worker = defineWorker({ purgeUser: (event, _env, ctx) => void seen.push(event.userId, ctx.principal.kind) });
+    await worker.purgeUser!({ userId: "u9" }, env, { waitUntil() {}, principal: { ...principal, kind: "app" } });
+    expect(seen).toEqual(["u9", "app"]);
   });
 
   it("checks scopes and users", () => {

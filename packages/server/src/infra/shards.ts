@@ -203,6 +203,14 @@ export class Namespace {
     legacyChecks.set(this.name, { remaining: false, at: Date.now() });
   }
 
+  /** The app's data is purged: every instance is emptied, its storage removed once its blob contents are collected. */
+  async purge(): Promise<void> {
+    await Promise.all([...[...Array(SHARDS).keys()].map((i) => this.shard(i)), this.base()].map(async (stub) => unwrap(await stub.purge())));
+    usages.delete(this.name);
+    legacyChecks.delete(this.name);
+    for (const key of kvCache.keys()) if (key.startsWith(this.name + "\0")) cacheDrop(key);
+  }
+
   /** Delete everything, the settings included. */
   async clear(): Promise<number> {
     const counts = await Promise.all([...[...Array(SHARDS).keys()].map((i) => this.shard(i)), this.base()].map(async (stub) => unwrap(await stub.clear())));
@@ -268,6 +276,8 @@ export class Namespace {
     known: number | undefined,
     options: { contentType?: string; meta?: Record<string, string>; onlyIf?: BlobConditional },
     quota: number | null,
+    /** The tenant whose space in BLOBS (c/<tenant>/…) holds the contents. */
+    tenantId: string,
   ): Promise<BlobMeta | null> {
     checkKey(key, BLOB_LIMITS.keyBytes);
     const { i, stub } = await this.forKey(key);
@@ -276,7 +286,7 @@ export class Namespace {
       if (body instanceof ReadableStream) await body.cancel();
       return null;
     }
-    const content = unwrap(await stub.blobReserve(key, known ?? null, await this.budget(quota, i)));
+    const content = unwrap(await stub.blobReserve(key, known ?? null, await this.budget(quota, i), tenantId));
     let size: number;
     try {
       size = await contentStore(this.env).put(content, body, known);

@@ -137,7 +137,7 @@ export class BlobBinding extends KvBacked {
       }
       const known = body instanceof ArrayBuffer ? body.byteLength : options.size;
       if (known !== undefined && known > MAX_BLOB_BYTES) throw tooLarge();
-      return this.namespace().blobPut(key, body, known, { contentType: options.contentType, meta: options.meta, onlyIf: options.onlyIf }, allow.quota);
+      return this.namespace().blobPut(key, body, known, { contentType: options.contentType, meta: options.meta, onlyIf: options.onlyIf }, allow.quota, this.props.tenantId);
     });
   }
 

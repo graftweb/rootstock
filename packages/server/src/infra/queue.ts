@@ -92,6 +92,10 @@ export class QueueObject extends DurableObject<PlatformEnv> {
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.schema();
+  }
+
+  private schema(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, body TEXT NOT NULL, attempts INTEGER NOT NULL,
@@ -232,6 +236,15 @@ export class QueueObject extends DurableObject<PlatformEnv> {
       if (settings) this.checkAlert(settings);
       await this.scheduleAlarm();
       return moved;
+    });
+  }
+
+  /** Delete the queue: messages, dedup keys, dead letters and settings (the app's data is purged). */
+  clear(): Promise<Result<void>> {
+    return capture(async () => {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.schema();
     });
   }
 

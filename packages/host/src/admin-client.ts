@@ -1,5 +1,7 @@
 import { PACKAGE_MEDIA_TYPE } from "@graftweb/rootstock-protocol";
 import type {
+  AppDataPurge,
+  AppDataStatus,
   AppDescription,
   AppGrant,
   AppGrantInput,
@@ -31,6 +33,7 @@ import type {
   UsageAlerts,
   UsageAlertsInput,
   UserConsentInput,
+  UserPurgeResult,
 } from "@graftweb/rootstock-protocol";
 import { signAdminJwt } from "./assertion.js";
 import { errorFrom, seg, trimUrl } from "./http.js";
@@ -130,7 +133,11 @@ export function createAdminClient(options: AdminClientOptions) {
     promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
     /** End the running canary now: promote it (it becomes the active deployment) or abort it. */
     canary: (appId: string, action: CanaryRequest["action"]) => json<Deployment>(call({ method: "POST", path: app(appId) + "/canary", json: { action } satisfies CanaryRequest })),
+    /** Uninstall; the data is purged when the retention period ends. */
     uninstall: (appId: string) => none(call({ method: "DELETE", path: app(appId) })),
+    dataStatus: (appId: string) => json<AppDataStatus>(call({ method: "GET", path: app(appId) + "/data" })),
+    /** Purge the data of an uninstalled app now. */
+    purgeData: (appId: string) => json<AppDataPurge>(call({ method: "DELETE", path: app(appId) + "/data" })),
     describe: (appId: string) => json<AppDescription>(call({ method: "GET", path: app(appId) + "/describe" })),
     /** Whether the circuit breaker took the app offline, and its recent strikes. */
     suspension: (appId: string) => json<AppSuspension>(call({ method: "GET", path: app(appId) + "/suspension" })),
@@ -156,6 +163,8 @@ export function createAdminClient(options: AdminClientOptions) {
     deleteConsent: (userId: string, appId: string) => none(call({ method: "DELETE", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId) })),
     /** Void the user's tokens (and consents) from before `before` (default now). */
     revokeUser: (userId: string, before?: number) => json<{ userId: string; before: number }>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/revoke", json: before !== undefined ? { before } : {} })),
+    /** Ask each installed app (or the given ones) to delete the user's data. */
+    purgeUser: (userId: string, apps?: string[]) => json<UserPurgeResult>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/purge", json: apps ? { apps } : {} })),
     getHostScopes: () => json<HostScopes>(call({ method: "GET", path: "/v1/host-scopes" })),
     putHostScopes: (scopes: HostScopes) => json<HostScopes>(call({ method: "PUT", path: "/v1/host-scopes", json: scopes })),
     getPolicy: () => json<TenantAuthPolicy>(call({ method: "GET", path: "/v1/policy" })),

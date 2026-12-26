@@ -1,6 +1,6 @@
 /*
  * The Worker SDK for Rootstock app backends. The platform already puts the caller's principal on
- * ctx and maps platform events to scheduled(), queue() and health(); defineWorker adds the types, reads the
+ * ctx and maps platform events to scheduled(), queue(), health() and purgeUser(); defineWorker adds the types, reads the
  * principal from the request where a test harness did not set ctx.principal, and turns a thrown
  * RootstockError (requireScope's, for example) into its JSON error response.
  */
@@ -14,6 +14,7 @@ import {
   type Principal,
   type RootstockPlatform,
   type ScheduledEvent,
+  type UserPurgeEvent,
 } from "@graftweb/rootstock-protocol";
 
 export type {
@@ -35,6 +36,7 @@ export type {
   SqlResult,
   SqlStatement,
   SqlValue,
+  UserPurgeEvent,
 } from "@graftweb/rootstock-protocol";
 export { RootstockError } from "@graftweb/rootstock-protocol";
 
@@ -59,6 +61,12 @@ export interface WorkerHandlers<Env = Record<string, unknown>> {
    * the active one. It has 10 s, loading included. Without it, loading the worker is the check.
    */
   health?(event: HealthEvent, env: WorkerEnv<Env>, ctx: WorkerContext): void | Response | Promise<void | Response>;
+  /**
+   * The host asked to remove a user's data: delete what the app keeps about event.userId. Returning
+   * confirms the purge; throwing reports it as failed. Without this handler the app reports that it
+   * does not support user purges.
+   */
+  purgeUser?(event: UserPurgeEvent, env: WorkerEnv<Env>, ctx: WorkerContext): void | Promise<void>;
 }
 
 /** The principal the gateway put on a request (undefined when there is none). */
@@ -127,6 +135,11 @@ export function defineWorker<Env = Record<string, unknown>>(handlers: WorkerHand
           if (e instanceof RootstockError) return e.toResponse(ctx.principal?.requestId);
           throw e;
         }
+      },
+    }),
+    ...(handlers.purgeUser && {
+      async purgeUser(event: UserPurgeEvent, env: WorkerEnv<Env>, ctx: PlatformContext): Promise<void> {
+        await handlers.purgeUser!(event, env, withPrincipal(ctx));
       },
     }),
   };

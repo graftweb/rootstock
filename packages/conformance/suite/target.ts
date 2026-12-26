@@ -85,7 +85,10 @@ async function startWorkerd(): Promise<Target> {
     operatorKey,
     appOrigin,
     async stop() {
+      // Wait for the exit: deleting the test tenant leaves purges running that still write to dataDir.
+      const exited = child.exitCode !== null ? Promise.resolve() : new Promise((resolve) => child.once("exit", resolve));
       child.kill();
+      await exited;
       await rm(dataDir, { recursive: true, force: true });
     },
   };

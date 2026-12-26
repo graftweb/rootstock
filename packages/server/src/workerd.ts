@@ -25,6 +25,8 @@ export interface WorkerdConfigOptions {
   operatorKey?: string;
   /** ROOTSTOCK_AUTH_CACHE_MS: how long the gateway reuses a tenant's grants, consents and revocations. Default 2000. */
   authCacheMs?: number;
+  /** ROOTSTOCK_RETENTION_DAYS: days an uninstalled app's data is kept (default 30, "0": until deleted). */
+  retentionDays?: string;
   /** Absolute path of the bundled platform worker (@graftweb/rootstock-server/worker.js). */
   workerScript: string;
   /**
@@ -88,6 +90,7 @@ export function workerdConfig(o: WorkerdConfigOptions): string {
     ...text("ROOTSTOCK_BREAKER", o.breaker),
     ...text("ROOTSTOCK_AUTH_CACHE_MS", o.authCacheMs === undefined ? undefined : String(o.authCacheMs)),
     ...text("ROOTSTOCK_APP_ORIGIN", o.appOrigin),
+    ...text("ROOTSTOCK_RETENTION_DAYS", o.retentionDays),
   ];
   const namespaces = objects.map(
     (b) => `(className = ${str(DURABLE_OBJECT_CLASSES[b])}, uniqueKey = ${str("rootstock-" + b.toLowerCase())}, enableSql = true)`,

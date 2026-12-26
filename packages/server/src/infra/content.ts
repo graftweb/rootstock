@@ -3,8 +3,10 @@ import type { PlatformEnv } from "../env.js";
 
 /*
  * Blob contents in BLOBS: an R2 bucket on Cloudflare, a writable disk service on workerd. Objects
- * are named by random content ids ("c/<hh>/<id>"), never by app keys, so a key cannot reach
- * another app's data or a path outside the store.
+ * are named by random content ids, never by app keys, so a key cannot reach another app's data or
+ * a path outside the store. A content reference is "<tenant>/<id>", stored at
+ * "c/<tenant>/<hh>/<id>", so a tenant's contents share a prefix. References written before the
+ * tenant prefix existed are a bare "<id>" at "c/<hh>/<id>" and stay readable where they are.
  */
 
 /** Largest object accepted. */
@@ -19,9 +21,27 @@ export interface ContentStore {
   delete(ids: string[]): Promise<void>;
 }
 
-export function contentPath(id: string): string {
-  if (!/^[0-9a-f]{32}$/.test(id)) throw new RootstockError("E_INTERNAL", "invalid content id");
-  return `c/${id.slice(0, 2)}/${id}`;
+const CONTENT_REF = /^(?:([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/)?([0-9a-f]{32})$/;
+
+/** A new content reference in a tenant's space. */
+export function newContentRef(tenantId: string): string {
+  return tenantId + "/" + [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The content id of a reference: the blob's etag. */
+export function contentId(ref: string): string {
+  return parseRef(ref).id;
+}
+
+export function contentPath(ref: string): string {
+  const { tenant, id } = parseRef(ref);
+  return tenant === undefined ? `c/${id.slice(0, 2)}/${id}` : `c/${tenant}/${id.slice(0, 2)}/${id}`;
+}
+
+function parseRef(ref: string): { tenant?: string; id: string } {
+  const m = CONTENT_REF.exec(ref);
+  if (!m) throw new RootstockError("E_INTERNAL", "invalid content id");
+  return m[1] === undefined ? { id: m[2]! } : { tenant: m[1], id: m[2]! };
 }
 
 /** A service binding answers any method name (RPC), so it is told apart by fetch(), which R2 lacks. */

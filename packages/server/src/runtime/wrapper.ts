@@ -308,6 +308,12 @@ async function dispatch(type, body, principal, env, ctx) {
     const result = await app.health(body, env, ctx);
     return result instanceof Response ? result : new Response(null, { status: 204 });
   }
+  // Only a handler the app exports can confirm a purge: a catch-all fetch() would answer 2xx without deleting anything.
+  if (type === "purge-user") {
+    if (typeof app.purgeUser !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker has no purgeUser handler", requestId);
+    await app.purgeUser(body, env, ctx);
+    return new Response(null, { status: 204 });
+  }
   if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker handles no " + type + " events", requestId);
   const request = new Request(BASE + EVENTS + type, { method: "POST", headers: { "content-type": "application/json", [PRINCIPAL]: principalHeader(principal), [REQUEST_ID]: requestId ?? "" }, body: JSON.stringify(body) });
   return await app.fetch(request, env, ctx);

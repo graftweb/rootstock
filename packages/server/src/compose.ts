@@ -23,7 +23,10 @@ export interface Modules {
 export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
   const exports = ctx as { exports: Record<string, unknown> };
   // auth asks control for manifests lazily, so control can be created after it.
-  const auth = createAuth(env, { manifest: async (tenantId, appId) => (await control.active(tenantId, appId))?.manifest });
+  const auth = createAuth(env, {
+    manifest: async (tenantId, appId) => (await control.active(tenantId, appId))?.manifest,
+    tenantDeleted: (tenantId) => control.deleteTenant(tenantId),
+  });
   const infra = createInfra(env, { auth });
   // control's smoke check runs on the runtime, created after it.
   const control = createControl(env, { infra, check: (tenantId, app) => check(tenantId, app) });

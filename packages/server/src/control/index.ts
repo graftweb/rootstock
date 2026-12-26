@@ -2,7 +2,8 @@
  * The control plane: package upload, deployments (migrate, smoke check, then switch the active
  * pointer, or run a canary first), rollback with a schema guard, draft promotion, uninstall,
  * history and describe, and the circuit breaker that suspends an app after repeated timeouts,
- * limit errors or restarts.
+ * limit errors or restarts; and the data lifecycle (purge after the retention period or on request,
+ * tenant deletion, user purge).
  */
 import {
   DEFAULT_MAIN,
@@ -18,6 +19,8 @@ import {
   packageDigest,
   schemaVersion,
   validateManifest,
+  type AppDataPurge,
+  type AppDataStatus,
   type AppDescription,
   type AppSuspension,
   type CanaryOptions,
@@ -29,6 +32,7 @@ import {
   type RootstockManifest,
   type StrikeKind,
   type StrikeRequest,
+  type UserPurgeResult,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import type { ActiveApp, Control, ControlDeps } from "../internal.js";
@@ -54,6 +58,10 @@ const MODULE_PATTERN = /\.(m?js|json|wasm)$/;
 export const CANARY = { requests: 100, maxErrorRate: 0.05, minutes: 30, maxMinutes: 1440, maxRequests: 1_000_000 } as const;
 /** Package paths the runtime uses for its own modules. */
 const RESERVED_PREFIX = "__rootstock/";
+/** How long an uninstalled app's data is kept when ROOTSTOCK_RETENTION_DAYS is not set. */
+export const DEFAULT_RETENTION_DAYS = 30;
+/** Apps asked at the same time by a user purge. */
+const PURGE_USER_CONCURRENCY = 4;
 /** Optional API descriptions a package can ship for describe. */
 const API_FILES = { openapi: "api/openapi.json", markdown: "api/README.md" } as const;
 
@@ -77,6 +85,16 @@ export interface PlatformControl extends Control {
   handleOperator(request: Request, url: URL): Promise<Response | undefined>;
   /** Every app of a tenant (app origins resolve their keys with it). */
   appIds(tenantId: string): Promise<string[]>;
+  /** The tenant was deleted: uninstall its apps and delete their data in the background. */
+  deleteTenant(tenantId: string): Promise<void>;
+}
+
+/** When the data of an app uninstalled now is purged; null: kept until DELETE /data. */
+export function purgeTime(env: Pick<PlatformEnv, "ROOTSTOCK_RETENTION_DAYS">, now: number): number | null {
+  const raw = env.ROOTSTOCK_RETENTION_DAYS;
+  const days = raw === undefined || raw === "" ? DEFAULT_RETENTION_DAYS : Number(raw);
+  if (!Number.isFinite(days) || days < 0) throw new RootstockError("E_INTERNAL", "ROOTSTOCK_RETENTION_DAYS must be a number of days, 0 to keep data until it is deleted");
+  return days === 0 ? null : now + Math.round(days * 86_400_000);
 }
 
 export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformControl {
@@ -340,14 +358,47 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return out;
   }
 
+  async function purgeUser(tenantId: string, userId: string, only?: string[]): Promise<UserPurgeResult> {
+    const installed = (await registry(tenantId).installed()) as string[];
+    const apps = only ?? installed;
+    const results: UserPurgeResult["apps"] = new Array(apps.length);
+    let next = 0;
+    const worker = async () => {
+      for (let i = next++; i < apps.length; i = next++) {
+        const appId = apps[i]!;
+        if (!installed.includes(appId)) {
+          results[i] = { appId, status: "failed", error: "the app has no active deployment" };
+          continue;
+        }
+        const outcome = await deps.infra.purgeUser(tenantId, appId, userId).catch((e: unknown) => ({ status: 0, error: e instanceof Error ? e.message : String(e) }));
+        if (outcome.status >= 200 && outcome.status < 300) results[i] = { appId, status: "purged" };
+        else if (outcome.status === 404) results[i] = { appId, status: "unsupported" };
+        else results[i] = { appId, status: "failed", error: outcome.error ?? "status " + outcome.status };
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PURGE_USER_CONCURRENCY, apps.length) }, worker));
+    return { userId, apps: results };
+  }
+
   async function handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined> {
+    const u = /^\/v1\/users\/([^/]+)\/purge$/.exec(url.pathname);
+    if (u) {
+      if (request.method !== "POST") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "POST" } });
+      const userId = safeDecode(u[1]!) ?? "";
+      if (userId === "" || userId.length > 256) throw new RootstockError("E_INVALID_REQUEST", "a user id has 1–256 characters");
+      const body = await json<{ apps?: unknown }>(request, true);
+      if (body.apps !== undefined && (!Array.isArray(body.apps) || !body.apps.every((a) => typeof a === "string" && isAppId(a)))) {
+        throw new RootstockError("E_INVALID_REQUEST", "apps must be a list of app ids");
+      }
+      return Response.json(await purgeUser(tenantId, userId, body.apps as string[] | undefined));
+    }
     const m = /^\/v1\/apps\/([^/]+)(\/.*)?$/.exec(url.pathname);
     if (!m) return undefined;
     const appId = safeDecode(m[1]!) ?? "";
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
-    const known = rest === "" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
+    const known = rest === "" || rest === "/data" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
@@ -373,8 +424,14 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       pointers.delete(tenantId + "/" + appId);
       return new Response(null, { status: 204 });
     }
+    if (route("/data", "GET")) return Response.json(unwrap((await registry(tenantId).dataStatus(appId)) as Result<AppDataStatus>));
+    if (route("/data", "DELETE")) {
+      const purged = unwrap((await registry(tenantId).purgeData(appId, tenantId)) as Result<AppDataPurge>);
+      pointers.delete(tenantId + "/" + appId);
+      return Response.json(purged);
+    }
     if (route("", "DELETE")) {
-      const known = (await registry(tenantId).uninstall(appId)) as boolean;
+      const known = (await registry(tenantId).uninstall(appId, tenantId, purgeTime(env, Date.now()))) as boolean;
       pointers.delete(tenantId + "/" + appId);
       if (!known) throw new RootstockError("E_NOT_FOUND", "no such app", { appId });
       await deps.infra.uninstall(tenantId, appId);
@@ -413,7 +470,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return (await registry(tenantId).appIds()) as string[];
   }
 
-  return { active, strike, canaryOutcome, handle, handleOperator, exists, appIds };
+  async function deleteTenant(tenantId: string): Promise<void> {
+    await registry(tenantId).deleteTenant(tenantId);
+    for (const key of pointers.keys()) if (key.startsWith(tenantId + "/")) pointers.delete(key);
+  }
+
+  return { active, strike, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant };
 }
 
 /** DeployRequest.canary with its defaults; E_INVALID_REQUEST when out of bounds. */
@@ -430,6 +492,7 @@ export function canaryOptions(input: CanaryOptions): Required<CanaryOptions> {
 
 function allowFor(rest: string): string {
   if (rest.startsWith("/packages/")) return "GET, PUT";
+  if (rest === "/data") return "GET, DELETE";
   if (rest === "/deployments") return "GET, POST";
   if (rest === "/describe") return "GET";
   if (rest === "/suspension") return "GET, DELETE";
