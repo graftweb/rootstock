@@ -158,6 +158,23 @@ export default {
       if (!o) return json({ ok: false, code: "E_NOT_FOUND" }, 404);
       return new Response(o.body, { headers: { etag: o.etag, "x-size": String(o.size), "content-type": o.contentType ?? "application/octet-stream", "x-meta": JSON.stringify(o.meta ?? {}) } });
     }
+    if (path.startsWith("/blob-stream/") && method === "PUT") {
+      // A stream the app makes itself has no known length: size bytes, byte i = i % 251, in chunks of odd sizes.
+      const k = key("/blob-stream/");
+      const size = Number(url.searchParams.get("size"));
+      let sent = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= size) return controller.close();
+          const n = Math.min(size - sent, 300_001);
+          const chunk = new Uint8Array(n);
+          for (let i = 0; i < n; i++) chunk[i] = (sent + i) % 251;
+          sent += n;
+          controller.enqueue(chunk);
+        },
+      });
+      return attempt(() => env.FILES.put(k, body));
+    }
     if (path.startsWith("/blob-head/")) return attempt(() => env.FILES.head(key("/blob-head/")));
     if (path.startsWith("/blob-if/") && method === "PUT") {
       const k = key("/blob-if/");
