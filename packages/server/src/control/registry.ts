@@ -164,6 +164,11 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return out;
   }
 
+  /** Every app the tenant ever deployed (an uninstalled app keeps its row). */
+  appIds(): string[] {
+    return this.sql.exec<Row>("SELECT app_id FROM apps").toArray().map((r) => String(r.app_id));
+  }
+
   /** Whether the app was ever deployed in this tenant. */
   known(appId: string): boolean {
     return this.sql.exec<Row>("SELECT 1 FROM apps WHERE app_id = ?", appId).toArray().length > 0;

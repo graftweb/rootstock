@@ -48,6 +48,13 @@ export interface PlatformEnv {
    * workerd. Without it no limit is kept per address.
    */
   ROOTSTOCK_CLIENT_IP_HEADER?: string;
+  /**
+   * App origins (optional): a template such as "https://{key}.rsapps.example". Each app is then also served
+   * on a host name of its own (src/gateway/origins.ts), where it may set cookies and serve documents
+   * unsandboxed. The domain must be a site of its own (not the host's, not Graft's runtime origin) with a
+   * wildcard DNS record and certificate. Without it every app is served on the gateway's origin only.
+   */
+  ROOTSTOCK_APP_ORIGIN?: string;
   /** Overrides of the rate limits, JSON: { "app": { "rate": 100, "burst": 200 }, … } (src/ratelimit.ts). */
   ROOTSTOCK_RATE_LIMITS?: string;
   /**

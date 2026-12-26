@@ -54,4 +54,5 @@ The host backend is trusted with its tenant: it is the administrator, the source
 - **`ROOTSTOCK_URL` is the token issuer**: access tokens carry it as `iss` and admin JWTs as `aud`. Changing it invalidates every token issued so far, and hosts must sign admin JWTs for the new URL.
 - **A static admin key without an expiry never expires.** Give each one an expiry, or use `private_key_jwt`.
 - **`ROOTSTOCK_KEK` cannot be rotated in place**: secrets and signing keys sealed with it cannot be opened with another.
+- **App origins** (optional, [App origins](app-origins.md)): on its own host name an app's pages are not sandboxed and its `__Host-` cookies pass. Apps there share the parent domain's site unless that domain is on the Public Suffix List, so a browser may put them in one process. Other cookies never pass in either direction.
 - **Origin of front ends**: Rootstock cannot tell a front end's origin; a token taken from a browser is usable by whoever holds it until it expires. Graft's proxy keeps tokens out of apps altogether.

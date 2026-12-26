@@ -69,6 +69,12 @@ export default {
     if (path === "/whoami" || path === "/public/whoami") return json(principalOf(request));
     if (path === "/env") return json({ keys: Object.keys(env).sort(), resources: env.RS?.resources, tenantId: env.RS?.tenantId, appId: env.RS?.appId });
     if (path === "/headers") return json(Object.fromEntries(request.headers));
+    if (path === "/origin/cookies") {
+      const res = json({ cookie: request.headers.get("cookie"), url: request.url });
+      res.headers.append("Set-Cookie", "__Host-session=1; Secure; Path=/; HttpOnly; SameSite=Lax");
+      res.headers.append("Set-Cookie", "wide=2; Path=/");
+      return res;
+    }
 
     // SQL
     if (path === "/sql/items" && method === "POST") {

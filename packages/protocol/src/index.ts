@@ -1,4 +1,5 @@
 export * from "./names.js";
+export * from "./origins.js";
 export * from "./principal.js";
 export * from "./headers.js";
 export * from "./grant.js";

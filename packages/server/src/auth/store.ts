@@ -242,6 +242,11 @@ export class AuthState {
     return true;
   }
 
+  /** Every tenant that registered an issuer. */
+  tenantIds(): string[] {
+    return this.rows("SELECT DISTINCT tenant_id FROM issuers").map((r) => String(r.tenant_id));
+  }
+
   releaseIssuer(issuer: string, tenantId: string): void {
     this.run("DELETE FROM issuers WHERE issuer = ? AND tenant_id = ?", issuer, tenantId);
   }

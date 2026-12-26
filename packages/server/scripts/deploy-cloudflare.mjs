@@ -9,6 +9,10 @@
  *   --bucket NAME    R2 bucket for blobs (default: "bucket_name" in wrangler.jsonc); give every
  *                    deployment its own (a staging worker must not share production's bucket)
  *   --domain HOST    attach a custom domain (repeatable)
+ *   --app-origin T   serve every app on its own origin too, T = "https://{key}.<domain>" (ROOTSTOCK_APP_ORIGIN);
+ *                    adds the route "*.<domain>/*". The zone needs a proxied wildcard DNS record for
+ *                    "*.<domain>" and a certificate that covers it (docs/guide/app-origins.md)
+ *   --zone NAME      the Cloudflare zone of that route (default: <domain>)
  *   --no-build       deploy the existing dist/worker.js
  *   --dry-run        build and validate, upload nothing
  *
@@ -40,6 +44,8 @@ const { values: args } = parseArgs({
     name: { type: "string" },
     bucket: { type: "string" },
     domain: { type: "string", multiple: true },
+    "app-origin": { type: "string" },
+    zone: { type: "string" },
     "no-build": { type: "boolean", default: false },
     "dry-run": { type: "boolean", default: false },
   },
@@ -72,6 +78,15 @@ try {
 if (url.protocol !== "https:" && url.hostname !== "localhost") fail("--url must be https");
 const rootstockUrl = url.origin + url.pathname.replace(/\/+$/, "");
 
+// The same rules as parseAppOriginTemplate in @graftweb/rootstock-protocol, for https on the default port.
+let appOriginDomain;
+if (args["app-origin"]) {
+  const m = /^https:\/\/\{key\}((?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)\/?$/.exec(args["app-origin"].trim());
+  if (!m) fail(`--app-origin must be "https://{key}.<domain>" with {key} the whole first label: ${args["app-origin"]}`);
+  appOriginDomain = m[1].slice(1);
+  if (url.hostname === appOriginDomain || url.hostname.endsWith("." + appOriginDomain)) fail("--url must not be under the app origins' domain: every name there is an app");
+}
+
 const config = readFileSync(configPath, "utf8");
 const name = args.name ?? /"name"\s*:\s*"([^"]+)"/.exec(config)?.[1];
 const configBucket = /"bucket_name"\s*:\s*"([^"]+)"/.exec(config)?.[1];
@@ -81,10 +96,14 @@ if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) fail(`--bucket is not an 
 const operatorKey = process.env.ROOTSTOCK_OPERATOR_KEY;
 
 let tmpConfig;
-if (bucket !== configBucket) {
+if (bucket !== configBucket || appOriginDomain) {
   // A copy next to the original, so that its relative paths still resolve.
   tmpConfig = join(serverDir, `.wrangler.${process.pid}.jsonc`);
-  writeFileSync(tmpConfig, config.replace(/("bucket_name"\s*:\s*")[^"]+"/, `$1${bucket}"`));
+  let copy = config.replace(/("bucket_name"\s*:\s*")[^"]+"/, `$1${bucket}"`);
+  // A wildcard route needs its zone named (the --route flag cannot say it).
+  const route = { pattern: `*.${appOriginDomain}/*`, zone_name: args.zone ?? appOriginDomain };
+  if (appOriginDomain) copy = copy.replace("{", `{\n  "routes": ${JSON.stringify([route])},`);
+  writeFileSync(tmpConfig, copy);
   deployConfig = tmpConfig;
   process.on("exit", () => rmSync(tmpConfig, { force: true }));
 }
@@ -119,6 +138,7 @@ if (!existsSync(join(serverDir, "dist/worker.js"))) fail("dist/worker.js is miss
 const source = describeSource();
 const deployArgs = ["deploy", "--name", name, "--var", `ROOTSTOCK_URL:${rootstockUrl}`, "--message", `rootstock ${source}`];
 for (const domain of args.domain ?? []) deployArgs.push("--domain", domain);
+if (appOriginDomain) deployArgs.push("--var", `ROOTSTOCK_APP_ORIGIN:${args["app-origin"].trim().replace(/\/$/, "")}`);
 
 // Validate before anything is uploaded or created.
 wrangler([...deployArgs, "--dry-run"]);

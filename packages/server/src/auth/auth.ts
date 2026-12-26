@@ -473,6 +473,15 @@ export class AuthImpl implements Auth {
     return { token, url };
   }
 
+  async tenantIds(): Promise<string[]> {
+    const ids = new Set(await this.backend.platform().tenantIds());
+    for (const pair of (this.env.ROOTSTOCK_ADMIN_KEYS ?? "").split(",")) {
+      const i = pair.indexOf(":");
+      if (i > 0) ids.add(pair.slice(0, i).trim());
+    }
+    return [...ids];
+  }
+
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal {
     return { tenantId, kind: "app", appId, scopes: ["*"], requestId };
   }
