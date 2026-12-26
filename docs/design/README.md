@@ -192,7 +192,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.7 审计（`src/audit.ts`）
 
-- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`app.resume`、`consent.put|delete`、`user.revoke`、`host-scopes.put`、`policy.put`、`tenant.put|delete`、`app.strike`；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
+- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`app.resume`、`consent.put|delete`、`user.revoke`、`host-scopes.put`、`policy.put`、`shared.put|delete`（`target` 为 `<type>/<name>`）、`tenant.put|delete`、`app.strike`；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
 - 条目（`AuditEntry`）：`at`、`action`、`actor`（`admin-key`；`tenant-key` 带 JWT 头的 `kid`；`operator`；`platform`，平台自己做出的变更，如熔断自动暂停 `app.suspend`，与暂停写在同一事务里，`detail` 为部署 id 与触发的阈值）、`appId`、`target`（secret 名、用户 id、digest、队列绑定）、`detail`（从 JSON 答复中挑出的少数字段：部署 id/版本/digest、grant revision、secret 指纹、`replayed`/`deleted`、revoke 的 `before`、租户的 issuer；从不含 secret 值）、`requestId`、`ip`（有 `CF-Connecting-IP` 时）。
 - 身份：`auth.admin(request)` 返回 `{ tenantId, actor }`，并按 Request 对象缓存（`WeakMap`），所以网关在 auth 自己的路由之后再问一次时不会重复校验 JWT（`jti` 只能用一次）。运营路径 `/v1/tenants/{t}…` 的租户取自路径，actor 为 `operator`。
 - 存储：租户的 `RegistryObject` 中的追加表 `audit`，没有修改或删除的接口；保留最近 10 万条且 ≤ 400 天，追加时修剪。写入失败只打一行错误日志，不影响已经完成的变更的答复。平台自己的变更用 `recordAudit(env, tenantId, entry)` 写入。
@@ -203,7 +203,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
-- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、批量（`maxWaitMs` 后投递不满的批、攒满即投）与积压告警（`alerting`、usage、`alert` 日志）、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、扇出（同时调 8 个不同 App）、子请求限额的 `E_LIMIT_EXCEEDED`（两端都测）、墙钟超时的 `E_LIMIT_EXCEEDED`（只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）。
+- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、批量（`maxWaitMs` 后投递不满的批、攒满即投）与积压告警（`alerting`、usage、`alert` 日志）、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、扇出（同时调 8 个不同 App）、子请求限额的 `E_LIMIT_EXCEEDED`（两端都测）、墙钟超时的 `E_LIMIT_EXCEEDED`（只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、KV 跨分片按页 list、共享资源管理（用量、授权方、资源自己的配额、有 grant 时拒绝删除与强制删除）、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
 - **Cloudflare staging**（`.github/workflows/cloudflare-conformance.yml`，每晚与手动触发）：用仓库 secrets `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 把当前提交部署为 `rootstock-staging`，每次运行换一个新的 operator key（`ROOTSTOCK_OPERATOR_KEY` 环境变量交给部署脚本），以 `CONFORMANCE_SLOW=1` 跑远端 suite。suite 把登记的租户 id 追加到 `CONFORMANCE_TENANT_LOG`，最后一步无论成败都按该文件删除这些租户。staging 地址默认是 `https://rootstock-staging.<账户子域>.workers.dev`，可用仓库变量 `ROOTSTOCK_STAGING_URL` 覆盖。
 - **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 40/s 节流以避开网关的每调用方限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：
@@ -233,20 +233,20 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 绑定入口 | `SqlBinding`、`KvBinding`、`BlobBinding`、`QueueBinding`（`WorkerEntrypoint`）。`appEnv` 为每个获准的资源生成 `ctx.exports.<入口>({ props: { tenantId, appId, binding, type, shared? } })`；App 改不了 props，所以只能到达自己的对象 |
 | 绑定 shim | `BINDINGS_SHIM_SOURCE`（模块 `__rootstock/bindings.js`，无依赖）。RPC stub 给不出 D1 那种同步 `prepare()`、按 type 重载的 `get()` 或带 body 的对象，所以入口只暴露简单方法，由 runtime 的包装模块在调用 App 前 `wrapEnv(env)`，按 `env.__rootstock_bindings` 把 stub 包成 `@graftweb/rootstock-protocol` 的接口。`wrapEnv` 幂等、不动未知键。包装模块在 `__rootstock/main.js` 时应 `import "./bindings.js"`：Worker Loader 的模块名按导入方路径相对解析 |
 | `SqlObject` | 每 (租户, App, 绑定) 一个 SQLite DO，即 App 的数据库 |
-| `KvObject` | 每个 KV 绑定或共享 KV 一个；每个 blob 绑定或共享 blob 的元数据也各一个（同一个类，实例只用其一） |
+| `KvObject` | KV 命名空间或 blob 元数据（同一个类，实例只用其一）。每个 KV 绑定、共享 KV、blob 绑定、共享 blob 按键分成 16 个分片（`shards.ts`），加一个基对象（原名）存设置（共享资源的配额）与分片之前写入的旧数据 |
 | `AppStateObject` | 每 (租户, App) 一个：资源裁决、secrets（密文）、活动清单的队列设置（配置给各 `QueueObject`）与调度、调度状态；alarm 驱动调度投递 |
 | `QueueObject` | 每 (租户, App, 队列绑定) 一个（绑定 `QUEUES`）：该队列的消息、去重键、死信与投递，alarm 驱动；CF 上为迁移标签 `v4` |
 | `LogObject` | 不属于 infra，见 §8.6：每 (租户, App) 一个，App 的日志 |
 | BLOBS | blob 内容按随机内容 id 存为 `c/<hh>/<id>`（CF 上 R2，workerd 上可写 disk 服务），与 App 的键无关，键到不了别的数据或存储之外的路径 |
 
-DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`；队列为 `app:<tenant>:<app>:queue:<binding>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
+DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`；队列为 `app:<tenant>:<app>:queue:<binding>`；KV/blob 的分片为 `<命名空间名>#<0–15>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
 
 ### 10.2 授权、配额与生效时间
 
-- 私有资源没有裁决时默认授予。未裁决配额的存储资源（sql、kv、blob，不含共享）**合计** 100 MiB（与 Graft 的私有存储一致）：清单申请的配额加起来放得下时各得所请，否则各得均分份额与所请的较小者；所以多声明绑定拿不到更多空间。`PUT /v1/apps/{id}/resources` 可拒绝或为单个资源指定配额（指定后该资源不再占默认份额）。一个清单至多 32 个资源、32 个调度、64 个 secrets、64 个 vars。共享资源（清单 `shared`）只在 grant 含 `infra:<type>:<name>` 时可用：`["r"]` 只读，`["r","w"]` 且清单申请 `rw` 时可写；裁决的 `access: "r"` 可以再收紧。
+- 私有资源没有裁决时默认授予。未裁决配额的存储资源（sql、kv、blob，不含共享）**合计** 100 MiB（与 Graft 的私有存储一致）：清单申请的配额加起来放得下时各得所请，否则各得均分份额与所请的较小者；所以多声明绑定拿不到更多空间。`PUT /v1/apps/{id}/resources` 可拒绝或为单个资源指定配额（指定后该资源不再占默认份额）。一个清单至多 32 个资源、32 个调度、64 个 secrets、64 个 vars。共享资源（清单 `shared`）只在 grant 含 `infra:<type>:<name>` 时可用：`["r"]` 只读，`["r","w"]` 且清单申请 `rw` 时可写；裁决的 `access: "r"` 可以再收紧。共享资源的配额属于资源本身（默认 100 MiB，`PUT /v1/shared/{type}/{name}` 设置），对所有写入它的 App 相同；App 的裁决不能给共享绑定设配额（`E_INVALID_REQUEST`）。
 - 入口每次调用现查裁决与 grant（isolate 内 5 s 缓存），所以裁决、配额、grant 的变化最多 5 s 生效，不需要重新部署或重新加载。
 - secrets 与 vars 是 env 里的字符串，加载时固定。`envRevision` 在 secrets、裁决、激活或共享资源 grant 变化时改变，runtime 把它放进 loader 名，于是 App 以新 env 重新加载（同样最多约 5 s）。
-- 配额：SQL 是硬上限：有写语句的 `query`、`exec`、`batch` 在一个事务里执行，执行后库比执行前大且超过配额就回滚并报 `E_QUOTA`——所以单条语句（`INSERT … SELECT`、递归 CTE）也越不过配额；不使库变大的写（`DELETE`、原地 `UPDATE`）在超额时也能执行，App 可以腾出空间（SQLite DO 删除后会收缩文件）。`exec` 因此在有配额时是原子的。KV 与 blob 按写入后的总量判断（字节数，blob 流式写入在提交时复核）。超出报 `E_QUOTA`，读不受影响。
+- 配额：SQL 是硬上限：有写语句的 `query`、`exec`、`batch` 在一个事务里执行，执行后库比执行前大且超过配额就回滚并报 `E_QUOTA`——所以单条语句（`INSERT … SELECT`、递归 CTE）也越不过配额；不使库变大的写（`DELETE`、原地 `UPDATE`）在超额时也能执行，App 可以腾出空间（SQLite DO 删除后会收缩文件）。`exec` 因此在有配额时是原子的。KV 与 blob 按写入后的总量判断（字节数，blob 流式写入在提交时复核）：写入的分片用自己的精确用量加上其他分片的用量判断，后者是本 isolate 最多 5 s 前读到的、并随本 isolate 自己的写入更新，所以别的 isolate 同时写入时可以短暂超出它们写入的量。超出报 `E_QUOTA`，读不受影响。
 
 ### 10.3 SQL
 
@@ -261,8 +261,11 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.5 KV 与 Blob
 
-- KV：文档语义为最终一致、后写胜出、无 CAS（本实现碰巧是强一致，App 不应依赖）。键 ≤ 512 B，值 ≤ 25 MiB（> 1 MiB 的值分块存储），元数据 ≤ 1 KiB JSON，TTL ≥ 60 s（到期惰性删除 + alarm 清理），list 每页 ≤ 1000，游标不透明。
-- Blob：R2 子集。写入 = 预留内容 id → 写内容 → 在元数据 DO 中按 `onlyIf` 与配额提交；条件不满足返回 `null`。被替换或删除的内容延迟 60 s 回收（已开始的读可以读完），预留后未提交的内容 1 小时后回收。etag 即内容 id。`get` 支持 range 与 `onlyIf`（不满足时只返回元数据，与 R2 相同）；`list` 支持 `prefix`、`delimiter: "/"`、游标。R2 需要已知长度：没有长度的流最多缓冲 32 MiB（Blob 会带上 size）。
+- 分片（`shards.ts`）：每个 KV 命名空间与每个 blob 存储的元数据按键分到 16 个 `KvObject`（分片号 = 键的 UTF-8 字节的 FNV-1a 模 16；改分片数需要重新分片），一个忙碌的命名空间不再是一个忙碌的 DO。按键的操作只到一个分片；`list` 从各分片按页归并（只返回所有"还有更多"的分片都已越过的条目，游标仍是最后一个键）；用量、导出、删除汇总各分片。
+- 升级：分片之前的数据在基对象（命名空间原名的 DO）里。基对象还有旧数据时，每次按键访问先让基对象把该键移到它的分片（`release`），`list` 把基对象也算作一个来源，基对象的 alarm 分步（≤ 500 行或约 4 MB）把其余的移走；移动在基对象内串行，所以删除过的键不会被移回，分片里已有的键保留较新的值（blob 被顶替的旧内容照常回收）。移完后各 isolate 每 60 s 才再问一次基对象。导出前先移完。
+- KV：文档语义为最终一致、后写胜出、无 CAS。每个分片是强一致的；绑定在 isolate 内缓存读结果 2 s（≤ 64 KiB 的值，每 isolate 共 ≤ 16 MiB，含不存在的键），本 isolate 的写入与删除立即更新缓存，别的 isolate 的写入最多 2 s 后可见。键 ≤ 512 B，值 ≤ 25 MiB（> 1 MiB 的值分块存储），元数据 ≤ 1 KiB JSON，TTL ≥ 60 s（到期惰性删除 + alarm 清理），list 每页 ≤ 1000，游标不透明。
+- Blob：R2 子集。写入 = 预留内容 id → 写内容 → 在元数据 DO 中按 `onlyIf` 与配额提交；条件不满足返回 `null`。被替换或删除的内容延迟 60 s 回收（已开始的读可以读完），预留后未提交的内容 1 小时后回收。etag 即内容 id。`get` 支持 range 与 `onlyIf`（不满足时只返回元数据，与 R2 相同）；`list` 支持 `prefix`、`delimiter: "/"`、游标。R2 需要已知长度：没有长度的流最多缓冲 32 MiB（Blob 会带上 size）。blob 元数据不做读缓存，与 R2 一样强一致（list 跨分片，不是快照）。
+- 共享资源管理（租户级，`/v1/shared`）：`GET /v1/shared` 列出 grant 中出现的 `infra:kv|blob:*`；`GET /v1/shared/{type}/{name}`（名字里的 `/` 可写作 `%2F`）返回 `SharedResourceInfo`：字节、对象数、配额（`quotaSet` 表示是否设置过）、授权方（各 App grant 的 access）；`PUT` `{ quota: <字节> | null }` 设置或恢复默认配额（各 isolate 最多 5 s 生效）；`DELETE` 删除其中全部数据与设置，仍有 App 的 grant 引用它时 `E_CONFLICT`（`detail.grantees`），`?force=true` 照删。host 客户端：`admin.sharedResources()`、`sharedResource`、`putSharedResource`、`deleteSharedResource`；CLI：`rootstock shared list|show|quota|delete`。
 
 ### 10.6 队列与调度
 
@@ -282,9 +285,9 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.8 用量与导出
 
-`GET /v1/apps/{id}/usage` 汇总各私有资源的字节、对象数、读写行数、队列积压与配额。`GET /v1/apps/{id}/export` 流式生成 ZIP（不压缩、数据描述符、无 ZIP64，≤ 4 GiB）：`rootstock-export.json`、`sql/<binding>.sql`（schema 与 INSERT）、`kv/<binding>.jsonl`、`blob/<binding>/index.jsonl` 与 `files/<n>`；secrets 只有名字。各资源边读边写，不是跨资源快照；共享资源属于租户，不在 App 导出里。
+`GET /v1/apps/{id}/usage` 汇总各私有资源的字节、对象数、读写行数、队列积压与配额（共享资源的用量见 `/v1/shared`，§10.5）。`GET /v1/apps/{id}/export` 流式生成 ZIP（不压缩、数据描述符、无 ZIP64，≤ 4 GiB）：`rootstock-export.json`、`sql/<binding>.sql`（schema 与 INSERT）、`kv/<binding>.jsonl`、`blob/<binding>/index.jsonl` 与 `files/<n>`；secrets 只有名字。各资源边读边写，不是跨资源快照；共享资源属于租户，不在 App 导出里。
 
 ### 10.9 测试
 
-`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
+`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/kv-shards.workerd.test.ts` 测分片的分布与跨页 list（含 delimiter）、跨分片配额、旧数据的移动（读、覆盖、删除不回来）与共享资源管理 API；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
 

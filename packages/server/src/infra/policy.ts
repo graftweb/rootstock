@@ -3,8 +3,8 @@ import type { PlatformEnv } from "../env.js";
 import type { InfraDeps } from "../internal.js";
 import { createAuth } from "../auth/index.js";
 import type { AppStateObject, AppStateSnapshot } from "./appstate.js";
-import type { ResourceType } from "./names.js";
-import { appStateObject } from "./objects.js";
+import { sharedObjectName, type ResourceType } from "./names.js";
+import { appStateObject, kvObject } from "./objects.js";
 import { unwrap } from "./result.js";
 
 /*
@@ -20,6 +20,8 @@ export const CACHE_MS = 5000;
  * equal share. A host decision with a quota replaces this for that resource.
  */
 export const DEFAULT_APP_QUOTA = 100 * 1024 * 1024;
+/** A shared resource's quota until the host sets one (PUT /v1/shared/{type}/{name}); it holds for every app that writes. */
+export const DEFAULT_SHARED_QUOTA = 100 * 1024 * 1024;
 
 export interface BindingProps {
   tenantId: string;
@@ -55,6 +57,20 @@ export function invalidate(tenantId: string, appId: string): void {
   cache.delete(`grant:${tenantId}:${appId}`);
 }
 
+/** The quota of a shared resource, kept by the resource itself. */
+export function sharedQuota(env: PlatformEnv, tenantId: string, type: "kv" | "blob", name: string): Promise<{ quota: number; set: boolean }> {
+  const object = sharedObjectName(tenantId, type, name);
+  return cached(`shared-quota:${object}`, async () => {
+    const quota = unwrap(await kvObject(env, object).getQuota());
+    return quota === undefined ? { quota: DEFAULT_SHARED_QUOTA, set: false } : { quota, set: true };
+  });
+}
+
+/** Forget a shared resource's cached quota after the admin API changed it in this isolate. */
+export function invalidateShared(tenantId: string, type: "kv" | "blob", name: string): void {
+  cache.delete(`shared-quota:${sharedObjectName(tenantId, type, name)}`);
+}
+
 export function appState(env: PlatformEnv, tenantId: string, appId: string): DurableObjectStub<AppStateObject> {
   return appStateObject(env, tenantId, appId);
 }
@@ -80,8 +96,9 @@ export function decisionFor(state: AppStateSnapshot, binding: string): ResourceD
 }
 
 /**
- * The quota in force: the host's decision; without one, what the manifest asked for, but never
- * more than the default (asking for more needs the host).
+ * The quota in force for an app's own resource: the host's decision; without one, what the
+ * manifest asked for, but never more than the default (asking for more needs the host). A shared
+ * resource's quota is the resource's own (sharedQuota).
  */
 export function quotaFor(state: AppStateSnapshot, binding: string): number {
   const decided = decisionFor(state, binding)?.quota;
@@ -102,9 +119,9 @@ export async function allowance(env: PlatformEnv, deps: InfraDeps, props: Bindin
   if (decision && !decision.granted) {
     throw new RootstockError("E_FORBIDDEN", `the host has not granted ${props.binding}`, { binding: props.binding, reason: decision.reason });
   }
-  const quota = props.type === "queue" ? null : quotaFor(state, props.binding);
-  if (!props.shared) return { write: true, quota };
+  if (!props.shared) return { write: true, quota: props.type === "queue" ? null : quotaFor(state, props.binding) };
   const type = props.type as "kv" | "blob";
+  const { quota } = await sharedQuota(env, props.tenantId, type, props.shared.name);
   const access = sharedAccess(await permissions(env, deps, props.tenantId, props.appId), type, props.shared.name, props.shared.access);
   if (!access) {
     throw new RootstockError("E_FORBIDDEN", `infra:${type}:${props.shared.name} is not granted to this app`, { binding: props.binding });

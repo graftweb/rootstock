@@ -207,6 +207,29 @@ export interface AppUsage {
   >;
 }
 
+/** GET /v1/shared/{type}/{name}: a shared resource of the tenant (`infra:<type>:<name>` in grants). */
+export interface SharedResourceInfo {
+  type: "kv" | "blob";
+  name: string;
+  /** "infra:<type>:<name>" */
+  resource: string;
+  bytes: number;
+  /** Keys (kv) or objects (blob). */
+  objects: number;
+  /** Bytes, for every app that writes to it. */
+  quota: number;
+  /** Whether the quota was set (PUT), or is the default. */
+  quotaSet: boolean;
+  /** The apps whose grants include the resource, with the access granted. */
+  grantees: { appId: string; access: string[] }[];
+}
+
+/** PUT /v1/shared/{type}/{name} */
+export interface SharedResourceUpdate {
+  /** Bytes; null returns to the default. */
+  quota: number | null;
+}
+
 export interface AuthRequests {
   appId: string;
   version: string;

@@ -2,7 +2,7 @@ import type { PlatformEnv } from "../env.js";
 import type { AppStateObject } from "./appstate.js";
 import type { KvObject } from "./kv.js";
 import type { QueueObject } from "./queue.js";
-import { appStateObjectName, resourceObjectName, sharedObjectName } from "./names.js";
+import { appStateObjectName, resourceObjectName } from "./names.js";
 import type { SqlObject } from "./sql.js";
 
 /** Stubs of infra's Durable Objects by name (names.ts). */
@@ -33,12 +33,4 @@ export function queueObject(env: PlatformEnv, tenantId: string, appId: string, b
 
 export function ownSql(env: PlatformEnv, tenantId: string, appId: string, binding: string): DurableObjectStub<SqlObject> {
   return sqlObject(env, resourceObjectName(tenantId, appId, "sql", binding));
-}
-
-export function ownKv(env: PlatformEnv, tenantId: string, appId: string, type: "kv" | "blob", binding: string): DurableObjectStub<KvObject> {
-  return kvObject(env, resourceObjectName(tenantId, appId, type, binding));
-}
-
-export function sharedKv(env: PlatformEnv, tenantId: string, type: "kv" | "blob", name: string): DurableObjectStub<KvObject> {
-  return kvObject(env, sharedObjectName(tenantId, type, name));
 }

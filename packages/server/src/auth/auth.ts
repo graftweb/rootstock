@@ -16,7 +16,7 @@ import {
 } from "@graftweb/rootstock-protocol";
 import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import type { AdminIdentity, Auth, AuthDeps, Target } from "../internal.js";
+import type { AdminIdentity, Auth, AuthDeps, InfraGrant, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
 import { handleApi } from "./api.js";
 import { cacheWindow, ContextCache } from "./cache.js";
@@ -479,6 +479,10 @@ export class AuthImpl implements Auth {
 
   async appPermissions(tenantId: string, appId: string): Promise<Permission[]> {
     return (await this.backend.tenant(tenantId).getGrant(appId))?.appPermissions ?? [];
+  }
+
+  infraGrants(tenantId: string): Promise<InfraGrant[]> {
+    return this.backend.tenant(tenantId).infraGrants();
   }
 
   handle(request: Request, url: URL): Promise<Response | undefined> {

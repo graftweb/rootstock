@@ -7,7 +7,9 @@ import {
   type ResourceRequest,
   type ResourceState,
   type RootstockManifest,
+  type SharedResourceInfo,
 } from "@graftweb/rootstock-protocol";
+import { createAuth } from "../auth/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { Infra, InfraDeps } from "../internal.js";
 import type { ActiveConfig } from "./appstate.js";
@@ -15,9 +17,10 @@ import { queueSettings } from "./queue.js";
 import { checkTimeZone, parseCron } from "./cron.js";
 import { fingerprint, openSecret, sealSecret } from "./crypto.js";
 import { exportApp } from "./export.js";
-import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, type ResourceType } from "./names.js";
-import { ownKv, ownSql, queueObject } from "./objects.js";
-import { appState, cached, decisionFor, invalidate, permissions, quotaFor, sharedAccess, type BindingProps } from "./policy.js";
+import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, resourceObjectName, SHARED_NAME_PATTERN, sharedObjectName, type ResourceType } from "./names.js";
+import { ownSql, queueObject } from "./objects.js";
+import { appState, cached, decisionFor, invalidate, invalidateShared, permissions, quotaFor, sharedAccess, sharedQuota, type BindingProps } from "./policy.js";
+import { Namespace } from "./shards.js";
 import { unwrap } from "./result.js";
 import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
 
@@ -112,7 +115,8 @@ function activeConfig(manifest: RootstockManifest): ActiveConfig {
 
 export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
   const sqlObject = (tenantId: string, appId: string, binding: string) => ownSql(env, tenantId, appId, binding);
-  const kvObject = (tenantId: string, appId: string, type: "kv" | "blob", binding: string) => ownKv(env, tenantId, appId, type, binding);
+  const ownNamespace = (tenantId: string, appId: string, type: "kv" | "blob", binding: string) => new Namespace(env, type, resourceObjectName(tenantId, appId, type, binding));
+  const sharedNamespace = (tenantId: string, type: "kv" | "blob", name: string) => new Namespace(env, type, sharedObjectName(tenantId, type, name));
 
   async function grantDigest(tenantId: string, appId: string): Promise<string> {
     const granted = await permissions(env, deps, tenantId, appId);
@@ -198,6 +202,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
     },
 
     async handle(request, url, tenantId) {
+      if (url.pathname === "/v1/shared" || url.pathname.startsWith("/v1/shared/")) return handleShared(request, url, tenantId);
       const match = /^\/v1\/apps\/([^/]+)\/(resources|secrets|queues|schedules|usage|export)(?:\/(.*))?$/.exec(url.pathname);
       if (!match) return undefined;
       const appId = decodeURIComponent(match[1]!);
@@ -212,6 +217,12 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         if (method === "GET") return Response.json(await resourceStates(tenantId, appId));
         if (method === "PUT") {
           const decisions = parseDecisions(await readJson(request));
+          const shared = new Set((unwrap(await stub.snapshot()).active?.resources ?? []).filter((r) => r.shared).map((r) => r.binding));
+          for (const d of decisions) {
+            if (d.quota !== undefined && shared.has(d.binding)) {
+              throw new RootstockError("E_INVALID_REQUEST", `${d.binding} is a shared resource: its quota is the resource's own (PUT /v1/shared/{type}/{name})`, { binding: d.binding });
+            }
+          }
           unwrap(await stub.setDecisions({ tenantId, appId }, decisions));
           invalidate(tenantId, appId);
           return Response.json(await resourceStates(tenantId, appId));
@@ -287,20 +298,21 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
     const state = unwrap(await appState(env, tenantId, appId).snapshot());
     const listed = state.active?.resources ?? [];
     const granted = listed.some((r) => r.shared) ? await permissions(env, deps, tenantId, appId) : [];
-    const states: ResourceState[] = listed.map((r) => {
+    const states: ResourceState[] = await Promise.all(listed.map(async (r) => {
       const decision = decisionFor(state, r.binding);
       const sharedOk = r.shared ? sharedAccess(granted, r.type as "kv" | "blob", r.shared, r.access ?? "r") : undefined;
       const ok = (decision?.granted ?? true) && (!r.shared || sharedOk !== undefined);
+      const quota = r.shared ? (await sharedQuota(env, tenantId, r.type as "kv" | "blob", r.shared)).quota : r.type !== "queue" ? quotaFor(state, r.binding) : undefined;
       return {
         binding: r.binding,
         type: r.type,
         ...(r.shared ? { shared: `infra:${r.type}:${r.shared}`, access: decision?.access === "r" ? "r" : (sharedOk ?? r.access) } : {}),
         granted: ok,
-        ...(r.type !== "queue" ? { quota: quotaFor(state, r.binding) } : {}),
+        ...(quota !== undefined ? { quota } : {}),
         ...(decision?.reason !== undefined ? { reason: decision.reason } : {}),
         decided: decision !== undefined,
       };
-    });
+    }));
     for (const d of state.decisions) {
       if (!listed.some((r) => r.binding === d.binding)) {
         states.push({ binding: d.binding, type: "kv", granted: d.granted, ...(d.quota !== undefined ? { quota: d.quota } : {}), decided: true });
@@ -329,12 +341,9 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
           if (r.type === "sql") {
             const u = unwrap(await sqlObject(tenantId, appId, r.binding).usage());
             out.resources[r.binding] = { type: "sql", bytes: u.bytes, quota, reads: u.rowsRead, writes: u.rowsWritten };
-          } else if (r.type === "kv") {
-            const u = unwrap(await kvObject(tenantId, appId, "kv", r.binding).kvUsage());
-            out.resources[r.binding] = { type: "kv", bytes: u.bytes, quota, objects: u.keys };
-          } else if (r.type === "blob") {
-            const u = unwrap(await kvObject(tenantId, appId, "blob", r.binding).blobUsage());
-            out.resources[r.binding] = { type: "blob", bytes: u.bytes, quota, objects: u.objects };
+          } else if (r.type === "kv" || r.type === "blob") {
+            const u = await ownNamespace(tenantId, appId, r.type, r.binding).usage();
+            out.resources[r.binding] = { type: r.type, bytes: u.bytes, quota, objects: u.objects };
           } else {
             const q = queues.find((q) => q.binding === r.binding);
             out.resources[r.binding] = {
@@ -347,6 +356,61 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         }),
     );
     return out;
+  }
+
+  async function sharedInfo(tenantId: string, type: "kv" | "blob", name: string, grants: { appId: string; resource: string; access: string[] }[]): Promise<SharedResourceInfo> {
+    const resource = `infra:${type}:${name}`;
+    const [u, q] = await Promise.all([sharedNamespace(tenantId, type, name).usage(), sharedQuota(env, tenantId, type, name)]);
+    return {
+      type,
+      name,
+      resource,
+      bytes: u.bytes,
+      objects: u.objects,
+      quota: q.quota,
+      quotaSet: q.set,
+      grantees: grants.filter((g) => g.resource === resource).map((g) => ({ appId: g.appId, access: g.access })),
+    };
+  }
+
+  /** /v1/shared and /v1/shared/{type}/{name}: the tenant's shared resources. */
+  async function handleShared(request: Request, url: URL, tenantId: string): Promise<Response> {
+    const method = request.method.toUpperCase();
+    const grants = () => (deps.auth ?? createAuth(env)).infraGrants(tenantId);
+    if (url.pathname === "/v1/shared") {
+      if (method !== "GET") throw new RootstockError("E_NOT_FOUND", `no such endpoint: ${method} ${url.pathname}`);
+      const all = await grants();
+      const names = [...new Set(all.map((g) => g.resource))]
+        .map((resource) => /^infra:(kv|blob):(.+)$/.exec(resource))
+        .filter((m): m is RegExpExecArray => m !== null && SHARED_NAME_PATTERN.test(m[2]!))
+        .sort((a, b) => (a[0] < b[0] ? -1 : 1));
+      return Response.json(await Promise.all(names.map((m) => sharedInfo(tenantId, m[1] as "kv" | "blob", m[2]!, all))));
+    }
+    const m = /^\/v1\/shared\/(kv|blob)\/(.+)$/.exec(url.pathname);
+    const name = m ? decodeURIComponent(m[2]!) : "";
+    if (!m || !SHARED_NAME_PATTERN.test(name)) throw new RootstockError("E_NOT_FOUND", `no such shared resource: ${url.pathname}`);
+    const type = m[1] as "kv" | "blob";
+    if (method === "GET") return Response.json(await sharedInfo(tenantId, type, name, await grants()));
+    if (method === "PUT") {
+      const body = (await readJson(request)) as { quota?: unknown };
+      const quota = body?.quota;
+      if (quota !== null && (typeof quota !== "number" || !Number.isInteger(quota) || quota < 0)) {
+        throw new RootstockError("E_INVALID_REQUEST", 'the body must be { "quota": <bytes> } or { "quota": null }');
+      }
+      unwrap(await sharedNamespace(tenantId, type, name).base().setQuota(quota));
+      invalidateShared(tenantId, type, name);
+      return Response.json(await sharedInfo(tenantId, type, name, await grants()));
+    }
+    if (method === "DELETE") {
+      const holders = (await grants()).filter((g) => g.resource === `infra:${type}:${name}`).map((g) => g.appId);
+      if (holders.length > 0 && url.searchParams.get("force") !== "true") {
+        throw new RootstockError("E_CONFLICT", "apps still have grants on the resource; delete with ?force=true to empty it anyway", { grantees: holders });
+      }
+      const deleted = await sharedNamespace(tenantId, type, name).clear();
+      invalidateShared(tenantId, type, name);
+      return Response.json({ deleted });
+    }
+    throw new RootstockError("E_NOT_FOUND", `no such endpoint: ${method} ${url.pathname}`);
   }
 
   return infra;

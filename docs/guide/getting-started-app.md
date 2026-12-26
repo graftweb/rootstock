@@ -124,7 +124,7 @@ export default defineWorker<Env>({
 |---|---|
 | `sql` | `SqlDatabase`, a subset of Cloudflare D1: `prepare(sql).bind(...).all() / first() / run() / raw()`, `batch([...])` (atomic, the only transaction), `exec(sql)`. SQLite dialect. One database per binding |
 | `blob` | `BlobStore`, a subset of R2: `get` (with `range`, `onlyIf`), `head`, `put` (with `onlyIf`), `delete`, `list` |
-| `kv` | `KvStore`: `get`, `getWithMetadata`, `put` (with `ttlSeconds`), `delete`, `list`. Eventually consistent, last write wins |
+| `kv` | `KvStore`: `get`, `getWithMetadata`, `put` (with `ttlSeconds`), `delete`, `list`. Eventually consistent, last write wins: a write can take a few seconds to show in reads elsewhere |
 | `queue` | `Queue`: `send`, `sendBatch` (with `delaySeconds`, `dedupKey`); delivered at least once, unordered, to the `queue` handler. In `rootstock.json`: `maxRetries` (default 3) and `deadLetter` (default true); `maxBatchSize` (1–100, default 10), `maxWaitMs` (how long a partial batch waits for more, 0–60000, default 0) and `maxConcurrency` (batches in delivery at once, 1–10, default 1), as in Cloudflare Queues; `backlogAlert`, a backlog that raises an alert in the app's log. At most 100,000 messages wait per queue |
 | secrets, vars | strings in `env` |
 | `env.RS` | `tenantId`, `appId`, `deployment`, `resources` (the host's decision on each), and `app(id)`, `host()`, `asUser(userId)` |

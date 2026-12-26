@@ -185,6 +185,37 @@ describe("kv", () => {
   it("fails writes over the quota with E_QUOTA", async () => {
     expect(await outcome(t.call(MAIN, "/small/big", { method: "PUT", body: "x".repeat(4096) }))).toMatchObject({ ok: false, code: "E_QUOTA" });
   });
+  it("lists many keys in order across pages", async () => {
+    // Two requests: binding calls count against the fixture's subrequest limit.
+    await value(t.call(MAIN, "/kv-fill?prefix=many%2F0&n=15", { method: "POST" }));
+    await value(t.call(MAIN, "/kv-fill?prefix=many%2F1&n=15", { method: "POST" }));
+    const expected = ["0", "1"].flatMap((p) => [...Array(15).keys()].map((i) => "many/" + p + String(i).padStart(3, "0")));
+    expect(await value(t.call(MAIN, "/kv-all?prefix=many%2F&limit=7"))).toEqual(expected);
+    expect(await value(t.call(MAIN, "/kv-all?prefix=many%2F1"))).toEqual(expected.slice(15));
+  }, 60_000);
+});
+
+describe("shared resources", () => {
+  const NAME = "conformance.main/shared";
+  const RESOURCE = "infra:kv:" + NAME;
+
+  it("reports usage and grantees, holds the resource's own quota, and deletes it", async () => {
+    await t.grantAll(MAIN, { appPermissions: [{ resource: RESOURCE, access: ["r", "w"] }] });
+    expect(await eventually(() => outcome(t.call(MAIN, "/shared/k", { method: "PUT", body: "v" })), (o) => o.ok)).toMatchObject({ ok: true });
+    const info = await t.admin.sharedResource("kv", NAME);
+    expect(info).toMatchObject({ resource: RESOURCE, bytes: 2, objects: 1, quotaSet: false, grantees: [{ appId: MAIN, access: ["r", "w"] }] });
+    expect((await t.admin.sharedResources()).map((r) => r.resource)).toContain(RESOURCE);
+
+    expect(await t.admin.putSharedResource("kv", NAME, { quota: 10 })).toMatchObject({ quota: 10, quotaSet: true });
+    const over = await eventually(() => outcome(t.call(MAIN, "/shared/big", { method: "PUT", body: "x".repeat(20) })), (o) => !o.ok);
+    expect(over).toMatchObject({ ok: false, code: "E_QUOTA" });
+    await t.admin.putSharedResource("kv", NAME, { quota: null });
+
+    await expect(t.admin.deleteSharedResource("kv", NAME)).rejects.toMatchObject({ code: "E_CONFLICT" });
+    expect((await t.admin.deleteSharedResource("kv", NAME, { force: true })).deleted).toBeGreaterThanOrEqual(1);
+    expect(await eventually(() => value(t.call(MAIN, "/shared/k")), (v) => v === null)).toBeNull();
+    expect(await t.admin.sharedResource("kv", NAME)).toMatchObject({ bytes: 0, objects: 0 });
+  }, 60_000);
 });
 
 describe("blob", () => {

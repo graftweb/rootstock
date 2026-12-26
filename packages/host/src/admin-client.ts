@@ -21,6 +21,7 @@ import type {
   RollbackRequest,
   ScheduleInfo,
   SecretInfo,
+  SharedResourceInfo,
   Tenant,
   TenantAuthPolicy,
   TenantRegistration,
@@ -159,6 +160,15 @@ export function createAdminClient(options: AdminClientOptions) {
     secret: (appId: string, name: string) => json<SecretInfo>(call({ method: "GET", path: app(appId) + "/secrets/" + seg(name) })),
     putSecret: (appId: string, name: string, value: string) => json<SecretInfo>(call({ method: "PUT", path: app(appId) + "/secrets/" + seg(name), json: { value } })),
     deleteSecret: (appId: string, name: string) => none(call({ method: "DELETE", path: app(appId) + "/secrets/" + seg(name) })),
+    // shared resources of the tenant (infra:<type>:<name> in grants)
+    sharedResources: () => json<SharedResourceInfo[]>(call({ method: "GET", path: "/v1/shared" })),
+    sharedResource: (type: "kv" | "blob", name: string) => json<SharedResourceInfo>(call({ method: "GET", path: "/v1/shared/" + type + "/" + seg(name) })),
+    /** Set the resource's quota in bytes, for every app that writes to it; null returns to the default. */
+    putSharedResource: (type: "kv" | "blob", name: string, update: { quota: number | null }) =>
+      json<SharedResourceInfo>(call({ method: "PUT", path: "/v1/shared/" + type + "/" + seg(name), json: update })),
+    /** Delete everything in it. Refused (E_CONFLICT) while apps hold grants on it, unless force. */
+    deleteSharedResource: (type: "kv" | "blob", name: string, options: { force?: boolean } = {}) =>
+      json<{ deleted: number }>(call({ method: "DELETE", path: "/v1/shared/" + type + "/" + seg(name) + (options.force ? "?force=true" : "") })),
     // queues, schedules, operations
     queues: (appId: string) => json<QueueInfo[]>(call({ method: "GET", path: app(appId) + "/queues" })),
     deadLetters: (appId: string, binding: string, options: { limit?: number; cursor?: string } = {}) =>

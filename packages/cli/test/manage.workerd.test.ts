@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createOperatorClient, generateSigningKey } from "@graftweb/rootstock-host";
+import { createAdminClient, createOperatorClient, generateSigningKey } from "@graftweb/rootstock-host";
 import type { Deployment, DeploymentHistory } from "@graftweb/rootstock-protocol";
 import { deploy } from "../src/deploy.js";
-import { previousDeployment, runManage, type ManageCommand } from "../src/manage.js";
+import { parseSize, previousDeployment, runManage, type ManageCommand } from "../src/manage.js";
 import { startWorkerd, type Running } from "../src/serve.js";
 
 const dep = (id: string, digest: string, status: Deployment["status"]): Deployment => ({ id, appId: "a", digest, version: "1.0.0", schemaVersion: 1, status, createdAt: 0 });
@@ -19,6 +19,15 @@ describe("previousDeployment", () => {
     expect(previousDeployment(h)?.id).toBe("d2");
     expect(previousDeployment({ active: null, deployments: [] })).toBeUndefined();
     expect(previousDeployment({ active: "d1", deployments: [dep("d1", "a", "active")] })).toBeUndefined();
+  });
+});
+
+describe("parseSize", () => {
+  it("reads bytes, decimal and binary units", () => {
+    expect(parseSize("1024")).toBe(1024);
+    expect(parseSize("200MB")).toBe(200_000_000);
+    expect(parseSize("1GiB")).toBe(1024 ** 3);
+    expect(() => parseSize("lots")).toThrow(/not a size/);
   });
 });
 
@@ -107,6 +116,18 @@ describe.skipIf(!built)("admin commands with workerd", () => {
     const g = (await cli("grant", "show", "--app", APP)) as { grant: unknown; missing: { egress: string[] } };
     expect(g.grant).toBeNull();
     expect(g.missing.egress).toEqual(["https://api.example.com"]);
+  }, 60_000);
+
+  it("lists shared resources, sets their quota and deletes them", async () => {
+    await createAdminClient({ url, tenantId: "t1", apiKey: "key1" }).putGrant(APP, { appPermissions: [{ resource: "infra:kv:acme.crm/contacts", access: ["r"] }], delegable: [], offline: false });
+    expect(await cli("shared", "list")).toEqual([
+      expect.objectContaining({ resource: "infra:kv:acme.crm/contacts", bytes: 0, quotaSet: false, grantees: [{ appId: APP, access: ["r"] }] }),
+    ]);
+    expect(await cli("shared", "quota", "kv", "acme.crm/contacts", "1MiB")).toMatchObject({ quota: 1024 * 1024, quotaSet: true });
+    expect(await cli("shared", "show", "kv", "acme.crm/contacts")).toMatchObject({ quota: 1024 * 1024 });
+    await expect(runManage("shared", ["delete", "kv", "acme.crm/contacts", "--url", url, "--key", "key1", "--tenant", "t1"])).rejects.toMatchObject({ code: "E_CONFLICT" });
+    expect(await cli("shared", "delete", "kv", "acme.crm/contacts", "--force")).toEqual({ deleted: 0 });
+    expect(await cli("shared", "show", "kv", "acme.crm/contacts")).toMatchObject({ quotaSet: false });
   }, 60_000);
 
   it("reports an edited migration with the gateway's code", async () => {

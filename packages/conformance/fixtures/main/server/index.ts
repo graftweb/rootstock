@@ -6,6 +6,7 @@ interface Env {
   DB: SqlDatabase;
   CACHE: KvStore;
   SMALL: KvStore;
+  SHARED?: KvStore;
   FILES: BlobStore;
   JOBS: Queue;
   SLOW: Queue;
@@ -105,6 +106,33 @@ export default {
     }
     if (path === "/kv") return attempt(async () => (await env.CACHE.list({ prefix: url.searchParams.get("prefix") ?? "" })).keys.map((k) => k.name));
     if (path.startsWith("/kv-json/")) return attempt(() => env.CACHE.get(key("/kv-json/"), "json"));
+    if (path === "/kv-fill" && method === "POST") {
+      const prefix = url.searchParams.get("prefix") ?? "";
+      const n = Number(url.searchParams.get("n") ?? 0);
+      return attempt(async () => {
+        for (let i = 0; i < n; i++) await env.CACHE.put(prefix + String(i).padStart(3, "0"), String(i));
+      });
+    }
+    if (path === "/kv-all") {
+      return attempt(async () => {
+        const names: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await env.CACHE.list({ prefix: url.searchParams.get("prefix") ?? "", limit: Number(url.searchParams.get("limit") ?? 1000), ...(cursor ? { cursor } : {}) });
+          names.push(...page.keys.map((k) => k.name));
+          cursor = page.cursor;
+        } while (cursor);
+        return names;
+      });
+    }
+    if (path.startsWith("/shared/")) {
+      const k = key("/shared/");
+      return attempt(async () => {
+        if (!env.SHARED) throw Object.assign(new Error("SHARED is not granted"), { code: "E_FORBIDDEN" });
+        if (method === "PUT") return env.SHARED.put(k, await request.text());
+        return env.SHARED.get(k);
+      });
+    }
     if (path.startsWith("/small/") && method === "PUT") {
       const k = key("/small/");
       return attempt(async () => env.SMALL.put(k, await request.text()));

@@ -29,10 +29,19 @@ export interface Auth {
   hostToken(from: Principal, caller: { tenantId: string; appId: string }, options: { as?: "app"; userId?: string }): Promise<{ token: string; url: string }>;
   /** The current AppGrant.appPermissions of an app, [] without a grant (shared infra resources check it). */
   appPermissions(tenantId: string, appId: string): Promise<Permission[]>;
+  /** Every grant's appPermissions on shared infra resources (infra:<type>:<name>), by app (shared resource management). */
+  infraGrants(tenantId: string): Promise<InfraGrant[]>;
   /** The principal for platform events (cron, queue): kind "app". */
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal;
   /** Handle /v1/token, /.well-known/jwks.json and the auth part of the admin API; undefined when the path is not auth's. */
   handle(request: Request, url: URL): Promise<Response | undefined>;
+}
+
+export interface InfraGrant {
+  appId: string;
+  /** "infra:<type>:<name>" */
+  resource: string;
+  access: string[];
 }
 
 export interface AdminIdentity {
@@ -121,7 +130,7 @@ export interface Infra {
 /** What infra needs from the other modules. */
 export interface InfraDeps {
   /** Shared resources (infra:<type>:<name>) are granted through the app's grant. Default: createAuth(env). */
-  auth?: { appPermissions(tenantId: string, appId: string): Promise<Permission[]> };
+  auth?: Pick<Auth, "appPermissions" | "infraGrants">;
 }
 
 /**

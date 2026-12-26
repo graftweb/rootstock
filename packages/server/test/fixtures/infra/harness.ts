@@ -7,12 +7,16 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import type { PlatformEvent, PlatformEventOutcome, RootstockManifest } from "@graftweb/rootstock-protocol";
 import { RootstockError } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../../../src/env.js";
-import { BINDINGS_SHIM_MODULE, BINDINGS_SHIM_SOURCE, createInfra } from "../../../src/infra/index.js";
+import { BINDINGS_SHIM_MODULE, BINDINGS_SHIM_SOURCE, createInfra, KvObject as BaseKvObject } from "../../../src/infra/index.js";
+import { contentStore } from "../../../src/infra/content.js";
+import { resourceObjectName } from "../../../src/infra/names.js";
+import { unwrap, type Result } from "../../../src/infra/result.js";
+import { Namespace, SHARDS } from "../../../src/infra/shards.js";
 
 // Module specifiers resolve relative to the importing module: "__rootstock/main.js" imports "./bindings.js".
 import { grants } from "./auth-stub.js";
 
-export { SqlObject, KvObject, QueueObject, SqlBinding, KvBinding, BlobBinding, QueueBinding } from "../../../src/infra/index.js";
+export { SqlObject, QueueObject, SqlBinding, KvBinding, BlobBinding, QueueBinding } from "../../../src/infra/index.js";
 import { AppStateObject as PlatformAppState } from "../../../src/infra/index.js";
 import { appStateObject } from "../../../src/infra/objects.js";
 
@@ -28,6 +32,27 @@ export class AppStateObject extends PlatformAppState {
     // As an earlier version would have: its alarm delivers the queue.
     await this.ctx.storage.setAlarm(now);
   }
+}
+
+/** KvObject, and a way to write rows the way a namespace held them before it was split. */
+export class KvObject extends BaseKvObject {
+  async seedLegacy(type: "kv" | "blob", rows: { key: string; value: string }[]): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    for (const { key, value } of rows) {
+      const bytes = new TextEncoder().encode(value);
+      if (type === "kv") {
+        sql.exec("INSERT OR REPLACE INTO kv VALUES (?, ?, 0, ?, NULL, NULL)", key, bytes.buffer, bytes.byteLength + new TextEncoder().encode(key).byteLength);
+      } else {
+        const content = crypto.randomUUID().replaceAll("-", "");
+        await contentStore(this.env).put(content, bytes.buffer, bytes.byteLength);
+        sql.exec("INSERT OR REPLACE INTO blobs VALUES (?, ?, ?, ?, NULL, NULL, ?)", key, bytes.byteLength, content, Date.now(), content);
+      }
+    }
+  }
+}
+
+function namespace(env: PlatformEnv, tenantId: string, appId: string, type: "kv" | "blob", binding: string): Namespace {
+  return new Namespace(env, type, resourceObjectName(tenantId, appId, type, binding));
 }
 
 const WRAPPER = `
@@ -141,6 +166,25 @@ export default {
         const path = "/v1/apps/" + appId + url.pathname.slice(`/${tenantId}/${appId}/admin`.length);
         const response = await infra.handle(new Request(new URL(path + url.search, url), request), new URL(path + url.search, url), tenantId);
         return response ?? new RootstockError("E_NOT_FOUND", "not infra's").toResponse();
+      }
+      if (action === "shared") {
+        const path = "/v1/shared" + url.pathname.slice(`/${tenantId}/${appId}/shared`.length);
+        const response = await infra.handle(new Request(new URL(path + url.search, url), request), new URL(path + url.search, url), tenantId);
+        return response ?? new RootstockError("E_NOT_FOUND", "not infra's").toResponse();
+      }
+      if (action === "legacy-kv") {
+        const body = (await request.json()) as { type: "kv" | "blob"; binding: string; rows: { key: string; value: string }[] };
+        await (namespace(env, tenantId, appId, body.type, body.binding).base() as unknown as DurableObjectStub<KvObject>).seedLegacy(body.type, body.rows);
+        return Response.json({ ok: true });
+      }
+      if (action === "shards") {
+        const type = url.searchParams.get("type") as "kv" | "blob";
+        const ns = namespace(env, tenantId, appId, type, url.searchParams.get("binding")!);
+        const count = async (stub: DurableObjectStub<BaseKvObject>) => {
+          const u = unwrap((type === "kv" ? await stub.kvUsage() : await stub.blobUsage()) as Result<{ keys?: number; objects?: number }>);
+          return u.keys ?? u.objects ?? 0;
+        };
+        return Response.json({ shards: await Promise.all([...Array(SHARDS).keys()].map((i) => count(ns.shard(i)))), base: await count(ns.base()) });
       }
       if (action === "app") {
         const worker = await load(env, ctx, tenantId, appId);

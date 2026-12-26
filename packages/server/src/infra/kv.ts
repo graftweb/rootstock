@@ -3,15 +3,18 @@ import { RootstockError, type BlobConditional, type BlobMeta } from "@graftweb/r
 import type { PlatformEnv } from "../env.js";
 import { contentStore } from "./content.js";
 import { byteLength, checkKey } from "./names.js";
-import { capture, type Result } from "./result.js";
+import { capture, unwrap, type Result } from "./result.js";
+import { shardName, shardOf } from "./shards.js";
 
 /*
- * KvObject: one instance per KV binding (or shared KV name), and one per blob binding (or shared
- * blob name) for its metadata; an instance only ever serves one of the two. Values and metadata
- * live in the object's SQLite storage; blob contents live in BLOBS under random content ids.
+ * KvObject: the storage of a KV namespace or of a blob store's metadata; an instance only ever
+ * serves one of the two. A namespace is split by key over SHARDS instances (shards.ts); the
+ * instance at the namespace's own name, the base, holds its settings (a shared resource's quota)
+ * and the rows written before namespaces were split, which it moves to the shards. Values and
+ * metadata live in SQLite storage; blob contents live in BLOBS under random content ids.
  *
- * KV is documented as eventually consistent, last write wins, without compare-and-swap. This
- * implementation happens to be strongly consistent; apps must not rely on it.
+ * KV is documented as eventually consistent, last write wins, without compare-and-swap. Each shard
+ * is strongly consistent; the bindings add a short read cache per isolate (shards.ts).
  */
 
 export const KV_LIMITS = {
@@ -50,6 +53,27 @@ export interface BlobRecord {
   content: string;
 }
 
+/** A KV row as it moves from the base to a shard. */
+export interface KvRow {
+  key: string;
+  value: ArrayBuffer;
+  metadata: string | null;
+  expiration: number | null;
+}
+
+export interface KvScanItem {
+  name: string;
+  expiration?: number;
+  metadata?: unknown;
+}
+
+/** A blob list entry: an object, or a common prefix (with a delimiter); `pos` is where the next page starts after it. */
+export type BlobScanItem = { pos: string; object: BlobMeta } | { pos: string; prefix: string };
+
+/** Rows moved per step from the base to the shards: about this many bytes, or ROWS rows. */
+const MOVE_BYTES = 4 * 1024 * 1024;
+const MOVE_ROWS = 500;
+
 export class KvObject extends DurableObject<PlatformEnv> {
   private readonly sql: SqlStorage;
 
@@ -65,8 +89,12 @@ export class KvObject extends DurableObject<PlatformEnv> {
         content_type TEXT, meta TEXT, content TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS blob_pending (content TEXT PRIMARY KEY, created INTEGER NOT NULL, size INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS blob_doomed (content TEXT PRIMARY KEY, delete_after INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
   }
+
+  /** Moves of rows from the base to the shards run one at a time (release and the alarm). */
+  private moving: Promise<unknown> = Promise.resolve();
 
   // ---- KV ----
 
@@ -88,7 +116,8 @@ export class KvObject extends DurableObject<PlatformEnv> {
     });
   }
 
-  kvPut(key: string, value: ArrayBuffer, options: { ttlSeconds?: number; metadata?: unknown }, quota: number | null): Promise<Result<void>> {
+  /** Resolves to this instance's bytes after the write. `quota`: what this instance may hold. */
+  kvPut(key: string, value: ArrayBuffer, options: { ttlSeconds?: number; metadata?: unknown }, quota: number | null): Promise<Result<number>> {
     return capture(async () => {
       checkKey(key, KV_LIMITS.keyBytes);
       if (!(value instanceof ArrayBuffer)) throw new RootstockError("E_INVALID_REQUEST", "a KV value must be bytes");
@@ -113,32 +142,25 @@ export class KvObject extends DurableObject<PlatformEnv> {
       }
       this.ctx.storage.transactionSync(() => {
         this.kvRemove(key);
-        if (value.byteLength <= CHUNK) {
-          this.sql.exec("INSERT INTO kv VALUES (?, ?, 0, ?, ?, ?)", key, value, size, metadata, expiration);
-        } else {
-          const chunks = Math.ceil(value.byteLength / CHUNK);
-          this.sql.exec("INSERT INTO kv VALUES (?, NULL, ?, ?, ?, ?)", key, chunks, size, metadata, expiration);
-          for (let n = 0; n < chunks; n++) {
-            this.sql.exec("INSERT INTO kv_chunks VALUES (?, ?, ?)", key, n, value.slice(n * CHUNK, (n + 1) * CHUNK));
-          }
-        }
+        this.kvInsert(key, value, size, metadata, expiration);
       });
       if (expiration !== null) await this.wakeAt(expiration);
+      return this.kvBytes();
     });
   }
 
-  kvDelete(key: string): Promise<Result<void>> {
+  /** Resolves to this instance's bytes after the delete. */
+  kvDelete(key: string): Promise<Result<number>> {
     return capture(() => {
       checkKey(key, KV_LIMITS.keyBytes);
       this.ctx.storage.transactionSync(() => this.kvRemove(key));
+      return this.kvBytes();
     });
   }
 
-  kvList(options: { prefix?: string; cursor?: string; limit?: number }): Promise<Result<{ keys: { name: string; expiration?: number; metadata?: unknown }[]; list_complete: boolean; cursor?: string }>> {
+  /** Keys after `after` (not a cursor: the merge across shards in shards.ts makes cursors). */
+  kvScan(prefix: string, after: string, limit: number): Promise<Result<{ keys: KvScanItem[]; more: boolean }>> {
     return capture(() => {
-      const limit = clampLimit(options.limit, KV_LIMITS.listLimit);
-      const prefix = options.prefix ?? "";
-      const after = options.cursor ? decodeCursor(options.cursor) : "";
       const rows = this.sql
         .exec<{ key: string; metadata: string | null; expiration: number | null }>(
           "SELECT key, metadata, expiration FROM kv WHERE key > ? AND substr(key, 1, ?) = ? AND (expiration IS NULL OR expiration > ?) ORDER BY key LIMIT ?",
@@ -149,16 +171,13 @@ export class KvObject extends DurableObject<PlatformEnv> {
           limit + 1,
         )
         .toArray();
-      const more = rows.length > limit;
-      const page = rows.slice(0, limit);
       return {
-        keys: page.map((r) => ({
+        keys: rows.slice(0, limit).map((r) => ({
           name: r.key,
           ...(r.expiration !== null ? { expiration: Math.floor(r.expiration / 1000) } : {}),
           ...(r.metadata !== null ? { metadata: JSON.parse(r.metadata) } : {}),
         })),
-        list_complete: !more,
-        ...(more ? { cursor: encodeCursor(page[page.length - 1]!.key) } : {}),
+        more: rows.length > limit,
       };
     });
   }
@@ -199,6 +218,16 @@ export class KvObject extends DurableObject<PlatformEnv> {
       offset += p.data.byteLength;
     }
     return out.buffer;
+  }
+
+  private kvInsert(key: string, value: ArrayBuffer, size: number, metadata: string | null, expiration: number | null): void {
+    if (value.byteLength <= CHUNK) {
+      this.sql.exec("INSERT INTO kv VALUES (?, ?, 0, ?, ?, ?)", key, value, size, metadata, expiration);
+      return;
+    }
+    const chunks = Math.ceil(value.byteLength / CHUNK);
+    this.sql.exec("INSERT INTO kv VALUES (?, NULL, ?, ?, ?, ?)", key, chunks, size, metadata, expiration);
+    for (let n = 0; n < chunks; n++) this.sql.exec("INSERT INTO kv_chunks VALUES (?, ?, ?)", key, n, value.slice(n * CHUNK, (n + 1) * CHUNK));
   }
 
   private kvRemove(key: string): void {
@@ -253,7 +282,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
     size: number,
     options: { contentType?: string; meta?: Record<string, string>; onlyIf?: BlobConditional },
     quota: number | null,
-  ): Promise<Result<BlobMeta | null>> {
+  ): Promise<Result<{ meta: BlobMeta; bytes: number } | null>> {
     return capture(async () => {
       const meta = options.meta === undefined ? null : JSON.stringify(options.meta);
       if (meta !== null && new TextEncoder().encode(meta).byteLength > BLOB_LIMITS.metaBytes) {
@@ -296,7 +325,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
         );
       });
       if (current) await this.wakeAt(Date.now() + DOOM_DELAY_MS);
-      return blobMeta({ key, size, etag: content, uploaded, content_type: options.contentType ?? null, meta });
+      return { meta: blobMeta({ key, size, etag: content, uploaded, content_type: options.contentType ?? null, meta }), bytes: this.blobBytes() };
     });
   }
 
@@ -311,7 +340,8 @@ export class KvObject extends DurableObject<PlatformEnv> {
     });
   }
 
-  blobDelete(keys: string[]): Promise<Result<void>> {
+  /** Resolves to this instance's bytes after the delete. */
+  blobDelete(keys: string[]): Promise<Result<number>> {
     return capture(async () => {
       for (const key of keys) checkKey(key, BLOB_LIMITS.keyBytes);
       let any = false;
@@ -325,21 +355,17 @@ export class KvObject extends DurableObject<PlatformEnv> {
         }
       });
       if (any) await this.wakeAt(Date.now() + DOOM_DELAY_MS);
+      return this.blobBytes();
     });
   }
 
-  blobList(options: { prefix?: string; cursor?: string; limit?: number; delimiter?: string }): Promise<Result<{ objects: BlobMeta[]; prefixes: string[]; truncated: boolean; cursor?: string }>> {
+  /** Objects and common prefixes after `after`, in key order (cursors are made by shards.ts). */
+  blobScan(prefix: string, after: string, limit: number, delimiter: string | undefined): Promise<Result<{ items: BlobScanItem[]; more: boolean }>> {
     return capture(() => {
-      if (options.delimiter !== undefined && options.delimiter !== "/") throw new RootstockError("E_INVALID_REQUEST", 'the only delimiter is "/"');
-      const limit = clampLimit(options.limit, BLOB_LIMITS.listLimit);
-      const prefix = options.prefix ?? "";
-      let after = options.cursor ? decodeCursor(options.cursor) : "";
-      const objects: BlobMeta[] = [];
-      const prefixes: string[] = [];
-      let last = "";
+      const items: BlobScanItem[] = [];
       let more = false;
       // With a delimiter, keys under a common prefix collapse into one entry; skip past them.
-      while (objects.length + prefixes.length < limit) {
+      while (items.length < limit) {
         const rows = this.sql
           .exec<BlobRow>(
             "SELECT * FROM blobs WHERE key > ? AND substr(key, 1, ?) = ? ORDER BY key LIMIT ?",
@@ -351,29 +377,28 @@ export class KvObject extends DurableObject<PlatformEnv> {
           .toArray();
         if (rows.length === 0) break;
         let i = 0;
-        for (; i < rows.length && objects.length + prefixes.length < limit; i++) {
+        for (; i < rows.length && items.length < limit; i++) {
           const row = rows[i]!;
           const rest = row.key.slice(prefix.length);
-          const cut = options.delimiter ? rest.indexOf(options.delimiter) : -1;
+          const cut = delimiter ? rest.indexOf(delimiter) : -1;
           if (cut >= 0) {
             const common = prefix + rest.slice(0, cut + 1);
-            prefixes.push(common);
-            last = common + "\u{10FFFF}";
+            after = common + "\u{10FFFF}";
+            items.push({ pos: after, prefix: common });
           } else {
-            objects.push(blobMeta(row));
-            last = row.key;
+            after = row.key;
+            items.push({ pos: after, object: blobMeta(row) });
           }
-          after = last;
         }
         if (i < rows.length || rows.length > limit) {
           more = true;
           break;
         }
       }
-      if (!more && objects.length + prefixes.length >= limit) {
+      if (!more && items.length >= limit) {
         more = this.sql.exec("SELECT 1 FROM blobs WHERE key > ? AND substr(key, 1, ?) = ? LIMIT 1", after, prefix.length, prefix).toArray().length > 0;
       }
-      return { objects, prefixes, truncated: more, ...(more ? { cursor: encodeCursor(last) } : {}) };
+      return { items, more };
     });
   }
 
@@ -410,9 +435,178 @@ export class KvObject extends DurableObject<PlatformEnv> {
     this.sql.exec("INSERT OR REPLACE INTO blob_doomed VALUES (?, ?)", content, Date.now() + delayMs);
   }
 
+  // ---- Shards: rows moving in ----
+
+  /** Take over rows from the base; a key this shard already has keeps its newer value. */
+  kvAdopt(rows: KvRow[]): Promise<Result<void>> {
+    return capture(async () => {
+      const now = Date.now();
+      let wake: number | null = null;
+      this.ctx.storage.transactionSync(() => {
+        for (const r of rows) {
+          if ((r.expiration !== null && r.expiration <= now) || this.sql.exec("SELECT 1 FROM kv WHERE key = ?", r.key).toArray().length > 0) continue;
+          this.kvInsert(r.key, r.value, r.value.byteLength + byteLength(r.key) + (r.metadata === null ? 0 : byteLength(r.metadata)), r.metadata, r.expiration);
+          if (r.expiration !== null) wake = Math.min(wake ?? r.expiration, r.expiration);
+        }
+      });
+      if (wake !== null) await this.wakeAt(wake);
+    });
+  }
+
+  /** Take over blob records from the base; when this shard already has the key, the moved content is collected. */
+  blobAdopt(rows: BlobRow[]): Promise<Result<void>> {
+    return capture(async () => {
+      let doomed = false;
+      this.ctx.storage.transactionSync(() => {
+        for (const r of rows) {
+          if (this.blobRow(r.key)) {
+            this.doom(r.content, DOOM_DELAY_MS);
+            doomed = true;
+            continue;
+          }
+          this.sql.exec("INSERT INTO blobs VALUES (?, ?, ?, ?, ?, ?, ?)", r.key, r.size, r.etag, r.uploaded, r.content_type, r.meta, r.content);
+        }
+      });
+      if (doomed) await this.wakeAt(Date.now() + DOOM_DELAY_MS);
+    });
+  }
+
+  // ---- Base: settings and rows from before the split ----
+
+  /**
+   * Whether the base still holds rows from before the split. `name` is the namespace's own name
+   * (the base cannot read it from its id); the move to the shards runs on the alarm.
+   */
+  legacy(name: string): Promise<Result<boolean>> {
+    return capture(async () => {
+      if (this.config("name") === undefined) this.setConfig("name", name);
+      const remaining = this.hasLegacy();
+      if (remaining) await this.wakeAt(Date.now());
+      return remaining;
+    });
+  }
+
+  /** Move one key from the base to its shard now, so that the caller's next step sees it there. */
+  release(type: "kv" | "blob", key: string): Promise<Result<void>> {
+    return capture(async () => {
+      const table = type === "kv" ? "kv" : "blobs";
+      if (this.sql.exec(`SELECT 1 FROM ${table} WHERE key = ?`, key).toArray().length === 0) return;
+      await this.locked(() => this.move(type, [key]));
+    });
+  }
+
+  /** Move one step of rows to the shards; resolves to whether rows remain. */
+  moveLegacy(): Promise<Result<boolean>> {
+    return capture(() => this.locked(() => this.moveStep()));
+  }
+
+  /** A shared resource's quota in bytes; undefined for the default. */
+  getQuota(): Promise<Result<number | undefined>> {
+    return capture(() => {
+      const value = this.config("quota");
+      return value === undefined ? undefined : Number(value);
+    });
+  }
+
+  setQuota(quota: number | null): Promise<Result<void>> {
+    return capture(() => {
+      if (quota === null) this.sql.exec("DELETE FROM config WHERE key = 'quota'");
+      else this.setConfig("quota", String(quota));
+    });
+  }
+
+  /** Delete every key or object (contents are collected), and the settings. Resolves to how many went. */
+  clear(): Promise<Result<number>> {
+    return capture(async () => {
+      let n = 0;
+      this.ctx.storage.transactionSync(() => {
+        n = this.sql.exec<{ n: number }>("SELECT (SELECT count(*) FROM kv) + (SELECT count(*) FROM blobs) AS n").one().n;
+        this.sql.exec("DELETE FROM kv");
+        this.sql.exec("DELETE FROM kv_chunks");
+        this.sql.exec("INSERT OR REPLACE INTO blob_doomed SELECT content, ? FROM blobs", Date.now() + DOOM_DELAY_MS);
+        this.sql.exec("DELETE FROM blobs");
+        this.sql.exec("DELETE FROM config WHERE key = 'quota'");
+      });
+      await this.wakeAt(Date.now() + DOOM_DELAY_MS);
+      return n;
+    });
+  }
+
+  private hasLegacy(): boolean {
+    return this.sql.exec("SELECT 1 FROM kv UNION ALL SELECT 1 FROM blobs LIMIT 1").toArray().length > 0;
+  }
+
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.moving.then(fn, fn);
+    this.moving = run.catch(() => {});
+    return run;
+  }
+
+  private async moveStep(): Promise<boolean> {
+    for (const type of ["kv", "blob"] as const) {
+      const table = type === "kv" ? "kv" : "blobs";
+      const rows = this.sql.exec<{ key: string; size: number }>(`SELECT key, size FROM ${table} ORDER BY key LIMIT ?`, MOVE_ROWS).toArray();
+      if (rows.length === 0) continue;
+      const keys: string[] = [];
+      let bytes = 0;
+      for (const r of rows) {
+        if (keys.length > 0 && bytes + r.size > MOVE_BYTES && type === "kv") break;
+        keys.push(r.key);
+        bytes += r.size;
+      }
+      await this.move(type, keys);
+      return this.hasLegacy();
+    }
+    return false;
+  }
+
+  /** Copy rows to their shards, then delete them here. Runs under the lock. */
+  private async move(type: "kv" | "blob", keys: string[]): Promise<void> {
+    const name = this.config("name");
+    if (name === undefined) throw new RootstockError("E_INTERNAL", "the namespace's name is not known yet");
+    const byShard = new Map<number, string[]>();
+    for (const key of keys) {
+      const i = shardOf(key);
+      byShard.set(i, [...(byShard.get(i) ?? []), key]);
+    }
+    const kv = typedKv(this.env.KV);
+    await Promise.all(
+      [...byShard].map(async ([i, group]) => {
+        const shard = kv.get(kv.idFromName(shardName(name, i)));
+        if (type === "kv") {
+          const rows = group.flatMap((key) => {
+            const row = this.sql.exec<{ value: ArrayBuffer | null; chunks: number; metadata: string | null; expiration: number | null }>("SELECT value, chunks, metadata, expiration FROM kv WHERE key = ?", key).toArray()[0];
+            return row ? [{ key, value: this.kvValue(key, row), metadata: row.metadata, expiration: row.expiration }] : [];
+          });
+          unwrap(await shard.kvAdopt(rows));
+        } else {
+          unwrap(await shard.blobAdopt(group.flatMap((key) => this.sql.exec<BlobRow>("SELECT * FROM blobs WHERE key = ?", key).toArray())));
+        }
+      }),
+    );
+    this.ctx.storage.transactionSync(() => {
+      for (const key of keys) {
+        if (type === "kv") this.kvRemove(key);
+        else this.sql.exec("DELETE FROM blobs WHERE key = ?", key);
+      }
+    });
+  }
+
+  private config(key: string): string | undefined {
+    return this.sql.exec<{ value: string }>("SELECT value FROM config WHERE key = ?", key).toArray()[0]?.value;
+  }
+
+  private setConfig(key: string, value: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO config VALUES (?, ?)", key, value);
+  }
+
   // ---- Housekeeping ----
 
   override async alarm(): Promise<void> {
+    if (this.config("name") !== undefined && this.hasLegacy()) {
+      // A step at a time, so that release() calls get their turn in between.
+      for (let step = 0; step < 50 && (await this.locked(() => this.moveStep())); step++);
+    }
     const now = Date.now();
     this.sql.exec("DELETE FROM kv_chunks WHERE key IN (SELECT key FROM kv WHERE expiration <= ?)", now);
     this.sql.exec("DELETE FROM kv WHERE expiration <= ?", now);
@@ -432,6 +626,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
       this.sql.exec<{ t: number | null }>("SELECT min(delete_after) AS t FROM blob_doomed").one().t,
       ((t) => (t === null ? null : t + PENDING_TTL_MS))(this.sql.exec<{ t: number | null }>("SELECT min(created) AS t FROM blob_pending").one().t),
     ].filter((t): t is number => t !== null);
+    if (this.config("name") !== undefined && this.hasLegacy()) next.push(now);
     if (next.length > 0) await this.ctx.storage.setAlarm(Math.max(Math.min(...next), now + 1000));
   }
 
@@ -441,7 +636,11 @@ export class KvObject extends DurableObject<PlatformEnv> {
   }
 }
 
-interface BlobRow {
+function typedKv(ns: DurableObjectNamespace): DurableObjectNamespace<KvObject> {
+  return ns as unknown as DurableObjectNamespace<KvObject>;
+}
+
+export interface BlobRow {
   key: string;
   size: number;
   etag: string;
@@ -475,17 +674,17 @@ export function conditionHolds(onlyIf: BlobConditional | undefined, current: Blo
   return true;
 }
 
-function clampLimit(limit: number | undefined, max: number): number {
+export function clampLimit(limit: number | undefined, max: number): number {
   if (limit === undefined) return max;
   if (!Number.isInteger(limit) || limit < 1) throw new RootstockError("E_INVALID_REQUEST", "limit must be a positive integer");
   return Math.min(limit, max);
 }
 
-function encodeCursor(key: string): string {
+export function encodeCursor(key: string): string {
   return btoa(String.fromCharCode(...new TextEncoder().encode(key))).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 }
 
-function decodeCursor(cursor: string): string {
+export function decodeCursor(cursor: string): string {
   try {
     const binary = atob(cursor.replaceAll("-", "+").replaceAll("_", "/"));
     return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));

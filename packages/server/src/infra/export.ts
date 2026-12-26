@@ -1,7 +1,9 @@
 import type { PlatformEnv } from "../env.js";
 import type { ActiveConfig } from "./appstate.js";
 import { contentStore } from "./content.js";
-import { ownKv, ownSql } from "./objects.js";
+import { resourceObjectName } from "./names.js";
+import { ownSql } from "./objects.js";
+import { Namespace, SHARDS } from "./shards.js";
 import { unwrap } from "./result.js";
 import { zipStream, type ZipEntry } from "./zip.js";
 
@@ -47,7 +49,12 @@ export function exportApp(
 ): ReadableStream<Uint8Array> {
   const own = resources.filter((r) => !r.shared);
   const sql = (binding: string) => ownSql(env, tenantId, appId, binding);
-  const kv = (type: "kv" | "blob", binding: string) => ownKv(env, tenantId, appId, type, binding);
+  /** The shards of a namespace, once the base has moved its old rows to them. */
+  const shards = async (type: "kv" | "blob", binding: string) => {
+    const ns = new Namespace(env, type, resourceObjectName(tenantId, appId, type, binding));
+    await ns.settle();
+    return [...Array(SHARDS).keys()].map((i) => ns.shard(i));
+  };
 
   async function* entries(): AsyncIterable<ZipEntry> {
     yield {
@@ -73,34 +80,37 @@ export function exportApp(
           })(),
         };
       } else if (r.type === "kv") {
-        const stub = kv("kv", r.binding);
+        const stubs = await shards("kv", r.binding);
         yield {
           name: `kv/${r.binding}.jsonl`,
           data: (async function* () {
-            let after: string | undefined = "";
-            while (after !== undefined) {
-              const page: { entries: { key: string; value: ArrayBuffer; metadata: unknown; expiration: number | null }[]; next?: string } = unwrap(
-                await stub.kvPage(after, PAGE),
-              );
-              const lines = page.entries.map((e) => JSON.stringify({ key: e.key, value: base64(e.value), metadata: e.metadata, expiration: e.expiration }));
-              if (lines.length > 0) yield encoder.encode(lines.join("\n") + "\n");
-              after = page.next;
+            for (const stub of stubs) {
+              let after: string | undefined = "";
+              while (after !== undefined) {
+                const page: { entries: { key: string; value: ArrayBuffer; metadata: unknown; expiration: number | null }[]; next?: string } = unwrap(
+                  await stub.kvPage(after, PAGE),
+                );
+                const lines = page.entries.map((e) => JSON.stringify({ key: e.key, value: base64(e.value), metadata: e.metadata, expiration: e.expiration }));
+                if (lines.length > 0) yield encoder.encode(lines.join("\n") + "\n");
+                after = page.next;
+              }
             }
           })(),
         };
       } else if (r.type === "blob") {
-        const stub = kv("blob", r.binding);
         const index: string[] = [];
         let n = 0;
-        let after: string | undefined = "";
-        while (after !== undefined) {
-          const page: { records: { meta: { key: string }; content: string }[]; next?: string } = unwrap(await stub.blobPage(after, PAGE));
-          for (const record of page.records) {
-            const file = `blob/${r.binding}/files/${n++}`;
-            index.push(JSON.stringify({ ...record.meta, file }));
-            yield { name: file, data: streamChunks(await contentStore(env).get(record.content)) };
+        for (const stub of await shards("blob", r.binding)) {
+          let after: string | undefined = "";
+          while (after !== undefined) {
+            const page: { records: { meta: { key: string }; content: string }[]; next?: string } = unwrap(await stub.blobPage(after, PAGE));
+            for (const record of page.records) {
+              const file = `blob/${r.binding}/files/${n++}`;
+              index.push(JSON.stringify({ ...record.meta, file }));
+              yield { name: file, data: streamChunks(await contentStore(env).get(record.content)) };
+            }
+            after = page.next;
           }
-          after = page.next;
         }
         yield { name: `blob/${r.binding}/index.jsonl`, data: index.length > 0 ? index.join("\n") + "\n" : "" };
       }
