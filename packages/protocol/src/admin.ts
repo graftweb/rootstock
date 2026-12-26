@@ -38,6 +38,11 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/apps/{appId}/logs                        LogPage (?limit, ?after, ?before, ?type, ?requestId)
  *   GET    /v1/apps/{appId}/metrics                     MetricsSeries (?from, ?to: epoch ms; ?step: 5m, 1h or 1d)
  *   GET    /v1/apps/{appId}/export                      a ZIP of the app's data
+ *   POST   /v1/apps/{appId}/import                      DataExport (rootstock-export.json): purge the app's data, start an import
+ *   POST   /v1/apps/{appId}/import/sql/{binding}        sql/<binding>.sql of an export, as the body
+ *   POST   /v1/apps/{appId}/import/kv/{binding}         kv/<binding>.jsonl of an export, as the body
+ *   PUT    /v1/apps/{appId}/import/blob/{binding}?key=&contentType=&meta=   one object's contents, as the body
+ *   POST   /v1/apps/{appId}/import/finish               end the import: deployments may start again
  *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action)
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
@@ -300,6 +305,21 @@ export interface SharedResourceInfo {
 export interface SharedResourceUpdate {
   /** Bytes; null returns to the default. */
   quota: number | null;
+}
+
+/**
+ * rootstock-export.json, the description at the start of an export; also the body of
+ * POST /v1/apps/{appId}/import, which may name another app than the one exported.
+ */
+export interface DataExport {
+  format: 1;
+  tenantId: string;
+  appId: string;
+  exportedAt: number;
+  /** The app's own resources. SQL databases list their applied migrations (absent in exports made before they did). */
+  resources: { binding: string; type: "sql" | "kv" | "blob" | "queue"; migrations?: { name: string; sha256: string; appliedAt: number }[] }[];
+  /** Secret names; values are never exported. */
+  secrets: string[];
 }
 
 /** GET /v1/apps/{appId}/data. Times are epoch milliseconds. */

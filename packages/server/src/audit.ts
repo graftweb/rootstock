@@ -47,6 +47,8 @@ const APP_RULES: Rule[] = [
   ["DELETE", /^\/queues\/([^/]+)\/dead-letter$/, "queue.purge", pick("deleted")],
   ["GET", /^\/export$/, "data.export"],
   ["DELETE", /^\/data$/, "data.purge"],
+  ["POST", /^\/import$/, "data.import"],
+  ["POST", /^\/import\/finish$/, "data.import.finish"],
   ["DELETE", /^\/suspension$/, "app.resume"],
   ["POST", /^\/canary$/, "canary.end", (body) => ({ deployment: body.id, outcome: (body.canary as { outcome?: string } | undefined)?.outcome })],
 ];
@@ -78,6 +80,8 @@ export function auditRoute(method: string, pathname: string): AuditRoute | undef
   if (app) {
     const appId = safeDecode(app[1]!);
     const rest = app[2] ?? "";
+    // The files of an import, one request each: data.import and data.import.finish record it.
+    if (/^\/import\/(sql|kv|blob)\//.test(rest)) return undefined;
     for (const [verb, pattern, action, detail] of APP_RULES) {
       const m = method === verb ? pattern.exec(rest) : null;
       if (m) return route(action, appId, m[1], detail);

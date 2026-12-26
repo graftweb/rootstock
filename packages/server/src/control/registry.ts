@@ -154,6 +154,8 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS lifecycle (app_id TEXT PRIMARY KEY, purge_at INTEGER, purging_since INTEGER, purged_at INTEGER);
+      CREATE TABLE IF NOT EXISTS imports (app_id TEXT PRIMARY KEY, touched_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS imported_resources (app_id TEXT NOT NULL, type TEXT NOT NULL, binding TEXT NOT NULL, PRIMARY KEY (app_id, type, binding));
       CREATE TABLE IF NOT EXISTS bookmarks (deployment_id TEXT NOT NULL, type TEXT NOT NULL, binding TEXT NOT NULL, shard INTEGER NOT NULL, bookmark TEXT NOT NULL,
         PRIMARY KEY (deployment_id, type, binding, shard));
     `);
@@ -324,6 +326,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       const now = Date.now();
       if (this.meta("deleting") !== undefined) return err("E_CONFLICT", "the tenant is being deleted");
       if (this.purging(input.appId, now)) return err("E_CONFLICT", "the app's data is being purged");
+      if (this.importing(input.appId, now)) return err("E_CONFLICT", "the app's data is being imported; finish the import first");
       const busy = this.sql
         .exec<Row>(
           "SELECT id, status FROM deployments WHERE app_id = ? AND (status = 'canary' OR (status IN ('pending', 'migrating', 'checking', 'activating') AND created_at > ?))",
@@ -538,6 +541,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
         .toArray()[0];
       if (busy) return err("E_CONFLICT", "a deployment of this app is in progress", { deployment: busy.id });
       if (this.purging(appId, now)) return err("E_CONFLICT", "the app's data is already being purged");
+      if (this.importing(appId, now)) return err("E_CONFLICT", "the app's data is being imported");
       this.sql.exec("INSERT INTO lifecycle (app_id, purging_since) VALUES (?, ?) ON CONFLICT (app_id) DO UPDATE SET purging_since = excluded.purging_since", appId, now);
       return ok(this.ownResources(appId));
     });
@@ -552,6 +556,62 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     const purgedAt = Date.now();
     this.sql.exec("UPDATE lifecycle SET purging_since = NULL, purge_at = NULL, purged_at = ? WHERE app_id = ?", purgedAt, appId);
     return ok({ appId, purgedAt, resources: started.value });
+  }
+
+  // ---- import ----
+
+  /**
+   * Start an import into an app without an active deployment: purge whatever data it has (the
+   * resources any of its deployments or imports declared, and the imported ones), then hold off
+   * deployments and purges until finishImport, or until no import request came for a while.
+   */
+  async beginImport(appId: string, tenantId: string, resources: OwnResource[]): Promise<Result<OwnResource[]>> {
+    this.remember(tenantId);
+    const started = this.ctx.storage.transactionSync((): Result<OwnResource[]> => {
+      const now = Date.now();
+      if (this.meta("deleting") !== undefined) return err("E_CONFLICT", "the tenant is being deleted");
+      if (this.activeId(appId) !== null) return err("E_CONFLICT", "the app is installed; uninstall it before importing data into it");
+      const busy = this.sql
+        .exec<Row>("SELECT id FROM deployments WHERE app_id = ? AND status IN ('pending', 'migrating', 'checking', 'activating') AND created_at > ?", appId, now - STALE_DEPLOYMENT_MS)
+        .toArray()[0];
+      if (busy) return err("E_CONFLICT", "a deployment of this app is in progress", { deployment: busy.id });
+      if (this.purging(appId, now)) return err("E_CONFLICT", "the app's data is being purged");
+      if (this.importing(appId, now)) return err("E_CONFLICT", "another import into this app is in progress");
+      this.sql.exec("INSERT OR REPLACE INTO imports VALUES (?, ?)", appId, now);
+      // The app is known from now on, so its data is purged like a deployed app's.
+      this.sql.exec("INSERT INTO apps (app_id, active, created_at) VALUES (?, NULL, ?) ON CONFLICT (app_id) DO NOTHING", appId, now);
+      const all = new Map(this.ownResources(appId).map((r) => [r.type + ":" + r.binding, r]));
+      for (const r of resources) {
+        all.set(r.type + ":" + r.binding, r);
+        this.sql.exec("INSERT OR IGNORE INTO imported_resources VALUES (?, ?, ?)", appId, r.type, r.binding);
+      }
+      return ok([...all.values()]);
+    });
+    if (!started.ok) return started;
+    try {
+      await createInfra(this.env).purge(tenantId, appId, started.value);
+    } catch (e) {
+      this.sql.exec("DELETE FROM imports WHERE app_id = ?", appId);
+      const error = e instanceof RootstockError ? e : new RootstockError("E_INTERNAL", e instanceof Error ? e.message : String(e));
+      return err(error.code, error.message, error.detail);
+    }
+    // The databases start over: the schema high water counts from the next activation.
+    this.sql.exec("INSERT INTO lifecycle (app_id, purged_at) VALUES (?, ?) ON CONFLICT (app_id) DO UPDATE SET purged_at = excluded.purged_at, purge_at = NULL", appId, Date.now());
+    return ok(resources);
+  }
+
+  /** An import request: the import must be in progress; it is kept alive. Resolves to the resources it may write. */
+  touchImport(appId: string): Result<OwnResource[]> {
+    const now = Date.now();
+    if (!this.importing(appId, now)) return err("E_CONFLICT", "no import into this app is in progress; start one with POST /v1/apps/{appId}/import");
+    this.sql.exec("UPDATE imports SET touched_at = ? WHERE app_id = ?", now, appId);
+    return ok(this.importedResources(appId));
+  }
+
+  finishImport(appId: string): Result<void> {
+    if (!this.importing(appId, Date.now())) return err("E_CONFLICT", "no import into this app is in progress");
+    this.sql.exec("DELETE FROM imports WHERE app_id = ?", appId);
+    return ok(undefined);
   }
 
   /** The apps with an active deployment. */
@@ -614,9 +674,9 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.schema();
   }
 
-  /** Every own resource the manifests of the app's deployments declared. */
+  /** Every own resource the manifests of the app's deployments declared, and every resource imported into it. */
   ownResources(appId: string): OwnResource[] {
-    const seen = new Map<string, OwnResource>();
+    const seen = new Map<string, OwnResource>(this.importedResources(appId).map((r) => [r.type + ":" + r.binding, r]));
     for (const row of this.sql.exec<Row>("SELECT DISTINCT p.manifest FROM deployments d JOIN packages p ON p.digest = d.digest WHERE d.app_id = ?", appId)) {
       const manifest = JSON.parse(row.manifest as string) as RootstockManifest;
       for (const [binding, r] of Object.entries(manifest.resources ?? {})) {
@@ -637,6 +697,19 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       }
     }
     return [...seen.values()];
+  }
+
+  private importedResources(appId: string): OwnResource[] {
+    return this.sql
+      .exec<Row>("SELECT type, binding FROM imported_resources WHERE app_id = ? ORDER BY type, binding", appId)
+      .toArray()
+      .map((r) => ({ type: r.type as OwnResource["type"], binding: r.binding as string }));
+  }
+
+  /** An import is in progress while its requests keep coming. */
+  private importing(appId: string, now: number): boolean {
+    const touched = this.sql.exec<Row>("SELECT touched_at FROM imports WHERE app_id = ?", appId).toArray()[0]?.touched_at as number | undefined;
+    return touched !== undefined && touched > now - STALE_PURGE_MS;
   }
 
   private purging(appId: string, now: number): boolean {

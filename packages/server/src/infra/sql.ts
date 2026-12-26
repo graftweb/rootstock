@@ -37,7 +37,7 @@ export interface SqlUsage {
   queries: number;
 }
 
-interface AppliedMigration {
+export interface AppliedMigration {
   name: string;
   sha256: string;
   appliedAt: number;
@@ -184,6 +184,18 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     });
   }
 
+  /** The applied migrations, for export. */
+  migrations(): Promise<Result<AppliedMigration[]>> {
+    return capture(() => this.applied());
+  }
+
+  /** Import: the applied migrations of the exported database, so later deployments apply only newer ones. */
+  setMigrations(records: AppliedMigration[]): Promise<Result<void>> {
+    return capture(() => {
+      this.records.put(MIGRATIONS_KEY, records);
+    });
+  }
+
   /** A point-in-time bookmark: now, or at a past time (pitr.ts). */
   bookmark(at?: number): Promise<Result<string>> {
     return bookmark(this.ctx.storage, at);
@@ -222,7 +234,8 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       const tables = objects.filter((o) => o.type === "table").map((o) => o.name);
       const lines: string[] = [];
       if (cursor.table === undefined) {
-        for (const o of objects) if (o.sql && o.type !== "index") lines.push(o.sql + ";");
+        // Tables and views first; indexes and triggers after the rows, so importing the rows fires no trigger.
+        for (const o of objects) if (o.sql && o.type !== "index" && o.type !== "trigger") lines.push(o.sql + ";");
         if (tables.length === 0) return { sql: lines.join("\n") };
         cursor = { table: tables[0]!, offset: 0 };
       }
@@ -235,7 +248,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       else {
         const after = tables[tables.indexOf(table) + 1];
         if (after !== undefined) next = { table: after, offset: 0 };
-        else for (const o of objects) if (o.sql && o.type === "index") lines.push(o.sql + ";");
+        else for (const o of objects) if (o.sql && (o.type === "index" || o.type === "trigger")) lines.push(o.sql + ";");
       }
       return { sql: lines.join("\n"), next };
     });

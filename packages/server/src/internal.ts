@@ -156,6 +156,19 @@ export interface Infra {
    * a resource restored before a failure stays restored, so control restores before switching code.
    */
   restore(tenantId: string, appId: string, points: RestorePoint[]): Promise<void>;
+  /** Import (import.ts): the migrations an exported database had applied. */
+  setMigrations(tenantId: string, appId: string, binding: string, records: { name: string; sha256: string; appliedAt: number }[]): Promise<void>;
+  /** Import one file of an export into a resource; control checks that an import is in progress. */
+  importSql(tenantId: string, appId: string, binding: string, body: ReadableStream<Uint8Array>): Promise<{ statements: number }>;
+  importKv(tenantId: string, appId: string, binding: string, body: ReadableStream<Uint8Array>): Promise<{ entries: number }>;
+  importBlob(
+    tenantId: string,
+    appId: string,
+    binding: string,
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { size?: number; contentType?: string; meta?: Record<string, string> },
+  ): Promise<{ key: string; size: number }>;
   /** Delete a shared resource of a tenant (the tenant is being deleted). */
   purgeShared(tenantId: string, type: "kv" | "blob", name: string): Promise<void>;
   /** Deliver a purge-user event to an app. */

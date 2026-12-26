@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { ADMIN_OPTIONS, admin, adminClient, adminTarget } from "./admin.js";
 import { build, readManifest } from "./build.js";
 import { check, type CheckOptions } from "./check.js";
+import { DATA_USAGE, runData } from "./data.js";
 import { deploy } from "./deploy.js";
 import { LOGS_USAGE, runLogs } from "./logs.js";
 import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
@@ -42,6 +43,7 @@ Commands:
 ${MANAGE_USAGE}
 ${LOGS_USAGE}
 ${METRICS_USAGE}
+${DATA_USAGE}
   serve                   Run Rootstock on workerd with a data directory
       --port <n>            Default 8787
       --host <addr>         Default 127.0.0.1
@@ -109,6 +111,7 @@ async function main(argv: string[]): Promise<number> {
   if ((MANAGE_COMMANDS as readonly string[]).includes(cmd)) return runManage(cmd as ManageCommand, rest);
   if (cmd === "logs") return runLogs(rest);
   if (cmd === "metrics") return runMetrics(rest);
+  if (cmd === "export" || cmd === "import") return runData(cmd, rest);
   if (cmd === "backup") {
     const { values: b } = parseArgs({ args: rest, options: { data: { type: "string", default: ".rootstock/data" }, out: { type: "string" }, json: { type: "boolean" } } });
     if (!b.out) throw new CliError("backup needs --out <dir>", [], "Pass a new directory for the copy.");

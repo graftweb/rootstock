@@ -190,6 +190,29 @@ export class KvObject extends DurableObject<PlatformEnv> {
     });
   }
 
+  /** Import: entries as exported (expiration in epoch ms); expired ones are skipped. No quota applies. */
+  kvImport(entries: { key: string; value: ArrayBuffer; metadata: unknown; expiration: number | null }[]): Promise<Result<number>> {
+    return capture(async () => {
+      const now = Date.now();
+      let n = 0;
+      let wake: number | null = null;
+      this.ctx.storage.transactionSync(() => {
+        for (const e of entries) {
+          checkKey(e.key, KV_LIMITS.keyBytes);
+          if (e.expiration !== null && e.expiration <= now) continue;
+          const metadata = e.metadata === null || e.metadata === undefined ? null : JSON.stringify(e.metadata);
+          const size = e.value.byteLength + byteLength(e.key) + (metadata === null ? 0 : byteLength(metadata));
+          this.kvRemove(e.key);
+          this.kvInsert(e.key, e.value, size, metadata, e.expiration);
+          if (e.expiration !== null) wake = Math.min(wake ?? e.expiration, e.expiration);
+          n++;
+        }
+      });
+      if (wake !== null) await this.wakeAt(wake);
+      return n;
+    });
+  }
+
   /** Resolves to this instance's bytes after the delete. */
   kvDelete(key: string): Promise<Result<number>> {
     return capture(() => {

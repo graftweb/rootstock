@@ -10,7 +10,8 @@ import { zipStream, type ZipEntry } from "./zip.js";
 /*
  * GET /v1/apps/{appId}/export: the app's own data as a ZIP, streamed.
  *
- *   rootstock-export.json        format, app, time, resources, secret names (never values)
+ *   rootstock-export.json        format, app, time, resources (with each SQL database's applied
+ *                                migrations), secret names (never values)
  *   sql/<binding>.sql            schema and rows as SQL statements (SQLite dialect)
  *   kv/<binding>.jsonl           { key, value (base64), metadata, expiration } per line
  *   blob/<binding>/index.jsonl   { key, file, size, etag, uploaded, contentType, meta } per line
@@ -57,13 +58,13 @@ export function exportApp(
   };
 
   async function* entries(): AsyncIterable<ZipEntry> {
+    const described = [];
+    for (const r of own) {
+      described.push(r.type === "sql" ? { binding: r.binding, type: r.type, migrations: unwrap(await sql(r.binding).migrations()) } : { binding: r.binding, type: r.type });
+    }
     yield {
       name: "rootstock-export.json",
-      data: JSON.stringify(
-        { format: 1, tenantId, appId, exportedAt: Date.now(), resources: own.map((r) => ({ binding: r.binding, type: r.type })), secrets },
-        null,
-        2,
-      ),
+      data: JSON.stringify({ format: 1, tenantId, appId, exportedAt: Date.now(), resources: described, secrets }, null, 2),
     };
     for (const r of own) {
       if (r.type === "sql") {
