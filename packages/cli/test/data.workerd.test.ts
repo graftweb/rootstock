@@ -128,7 +128,7 @@ describe.skipIf(!built)("export and import with workerd", () => {
     const begun = await admin.importBegin("com.test.data", { format: 1, tenantId: "t1", appId: "com.test.data", exportedAt: 0, resources: [{ type: "kv", binding: "KV" }], secrets: [] });
     expect(begun.resources).toEqual([{ type: "kv", binding: "KV" }]);
     await expect(deploy({ url, key: "key1", source: join(dir, "com.test.data") })).rejects.toMatchObject({ code: "E_CONFLICT" });
-    await expect(admin.importSql("com.test.data", "OTHER", "SELECT 1;")).rejects.toMatchObject({ code: "E_INVALID_REQUEST" });
+    await expect(admin.importSql("com.test.data", "OTHER", "SELECT 1;")).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
     await admin.importFinish("com.test.data");
     await expect(admin.importSql("com.test.data", "DB", "SELECT 1;")).rejects.toMatchObject({ code: "E_CONFLICT" });
     await importData(admin, "com.test.data", file);

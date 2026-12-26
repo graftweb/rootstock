@@ -475,10 +475,10 @@ async function readBody(req: IncomingMessage): Promise<Buffer> {
 /** dev: grant the app every resource and everything its active deployment asks for. Development only. */
 async function grantAll(client: AdminClient, url: string, appId: string, bindings: string[]): Promise<void> {
   if (bindings.length) await admin("grant resources", url, client.putResources(appId, bindings.map((binding) => ({ binding, granted: true }))));
-  const ar = await admin("auth-requests", url, client.authRequests(appId));
+  const ar = await admin("auth-requests", url, client.getAuthRequests(appId));
   const net: Permission[] = ar.requested.egress.map((o) => ({ resource: "net:" + o, access: ["fetch"] }));
   const pub: Permission[] = ar.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] }));
-  const grant = { appPermissions: [...ar.requested.app, ...net, ...pub], delegable: ar.requested.delegate, offline: ar.requested.offline, basedOnManifest: ar.manifestHash, note: "rootstock dev" };
+  const grant = { app: [...ar.requested.app, ...net, ...pub], delegate: ar.requested.delegate, offline: ar.requested.offline, basedOnManifest: ar.manifestHash, note: "rootstock dev" };
   await admin("grant", url, client.putGrant(appId, grant, ar.grant ? { ifMatch: ar.grant.revision } : {}));
 }
 

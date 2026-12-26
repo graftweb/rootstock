@@ -8,6 +8,8 @@ Every error from the gateway, the admin API and the bindings is a `RootstockErro
 
 The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header) finds the request in the logs. The codes, statuses and hints are `ERRORS` of `@graftweb/rootstock-protocol`; `@graftweb/rootstock-host` throws `RootstockApiError` with the same `code` and the HTTP status as `httpStatus`. A `401` also carries `WWW-Authenticate: Bearer`.
 
+New codes may come in minor releases ([Compatibility](compatibility.md)): handle a code you do not know by its HTTP status. The Graft integration (`@graftweb/rootstock-graft`) adds codes of its own, which are not in this list: in an app, `backend(app).fetch` rejects with Graft's `E_ACCESS_DENIED` (the host's proxy refused the call), `E_MESSAGE_TOO_LARGE` (a request body over the proxy's limit), `E_ABORTED` or `E_REMOTE` (no token, or the gateway unreachable). An answer from the gateway, errors included, arrives as a response with one of the codes below.
+
 ## Identity and authorization
 
 | Code | HTTP | When | What to do |
@@ -16,7 +18,7 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 | `E_TOKEN_INVALID` | 401 | An access token whose signature, issuer, audience (another app, or `host`), tenant or lifetime does not check out, or that was revoked (`POST /v1/users/{id}/revoke`); admin credentials of another tenant on an app path. | Get a new token for this app. A proxy that caches tokens should retry once with a fresh one, as `rootstockProxy` does. |
 | `E_ASSERTION_INVALID` | 400 | `POST /v1/token`: the assertion is not signed by a key of the tenant's JWKS, its issuer is unknown, `aud` is not `"rootstock"`, it expired or lives over 300 s, its `jti` was used, it is bound to another `target`, or it was signed before the user's revocation. | Sign a fresh assertion per exchange (`signAssertion` does), with a kid the tenant registered; check clocks. |
 | `E_FORBIDDEN` | 403 | Nothing is left of the target's scopes for this principal: the user's ceiling or the principal type allows none; or the tenant's policy refuses the client (anonymous, without a source app, `via: "direct"`). | Declare the scope for the right `principals`; widen the ceiling the host signs; or change the policy. |
-| `E_SCOPE_NOT_GRANTED` | 403 | The user's ceiling allowed scopes that the source or calling app's grant does not; `detail.notGranted` lists them. | The host grants them (`delegable` for users, `appPermissions` for the app itself); `GET /v1/apps/{id}/auth-requests` shows what the app asked for. |
+| `E_SCOPE_NOT_GRANTED` | 403 | The user's ceiling allowed scopes that the source or calling app's grant does not; `detail.notGranted` lists them. | The host grants them (`delegate` for users, `app` for the app itself); `GET /v1/apps/{id}/auth-requests` shows what the app asked for. |
 | `E_CONSENT_REQUIRED` | 403 | `env.RS.asUser` without the app's offline grant, or without the user's offline consent, or with one expired or older than the user's revocation. | The host records the consent (`PUT /v1/users/{userId}/consents/{appId}` with `offline: true`) and grants `offline`. |
 | `E_CHAIN_TOO_LONG` | 508 | An app-to-app request went through more than four apps. | Flatten the calls; an app should not relay a request through a long chain. |
 
@@ -26,7 +28,7 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 |---|---|---|---|
 | `E_NOT_FOUND` | 404 | No such tenant, app, path, grant, consent or secret; the tenant has no `hostUrl` for `env.RS.host()`. | Check the ids; register `hostUrl` with the tenant. |
 | `E_NO_DEPLOYMENT` | 503 | The app has no active deployment (requests, token exchange, auth-requests). | Deploy a package. |
-| `E_APP_SUSPENDED` | 503 | The circuit breaker took the app offline: too many wall-clock timeouts or limit errors within a window, or repeated restarts of a self-hosted process attributed to it. `detail` has `since`, `reason`, `level` and `retryAt`, when probes may start; `GET /v1/apps/{id}/suspension` lists the strikes. Requests, App → App calls and platform events are refused, except the few that run as probes after the cooldown. | Wait: after `retryAt` the app is resumed on its own once its probes pass. Or fix the app and deploy again (any new deployment or rollback clears the record), or resume it as it is with `DELETE /v1/apps/{id}/suspension`. |
+| `E_APP_SUSPENDED` | 503 | The circuit breaker took the app offline: too many wall-clock timeouts or limit errors within a window, or repeated restarts of a self-hosted process attributed to it. `detail` has `suspendedAt`, `reason`, `level` and `retryAt`, when probes may start; `GET /v1/apps/{id}/suspension` lists the strikes. Requests, App → App calls and platform events are refused, except the few that run as probes after the cooldown. | Wait: after `retryAt` the app is resumed on its own once its probes pass. Or fix the app and deploy again (any new deployment or rollback clears the record), or resume it as it is with `DELETE /v1/apps/{id}/suspension`. |
 | `E_CONFLICT` | 409 | A write with a stale `If-Match` revision (grants) or `expectedActive` (deployments); a deployment or rollback while another deployment or a canary of the app runs; `POST /canary` with no canary running; an issuer another tenant registered; deleting a shared resource that grants still name; a purge of the app's data in progress; purging the data of an installed app; deploying to a tenant that is being deleted. | Read again and retry with the current revision; revoke the grants first, or delete with `force`; uninstall the app before purging its data; wait for the purge or the tenant deletion to finish. |
 | `E_UNSUPPORTED` | 501 | A point-in-time restore on a platform without point-in-time recovery (self-hosted workerd). | Restore a backup of the data directory instead (`rootstock backup`). |
 | `E_UPGRADE_REQUIRED` | 426 | The backend no longer supports the front end's version. | The host updates the app's front end. |
@@ -50,7 +52,7 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 |---|---|---|---|
 | `E_SQL` | 400 | A SQL statement failed; `detail.cause` has SQLite's message. | Fix the statement. |
 | `E_SQL_TX_UNSUPPORTED` | 400 | `BEGIN`, `COMMIT` or `SAVEPOINT` in a statement. | Put the statements in one `db.batch([...])`, which is atomic; use conditional updates for optimistic concurrency. |
-| `E_QUOTA` | 507 | A write would take a resource over its quota; a SQL write is rolled back. | Delete data (deleting works over the quota), or the host raises the quota in its resource decision. |
+| `E_QUOTA_EXCEEDED` | 507 | A write would take a resource over its quota; a SQL write is rolled back. | Delete data (deleting works over the quota), or the host raises the quota in its resource decision. |
 | `E_EGRESS_DENIED` | 403 | `fetch()` to an origin the host did not grant. | List it in `egress` in `rootstock.json`; the host grants `net:<origin>`. |
 | `E_RATE_LIMITED` | 429 | Too many requests: `detail.limit` names the bucket (`app`, `anonymous`, `caller`, `anonymousCaller`, `token`, `admin`, `failure`). | Retry after `Retry-After` (also `detail.retryAfter`, seconds). |
 | `E_LIMIT_EXCEEDED` | 503 | The worker went over a time, memory or subrequest limit. | Do less per request; move work to a queue. |
@@ -60,5 +62,5 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 
 | Code | HTTP | When | What to do |
 |---|---|---|---|
-| `E_INVALID_REQUEST` | 400 | A malformed admin or token request: not JSON, wrong field types, a bad app id, user id or `If-Match`. | The message says which field. |
+| `E_REQUEST_INVALID` | 400 | A malformed admin or token request: not JSON, wrong field types, a bad app id, user id or `If-Match`. | The message says which field. |
 | `E_INTERNAL` | 500 | A bug or an outage in the platform. | Report it with the `requestId`. |

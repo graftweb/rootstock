@@ -217,7 +217,7 @@ describe("data lifecycle on workerd", () => {
     // Installed again, the app starts from nothing: migrations run on an empty database.
     await c.deploy("com.acme.life", FULL);
     expect(await c.read("com.acme.life")).toEqual({ notes: [], kv: [], files: [], shared: null });
-    const queues = (await (await c.admin("/v1/apps/com.acme.life/queues")).json()) as { backlog: number }[];
+    const queues = ((await (await c.admin("/v1/apps/com.acme.life/queues")).json()) as { items: { backlog: number }[] }).items;
     expect(queues[0]!.backlog).toBe(0);
     expect((await c.admin("/v1/apps/com.acme.never/data", { method: "DELETE" })).status).toBe(404);
   });
@@ -255,7 +255,7 @@ describe("data lifecycle on workerd", () => {
     const c = client(server, beta, "beta", KEY + "-beta");
     const resources: Resources = { ...FULL, SHARED: { type: "kv", shared: "beta.crm/contacts", access: "rw" } };
     const grant = () =>
-      c.admin("/v1/apps/com.beta.app/grant", { method: "PUT", body: JSON.stringify({ appPermissions: [{ resource: "infra:kv:beta.crm/contacts", access: ["r", "w"] }], delegable: [] }) });
+      c.admin("/v1/apps/com.beta.app/grant", { method: "PUT", body: JSON.stringify({ app: [{ resource: "infra:kv:beta.crm/contacts", access: ["r", "w"] }], delegate: [] }) });
     expect((await grant()).ok).toBe(true);
     await c.deploy("com.beta.app", resources);
     await c.write("com.beta.app");

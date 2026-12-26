@@ -240,7 +240,7 @@ describe("canaries on workerd", () => {
   });
 
   it("is decided at its deadline", async () => {
-    const res = await deploy(await upload("9.0.0", answering("v9")), { canary: { percent: 1, minutes: 0.05 } });
+    const res = await deploy(await upload("9.0.0", answering("v9")), { canary: { percent: 1, durationMinutes: 0.05 } });
     const canary = (await res.json()) as Deployment;
     expect(canary.status).toBe("canary");
     await until(history, (h) => h.active === canary.id, "the deadline's promotion");
@@ -248,7 +248,7 @@ describe("canaries on workerd", () => {
 
   it("refuses canary settings out of bounds, and a canary without an active deployment", async () => {
     const digest = await upload("10.0.0", answering("v10"));
-    for (const canary of [{ percent: 0 }, { percent: 100 }, { percent: 5, requests: 0 }, { percent: 5, maxErrorRate: 2 }, { percent: 5, minutes: 2000 }, "x"]) {
+    for (const canary of [{ percent: 0 }, { percent: 100 }, { percent: 5, requests: 0 }, { percent: 5, maxErrorRate: 2 }, { percent: 5, durationMinutes: 2000 }, { percent: 5, minutes: 1 }, "x"]) {
       expect((await deploy(digest, { canary })).status, JSON.stringify(canary)).toBe(400);
     }
     expect((await admin("/v1/apps/" + APP, { method: "DELETE" })).status).toBe(204);

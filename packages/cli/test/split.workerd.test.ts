@@ -67,8 +67,8 @@ async function setUp(dir: string, url: string, operatorKey: string) {
     await deploy({ url, key: "key-" + tenant, source: await app(dir, id, code) });
     const admin = createAdminClient({ url, tenantId: tenant, apiKey: "key-" + tenant });
     await admin.putResources(id, [{ binding: "DB", granted: true }, { binding: "CACHE", granted: true }]);
-    const requests = await admin.authRequests(id);
-    await admin.putGrant(id, { appPermissions: requests.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] })), delegable: [], offline: false, basedOnManifest: requests.manifestHash });
+    const requests = await admin.getAuthRequests(id);
+    await admin.putGrant(id, { app: requests.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] })), delegate: [], offline: false, basedOnManifest: requests.manifestHash });
     admins[tenant] = admin;
   }
   const key = await importSigningKey(keys.privateJwk, { kid: keys.publicJwk.kid });
@@ -140,14 +140,14 @@ describe.skipIf(!built)("rootstock serve split into processes", () => {
       expect(await answers(url + "/")).toBe(true);
       expect(await kv()).toBe("v");
       expect((await tokens.exchange({ app: "com.test.data", userId: "u1", scope: "data.read" })).access_token).toBeTruthy();
-      expect((await admins.t2!.authRequests("com.test.data")).manifestHash).toBeTruthy();
+      expect((await admins.t2!.getAuthRequests("com.test.data")).manifestHash).toBeTruthy();
       await until("the sql process restarted", () => events.filter((e) => e.event === "started" && e.process === "sql").length === restarts + 1);
     };
 
     await hang(1);
     await until("the app blamed", () => events.some((e) => e.event === "attributed"));
     expect(events.find((e) => e.event === "attributed")).toMatchObject({ process: "sql", tenantId: "t1", appId: "com.test.stuck", kind: expect.stringMatching(/^sql\./) });
-    expect((await admins.t1!.suspension("com.test.stuck")).strikes).toMatchObject([{ kind: "restart" }]);
+    expect((await admins.t1!.getSuspension("com.test.stuck")).strikes).toMatchObject([{ kind: "restart" }]);
     // SQL is back, for every app.
     expect(await (await fetch(url + "/t2/com.test.data/public/data")).json()).toEqual({ hits: 1, kv: "v" });
 

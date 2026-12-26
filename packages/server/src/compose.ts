@@ -51,7 +51,7 @@ export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
     }
     const waitUntil = (ctx as { waitUntil?: (p: Promise<unknown>) => void }).waitUntil;
     if (typeof waitUntil === "function") {
-      const entry = { type: "event" as const, at: started, requestId: principal.requestId, deployment: app.deployment.id, event: "health" as const, status: out.status, wallMs: out.wallMs };
+      const entry = { type: "event" as const, occurredAt: started, requestId: principal.requestId, deployment: app.deployment.id, event: "health" as const, status: out.status, wallMs: out.wallMs };
       observe.record({ waitUntil: (p) => waitUntil.call(ctx, p) }, tenantId, appId, [out.error ? { ...entry, error: out.error } : entry]);
     }
     return out;

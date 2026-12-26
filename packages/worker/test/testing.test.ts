@@ -99,7 +99,7 @@ describe("createTestEnv", () => {
     await expect(db.prepare("BEGIN").run()).rejects.toMatchObject({ code: "E_SQL_TX_UNSUPPORTED" });
     await expect(db.prepare("SELECT 1; SELECT 2").all()).rejects.toMatchObject({ code: "E_SQL" });
     await expect(db.prepare("SELECT * FROM nope").all()).rejects.toMatchObject({ code: "E_SQL" });
-    await expect(db.prepare("SELECT ?").bind(undefined as never).all()).rejects.toMatchObject({ code: "E_INVALID_REQUEST" });
+    await expect(db.prepare("SELECT ?").bind(undefined as never).all()).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
     await expect(db.batch([db.prepare("INSERT INTO kv (k) VALUES ('b')"), db.prepare("INSERT INTO kv (k) VALUES ('a')")])).rejects.toMatchObject({ code: "E_SQL" });
     expect(await db.prepare("SELECT count(*) AS n FROM kv").first("n")).toBe(1);
     expect(await db.exec("INSERT INTO kv (k) VALUES ('c'); INSERT INTO kv (k) VALUES ('d');")).toMatchObject({ count: 2 });
@@ -116,7 +116,7 @@ describe("createTestEnv", () => {
     expect(new TextDecoder().decode((await kv.get("b", "arrayBuffer"))!)).toBe("bin");
     expect((await kv.list({ limit: 1 })).keys.map((k) => k.name)).toEqual(["a"]);
     expect((await kv.list({ cursor: "a" })).keys.map((k) => k.name)).toEqual(["b"]);
-    await expect(kv.put("c", "x", { ttlSeconds: 5 })).rejects.toMatchObject({ code: "E_INVALID_REQUEST" });
+    await expect(kv.put("c", "x", { ttlSeconds: 5 })).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
     now += 61_000;
     expect(await kv.get("a")).toBeNull();
 

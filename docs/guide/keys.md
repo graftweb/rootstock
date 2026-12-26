@@ -7,7 +7,7 @@ Every credential Rootstock accepts can be replaced without downtime, and every o
 | Host signing key | the host backend (secret store or KMS) | assertions (`POST /v1/token`) and admin JWTs | five minutes at most (`exp − iat ≤ 300 s`), one use each |
 | Static admin key | the host, or a developer | the admin API (`/v1`) of one tenant, nothing else | until its expiry, if it has one |
 | Operator key | whoever runs the deployment | the operator API (`/v1/tenants`) | until it is changed |
-| Rootstock signing keys | Rootstock, sealed with the KEK | access tokens | `policy.accessTokenTtl` (five minutes by default, an hour at most) |
+| Rootstock signing keys | Rootstock, sealed with the KEK | access tokens | `policy.accessTokenTtlSeconds` (five minutes by default, an hour at most) |
 | `ROOTSTOCK_KEK` | the operator | seals secrets and Rootstock's private keys at rest | — |
 
 Rootstock accepts assertions and admin JWTs up to 60 s before their `iat` and after their `exp` (clock skew), so a JWT signed with a key may still be accepted up to six minutes after it was signed.
@@ -31,8 +31,8 @@ Access tokens and offline consents do not depend on the host key: tokens already
 Whoever has the key can act as the host of the tenant until it is gone: exchange tokens for any user, and call the admin API.
 
 1. **Remove the key.** Inline `jwks`: the operator `putTenant`s without it, effective at once. `jwksUri`: publish the JWKS without it; Rootstock may keep a cached copy for up to five minutes. To cut that short, the operator can register the new key inline (`jwks` instead of `jwksUri`), then switch back once the cache has expired.
-2. **Find what it did.** Admin calls made with it are in the audit log with `actor: { kind: "tenant-key", kid }`: `admin.audit({ ... })`, and look at deployments, grants, consents and secrets in particular. Undo what you did not do (`rollback`, `putGrant` / `deleteGrant`, `deleteConsent`, `putSecret` with a new value).
-3. **Revoke tokens.** `admin.revokeUser(userId)` ends the user's tokens issued before now and the offline consents recorded before now; do it for every user the key may have acted for (every user, if you cannot tell). Tokens of apps and anonymous clients expire on their own within `policy.accessTokenTtl`; `deleteGrant(appId)` stops an app at once.
+2. **Find what it did.** Admin calls made with it are in the audit log with `actor: { kind: "tenant-key", kid }`: `admin.listAudit({ ... })`, and look at deployments, grants, consents and secrets in particular. Undo what you did not do (`rollback`, `putGrant` / `deleteGrant`, `deleteConsent`, `putSecret` with a new value).
+3. **Revoke tokens.** `admin.revokeUser(userId)` ends the user's tokens issued before now and the offline consents recorded before now; do it for every user the key may have acted for (every user, if you cannot tell). Tokens of apps and anonymous clients expire on their own within `policy.accessTokenTtlSeconds`; `deleteGrant(appId)` stops an app at once.
 
 ## Static admin keys
 

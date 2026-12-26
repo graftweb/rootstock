@@ -129,7 +129,7 @@ function canaryOption(v: Record<string, string | boolean | undefined>): { canary
     return n;
   };
   const percent = num("canary");
-  const settings = { requests: num("canary-requests"), maxErrorRate: num("canary-error-rate"), minutes: num("canary-minutes") };
+  const settings = { requests: num("canary-requests"), maxErrorRate: num("canary-error-rate"), durationMinutes: num("canary-minutes") };
   if (percent === undefined) {
     if (Object.values(settings).some((s) => s !== undefined)) throw new CliError("--canary-requests, --canary-error-rate and --canary-minutes need --canary <percent>");
     return {};
@@ -232,7 +232,7 @@ async function main(argv: string[]): Promise<number> {
       else if (r.deployment.status === "canary") {
         const c = r.deployment.canary!;
         console.log(
-          "canary " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + ": " + c.percent + "% of requests until " + c.requests + " are served or " + new Date(c.deadline).toISOString() +
+          "canary " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + ": " + c.percent + "% of requests until " + c.requests + " are served or " + new Date(c.deadlineAt).toISOString() +
             "\n  rootstock deployments shows its numbers; rootstock canary promote|abort ends it now",
         );
       } else console.log("deployed " + r.deployment.appId + "@" + r.deployment.version + " as " + r.deployment.id + " (schema " + r.deployment.schemaVersion + ")");

@@ -68,6 +68,6 @@ export function countedBody(body: ReadableStream<Uint8Array>, done: (bytes: numb
 export function parseStep(raw: string): number {
   const m = /^(\d{1,4})(m|h|d)$/.exec(raw);
   const ms = m ? Number(m[1]) * { m: 60_000, h: 3_600_000, d: DAY_MS }[m[2] as "m" | "h" | "d"] : NaN;
-  if (!(ms > 0) || ms % BUCKET_MS !== 0) throw new RootstockError("E_INVALID_REQUEST", "step is a multiple of 5 minutes, such as 5m, 1h or 1d", { step: raw });
+  if (!(ms > 0) || ms % BUCKET_MS !== 0) throw new RootstockError("E_REQUEST_INVALID", "step is a multiple of 5 minutes, such as 5m, 1h or 1d", { step: raw });
   return ms;
 }

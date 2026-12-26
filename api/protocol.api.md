@@ -85,15 +85,15 @@ export interface AppGrant {
     appId: string;
     grantId: string;
     revision: number;
-    appPermissions: Permission[];
-    delegable: Permission[];
+    app: Permission[];
+    delegate: Permission[];
     offline: boolean;
     basedOnManifest?: string;
     note?: string;
     decidedBy?: string;
 }
 
-export type AppGrantInput = Pick<AppGrant, "appPermissions" | "delegable" | "offline"> & Partial<Pick<AppGrant, "basedOnManifest" | "note" | "decidedBy">>;
+export type AppGrantInput = Pick<AppGrant, "app" | "delegate" | "offline"> & Partial<Pick<AppGrant, "basedOnManifest" | "note" | "decidedBy">>;
 
 export interface AppOriginTemplate {
     template: string;
@@ -148,7 +148,7 @@ export type AuditActor = {
 
 export interface AuditEntry {
     id: string;
-    at: number;
+    occurredAt: number;
     action: string;
     actor: AuditActor;
     appId?: string;
@@ -158,10 +158,7 @@ export interface AuditEntry {
     ip?: string;
 }
 
-export interface AuditPage {
-    items: AuditEntry[];
-    cursor?: string;
-}
+export type AuditPage = Page<AuditEntry>;
 
 export interface AuthManifest {
     scopes?: Record<string, ScopeDeclaration>;
@@ -249,14 +246,14 @@ export interface BreakerAlertEvent {
     appId: string;
     deployment: string;
     suspension?: Suspension;
-    at: number;
+    occurredAt: number;
 }
 
 export interface CanaryOptions {
     percent: number;
     requests?: number;
     maxErrorRate?: number;
-    minutes?: number;
+    durationMinutes?: number;
 }
 
 export interface CanaryRequest {
@@ -265,7 +262,7 @@ export interface CanaryRequest {
 
 export interface CanaryState extends Required<CanaryOptions> {
     startedAt: number;
-    deadline: number;
+    deadlineAt: number;
     served: number;
     failed: number;
     outcome?: "promoted" | "failed" | "aborted";
@@ -311,10 +308,12 @@ export interface DeadLetter {
     id: string;
     body: unknown;
     attempts: number;
-    timestamp: number;
+    sentAt: number;
     failedAt: number;
     error?: string;
 }
+
+export type DeadLetterPage = Page<DeadLetter>;
 
 export interface DecodedJwt {
     header: JwtHeader;
@@ -447,7 +446,7 @@ export declare const ERRORS: {
         readonly status: 400;
         readonly hint: "The SQL statement failed; detail.cause has SQLite's message.";
     };
-    readonly E_QUOTA: {
+    readonly E_QUOTA_EXCEEDED: {
         readonly status: 507;
         readonly hint: "The resource is over its quota; delete data or ask the host for a larger quota.";
     };
@@ -475,7 +474,7 @@ export declare const ERRORS: {
         readonly status: 501;
         readonly hint: "The platform Rootstock runs on cannot do this; point-in-time restore needs Cloudflare, self-hosted deployments restore from backups.";
     };
-    readonly E_INVALID_REQUEST: {
+    readonly E_REQUEST_INVALID: {
         readonly status: 400;
         readonly hint: "The request body or parameters are malformed; detail lists what is wrong.";
     };
@@ -550,6 +549,7 @@ export interface KvStore {
             expiration?: number;
             metadata?: M;
         }[];
+        list_complete: boolean;
         cursor?: string;
     }>;
 }
@@ -558,10 +558,7 @@ export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry | Alert
 
 export type LogEntryType = "request" | "event" | "console" | "exception" | "alert";
 
-export interface LogPage {
-    items: LogEntry[];
-    cursor?: string;
-}
+export type LogPage = Page<LogEntry>;
 
 export declare const MANIFEST_FILE = "rootstock.json";
 
@@ -627,6 +624,11 @@ export declare const PACKAGE_EXTENSION = ".rootstock";
 export declare const PACKAGE_MEDIA_TYPE = "application/vnd.rootstock.package+zip";
 
 export declare const PRINCIPAL_HEADER = "Rootstock-Principal";
+
+export interface Page<T> {
+    items: T[];
+    cursor?: string;
+}
 
 export interface Permission {
     resource: string;
@@ -752,7 +754,7 @@ export interface RequestLogEntry extends LogEntryBase {
     wallMs: number;
     code?: string;
     principal?: PrincipalKind;
-    via?: string;
+    callerApp?: string;
 }
 
 export interface ResourceDecision {
@@ -865,8 +867,8 @@ export interface ScheduleInfo {
     name: string;
     cron: string;
     timezone: string;
-    nextRun?: number;
-    lastRun?: number;
+    nextRunAt?: number;
+    lastRunAt?: number;
     lastStatus?: "ok" | "failed" | "skipped";
     running: boolean;
 }
@@ -918,7 +920,7 @@ export interface SharedResourceInfo {
     quotaSet: boolean;
     grantees: {
         appId: string;
-        access: string[];
+        access: "r" | "rw";
     }[];
 }
 
@@ -966,7 +968,7 @@ export declare class StatementSplitter {
 
 export interface Strike {
     kind: StrikeKind;
-    at: number;
+    occurredAt: number;
     deployment: string;
     requestId?: string;
     cause?: string;
@@ -983,7 +985,7 @@ export interface StrikeRequest {
 }
 
 export interface Suspension {
-    since: number;
+    suspendedAt: number;
     deployment: string;
     reason: {
         kind: StrikeKind;
@@ -1014,7 +1016,7 @@ export interface Tenant extends TenantRegistration {
 }
 
 export interface TenantAuthPolicy {
-    accessTokenTtl: number;
+    accessTokenTtlSeconds: number;
     allowDirectClients: boolean;
     allowClientsWithoutApp: boolean;
     allowAnonymousClients: boolean;
@@ -1057,7 +1059,7 @@ export interface UsageAlertEvent {
     windowStart: number;
     windowEnd: number;
     value: number;
-    at: number;
+    occurredAt: number;
 }
 
 export interface UsageAlertRule {

@@ -13,6 +13,7 @@ import { METRICS, type BreakerAlertEvent, type LogEntry, type LogEntryType, type
 import type { PlatformEnv } from "../env.js";
 import { BUCKET_MS, BUCKET_RETENTION_MS, DAILY_RETENTION_MS, DAY_MS, add, isEmpty, zero, type Counters } from "./meter.js";
 import { webhookConfig, sign, type WebhookConfig } from "./webhook.js";
+import { withLegacyEntry, withOccurredAt } from "../legacy.js";
 
 /** Entries kept per app. */
 export const MAX_ENTRIES = 5000;
@@ -84,7 +85,7 @@ export class LogObject extends DurableObject<PlatformEnv> {
     }
     const metered = !isEmpty(counters);
     this.ctx.storage.transactionSync(() => {
-      for (const e of entries) this.sql.exec("INSERT INTO entries (at, type, request_id, data) VALUES (?, ?, ?, ?)", e.at, e.type, e.requestId ?? null, JSON.stringify(e));
+      for (const e of entries) this.sql.exec("INSERT INTO entries (at, type, request_id, data) VALUES (?, ?, ?, ?)", e.occurredAt, e.type, e.requestId ?? null, JSON.stringify(e));
       if (entries.length) {
         const last = this.sql.exec<{ seq: number }>("SELECT max(seq) AS seq FROM entries").one().seq;
         // Two range deletes on indexes: one with OR would scan the table.
@@ -116,7 +117,7 @@ export class LogObject extends DurableObject<PlatformEnv> {
       .exec<Row>(`SELECT seq, data FROM entries ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY seq ${order} LIMIT ?`, ...args, limit)
       .toArray();
     if (order === "DESC") rows.reverse();
-    const items = rows.map((r) => ({ id: String(r.seq), ...(JSON.parse(r.data) as NewLogEntry) }) as LogEntry);
+    const items = rows.map((r) => ({ id: String(r.seq), ...withLegacyEntry(JSON.parse(r.data) as NewLogEntry) }) as LogEntry);
     const cursor = items.length ? items[items.length - 1]!.id : q.after !== undefined ? String(q.after) : this.lastId();
     return { items, ...(cursor ? { cursor } : {}) };
   }
@@ -162,8 +163,8 @@ export class LogObject extends DurableObject<PlatformEnv> {
    * when it has one (the alarm reads the webhook, and drops the call when there is none).
    */
   async breakerAlert(event: BreakerAlertEvent, message: string): Promise<void> {
-    const entry: NewLogEntry = { type: "alert", at: event.at, resource: "breaker", message, deployment: event.deployment, ...(event.suspension ? { suspension: event.suspension } : {}) };
-    await this.append([entry], {}, { tenantId: event.tenantId, appId: event.appId }, event.at);
+    const entry: NewLogEntry = { type: "alert", occurredAt: event.occurredAt, resource: "breaker", message, deployment: event.deployment, ...(event.suspension ? { suspension: event.suspension } : {}) };
+    await this.append([entry], {}, { tenantId: event.tenantId, appId: event.appId }, event.occurredAt);
     this.sql.exec("INSERT INTO deliveries VALUES (?, ?, 0, ?, NULL)", event.id, JSON.stringify(event), Date.now());
     await this.ctx.storage.setAlarm(Date.now());
   }
@@ -193,7 +194,7 @@ export class LogObject extends DurableObject<PlatformEnv> {
       if (this.sql.exec("SELECT 1 FROM alerts_sent WHERE rule = ? AND window_start = ?", rule.id, windowStart).toArray().length) continue;
       const value = this.total(rule.metric, windowStart, windowStart + span);
       if (value < rule.threshold) continue;
-      const event: UsageAlertEvent = { id: crypto.randomUUID(), type: "usage.threshold", tenantId, appId, rule, windowStart, windowEnd: windowStart + span, value, at: Date.now() };
+      const event: UsageAlertEvent = { id: crypto.randomUUID(), type: "usage.threshold", tenantId, appId, rule, windowStart, windowEnd: windowStart + span, value, occurredAt: Date.now() };
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("INSERT INTO alerts_sent VALUES (?, ?)", rule.id, windowStart);
         this.sql.exec("DELETE FROM alerts_sent WHERE window_start < ?", at - 2 * DAY_MS);
@@ -220,7 +221,9 @@ export class LogObject extends DurableObject<PlatformEnv> {
         config = null;
       }
       for (const d of due) {
-        const error = config ? await deliver(config, d.id, d.body) : "no webhook is configured";
+        // Calls queued before 0.2.0 go out with the current field names.
+        const body = JSON.stringify(withOccurredAt(JSON.parse(d.body) as WebhookEvent));
+        const error = config ? await deliver(config, d.id, body) : "no webhook is configured";
         if (error === undefined || !config) {
           this.sql.exec("DELETE FROM deliveries WHERE id = ?", d.id);
           continue;

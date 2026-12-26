@@ -15,13 +15,13 @@ describe("host library against the auth module", () => {
     await createOperatorClient({ url: URL_BASE, operatorKey: "op-key", fetch: fetcher }).putTenant("acme", { issuer, jwks: { keys: [publicJwk] }, hostUrl: "https://erp.acme.test/api" });
 
     const admin = createAdminClient({ url: URL_BASE, tenantId: "acme", key, fetch: fetcher });
-    const req = await admin.authRequests("com.acme.crm");
+    const req = await admin.getAuthRequests("com.acme.crm");
     expect(req.missing.offline).toBe(true);
-    const g1 = await admin.putGrant("com.acme.crm", { appPermissions: req.requested.app, delegable: req.requested.delegate, offline: true });
-    await expect(admin.putGrant("com.acme.crm", { appPermissions: [], delegable: [], offline: false })).rejects.toMatchObject({ code: "E_CONFLICT", httpStatus: 409 });
-    const g2 = await admin.putGrant("com.acme.crm", { appPermissions: req.requested.app, delegable: req.requested.delegate, offline: true, note: "approved" }, { ifMatch: g1.revision });
+    const g1 = await admin.putGrant("com.acme.crm", { app: req.requested.app, delegate: req.requested.delegate, offline: true });
+    await expect(admin.putGrant("com.acme.crm", { app: [], delegate: [], offline: false })).rejects.toMatchObject({ code: "E_CONFLICT", httpStatus: 409 });
+    const g2 = await admin.putGrant("com.acme.crm", { app: req.requested.app, delegate: req.requested.delegate, offline: true, note: "approved" }, { ifMatch: g1.revision });
     expect(g2.revision).toBe(2);
-    expect((await admin.authRequests("com.acme.crm")).missing).toMatchObject({ app: [], delegate: [], offline: false });
+    expect((await admin.getAuthRequests("com.acme.crm")).missing).toMatchObject({ app: [], delegate: [], offline: false });
     await admin.putHostScopes({ "profile.read": {} });
 
     const tokens = createTokenClient({ url: URL_BASE, issuer, key, fetch: fetcher });

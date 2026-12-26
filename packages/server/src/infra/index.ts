@@ -287,7 +287,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       const appId = safeDecode(match[1]!);
       const section = match[2]!;
       const parts = match[3] === undefined ? [] : match[3].split("/").map(safeDecode);
-      if (appId === undefined || parts.includes(undefined)) throw new RootstockError("E_INVALID_REQUEST", "malformed path");
+      if (appId === undefined || parts.includes(undefined)) throw new RootstockError("E_REQUEST_INVALID", "malformed path");
       const rest = parts as string[];
       if (!isAppId(appId)) throw new RootstockError("E_NOT_FOUND", `invalid app id ${appId}`);
       const method = request.method.toUpperCase();
@@ -295,34 +295,34 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       const notFound = () => new RootstockError("E_NOT_FOUND", `no such endpoint: ${method} ${url.pathname}`);
 
       if (section === "resources" && rest.length === 0) {
-        if (method === "GET") return Response.json(await resourceStates(tenantId, appId));
+        if (method === "GET") return Response.json({ items: await resourceStates(tenantId, appId) });
         if (method === "PUT") {
           const decisions = parseDecisions(await readJson(request));
           const shared = new Set((unwrap(await stub.snapshot()).active?.resources ?? []).filter((r) => r.shared).map((r) => r.binding));
           for (const d of decisions) {
             if (d.quota !== undefined && shared.has(d.binding)) {
-              throw new RootstockError("E_INVALID_REQUEST", `${d.binding} is a shared resource: its quota is the resource's own (PUT /v1/shared/{type}/{name})`, { binding: d.binding });
+              throw new RootstockError("E_REQUEST_INVALID", `${d.binding} is a shared resource: its quota is the resource's own (PUT /v1/shared/{type}/{name})`, { binding: d.binding });
             }
           }
           unwrap(await stub.setDecisions({ tenantId, appId }, decisions));
           invalidate(tenantId, appId);
-          return Response.json(await resourceStates(tenantId, appId));
+          return Response.json({ items: await resourceStates(tenantId, appId) });
         }
         throw notFound();
       }
 
       if (section === "secrets") {
-        if (rest.length === 0 && method === "GET") return Response.json(unwrap(await stub.secretList()));
+        if (rest.length === 0 && method === "GET") return Response.json({ items: unwrap(await stub.secretList()) });
         if (rest.length !== 1) throw notFound();
         const name = rest[0]!;
-        if (!BINDING_PATTERN.test(name)) throw new RootstockError("E_INVALID_REQUEST", `invalid secret name ${name}`);
+        if (!BINDING_PATTERN.test(name)) throw new RootstockError("E_REQUEST_INVALID", `invalid secret name ${name}`);
         if (method === "GET") {
           const info = unwrap(await stub.secretList()).find((s) => s.name === name);
           return Response.json(info ?? { name, set: false });
         }
         if (method === "PUT") {
           const body = (await readJson(request)) as { value?: unknown };
-          if (typeof body?.value !== "string") throw new RootstockError("E_INVALID_REQUEST", "the body must be { \"value\": \"…\" }");
+          if (typeof body?.value !== "string") throw new RootstockError("E_REQUEST_INVALID", "the body must be { \"value\": \"…\" }");
           if (new TextEncoder().encode(body.value).byteLength > MAX_SECRET_BYTES) {
             throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a secret is at most ${MAX_SECRET_BYTES} bytes`);
           }
@@ -343,7 +343,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       if (section === "queues") {
         // Messages an earlier version kept in the app's state object show up here too.
         unwrap(await stub.moveQueues());
-        if (rest.length === 0 && method === "GET") return Response.json(await queueInfos(tenantId, appId));
+        if (rest.length === 0 && method === "GET") return Response.json({ items: await queueInfos(tenantId, appId) });
         if (rest.length >= 2 && rest[1] === "dead-letter") {
           const binding = rest[0]!;
           if (!BINDING_PATTERN.test(binding)) throw new RootstockError("E_NOT_FOUND", `no queue ${binding}`);
@@ -359,7 +359,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         throw notFound();
       }
 
-      if (section === "schedules" && rest.length === 0 && method === "GET") return Response.json(unwrap(await stub.schedules()));
+      if (section === "schedules" && rest.length === 0 && method === "GET") return Response.json({ items: unwrap(await stub.schedules()) });
       if (section === "usage" && rest.length === 0 && method === "GET") return Response.json(await usage(tenantId, appId));
       if (section === "export" && rest.length === 0 && method === "GET") {
         const state = unwrap(await stub.snapshot());
@@ -450,7 +450,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       objects: u.objects,
       quota: q.quota,
       quotaSet: q.set,
-      grantees: grants.filter((g) => g.resource === resource).map((g) => ({ appId: g.appId, access: g.access })),
+      grantees: grants.filter((g) => g.resource === resource).map((g) => ({ appId: g.appId, access: g.access.includes("w") ? "rw" : "r" })),
     };
   }
 
@@ -465,7 +465,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         .map((resource) => /^infra:(kv|blob):(.+)$/.exec(resource))
         .filter((m): m is RegExpExecArray => m !== null && SHARED_NAME_PATTERN.test(m[2]!))
         .sort((a, b) => (a[0] < b[0] ? -1 : 1));
-      return Response.json(await Promise.all(names.map((m) => sharedInfo(tenantId, m[1] as "kv" | "blob", m[2]!, all))));
+      return Response.json({ items: await Promise.all(names.map((m) => sharedInfo(tenantId, m[1] as "kv" | "blob", m[2]!, all))) });
     }
     const m = /^\/v1\/shared\/(kv|blob)\/(.+)$/.exec(url.pathname);
     const name = m ? (safeDecode(m[2]!) ?? "") : "";
@@ -476,7 +476,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       const body = (await readJson(request)) as { quota?: unknown };
       const quota = body?.quota;
       if (quota !== null && (typeof quota !== "number" || !Number.isInteger(quota) || quota < 0)) {
-        throw new RootstockError("E_INVALID_REQUEST", 'the body must be { "quota": <bytes> } or { "quota": null }');
+        throw new RootstockError("E_REQUEST_INVALID", 'the body must be { "quota": <bytes> } or { "quota": null }');
       }
       unwrap(await sharedNamespace(tenantId, type, name).base().setQuota(quota));
       invalidateShared(tenantId, type, name);
@@ -501,7 +501,7 @@ async function readJson(request: Request): Promise<unknown> {
   try {
     return await request.json();
   } catch {
-    throw new RootstockError("E_INVALID_REQUEST", "the body must be JSON");
+    throw new RootstockError("E_REQUEST_INVALID", "the body must be JSON");
   }
 }
 
@@ -512,18 +512,18 @@ async function optionalIds(request: Request): Promise<string[] | undefined> {
   try {
     body = JSON.parse(text) as { ids?: unknown };
   } catch {
-    throw new RootstockError("E_INVALID_REQUEST", "the body must be JSON");
+    throw new RootstockError("E_REQUEST_INVALID", "the body must be JSON");
   }
   if (body.ids === undefined) return undefined;
-  if (!Array.isArray(body.ids) || !body.ids.every((id) => typeof id === "string")) throw new RootstockError("E_INVALID_REQUEST", "ids must be strings");
+  if (!Array.isArray(body.ids) || !body.ids.every((id) => typeof id === "string")) throw new RootstockError("E_REQUEST_INVALID", "ids must be strings");
   return body.ids as string[];
 }
 
 function parseDecisions(body: unknown): ResourceDecision[] {
-  if (!Array.isArray(body)) throw new RootstockError("E_INVALID_REQUEST", "the body must be an array of ResourceDecision");
+  if (!Array.isArray(body)) throw new RootstockError("E_REQUEST_INVALID", "the body must be an array of ResourceDecision");
   const seen = new Set<string>();
   return body.map((d: Partial<ResourceDecision>, i) => {
-    const issue = (what: string) => new RootstockError("E_INVALID_REQUEST", `decision ${i}: ${what}`, { index: i });
+    const issue = (what: string) => new RootstockError("E_REQUEST_INVALID", `decision ${i}: ${what}`, { index: i });
     if (typeof d?.binding !== "string" || !BINDING_PATTERN.test(d.binding)) throw issue("binding must be a binding name");
     if (seen.has(d.binding)) throw issue(`${d.binding} appears twice`);
     seen.add(d.binding);

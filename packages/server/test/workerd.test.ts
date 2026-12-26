@@ -265,7 +265,7 @@ describe("gateway, control and runtime on workerd", () => {
     const grant = await admin("/v1/apps/com.acme.hello/grant", {
       method: "PUT",
       headers: { "if-match": "0" },
-      body: JSON.stringify({ appPermissions: [{ resource: "public:/public/", access: ["anonymous"] }], delegable: [], offline: false }),
+      body: JSON.stringify({ app: [{ resource: "public:/public/", access: ["anonymous"] }], delegate: [], offline: false }),
     });
     expect(grant.status, await grant.clone().text()).toBeLessThan(300);
     const res = await fetch(base + "/acme/com.acme.hello/public/ping");
@@ -390,7 +390,7 @@ describe("gateway, control and runtime on workerd", () => {
     // Above the platform's ceiling (by default, its limits) until the operator raises it for the app.
     const above = await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 300, burst: 600 } }) });
     expect(above.status).toBe(400);
-    expect(await above.json()).toMatchObject({ error: { code: "E_INVALID_REQUEST", detail: { name: "app", ceiling: { ratePerSecond: 100, burst: 200 } } } });
+    expect(await above.json()).toMatchObject({ error: { code: "E_REQUEST_INVALID", detail: { name: "app", ceiling: { ratePerSecond: 100, burst: 200 } } } });
     expect((await operator("PUT", { app: { ratePerSecond: 1000, burst: 2000 } })).status).toBe(200);
     expect(await (await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 300, burst: 600 } }) })).json()).toMatchObject({ limits: { app: { ratePerSecond: 300, burst: 600 } } });
     // Lower than the default: the app's total takes effect at once.

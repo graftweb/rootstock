@@ -86,7 +86,7 @@ try {
       let d = await t.admin.deploy("bench.main", { digest: built.digest });
       while (d.status !== "active" && d.status !== "failed") {
         await new Promise((r) => setTimeout(r, 100));
-        d = (await t.admin.deployments("bench.main")).deployments.find((x) => x.id === d.id) ?? d;
+        d = (await t.admin.listDeployments("bench.main")).deployments.find((x) => x.id === d.id) ?? d;
       }
       // Wait out the active-pointer cache so the request goes to the new deployment.
       await new Promise((r) => setTimeout(r, 1200));

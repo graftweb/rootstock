@@ -314,7 +314,7 @@ export class Namespace {
   }
 
   async blobList(options: { prefix?: string; cursor?: string; limit?: number; delimiter?: string }): Promise<{ objects: BlobMeta[]; prefixes: string[]; truncated: boolean; cursor?: string }> {
-    if (options.delimiter !== undefined && options.delimiter !== "/") throw new RootstockError("E_INVALID_REQUEST", 'the only delimiter is "/"');
+    if (options.delimiter !== undefined && options.delimiter !== "/") throw new RootstockError("E_REQUEST_INVALID", 'the only delimiter is "/"');
     const limit = clampLimit(options.limit, BLOB_LIMITS.listLimit);
     const prefix = options.prefix ?? "";
     const sources = (await this.all()).map((stub) => async (after: string, n: number) => {

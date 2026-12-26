@@ -21,7 +21,7 @@ export class StatementSplitter {
   /** The statements left; throws when text remains that is not a whole statement. */
   end(): string[] {
     const out = this.take(true, true);
-    if (this.text.trim() !== "") throw new RootstockError("E_INVALID_REQUEST", "the SQL ends inside a statement", { tail: this.text.slice(0, 200) });
+    if (this.text.trim() !== "") throw new RootstockError("E_REQUEST_INVALID", "the SQL ends inside a statement", { tail: this.text.slice(0, 200) });
     return out;
   }
 

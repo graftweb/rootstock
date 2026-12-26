@@ -143,10 +143,10 @@ function invalidLimits(why: string): RootstockError {
   return new RootstockError("E_INTERNAL", "ROOTSTOCK_RATE_LIMITS is invalid: " + why);
 }
 
-/** A request body of app limits (AppRateLimitSettings); E_INVALID_REQUEST when it is not one. */
+/** A request body of app limits (AppRateLimitSettings); E_REQUEST_INVALID when it is not one. */
 export function parseAppLimitSettings(v: unknown): AppLimitSettings {
   const out = appLimitSettings(v, "ratePerSecond");
-  if (typeof out === "string") throw new RootstockError("E_INVALID_REQUEST", out);
+  if (typeof out === "string") throw new RootstockError("E_REQUEST_INVALID", out);
   return out;
 }
 
@@ -178,13 +178,13 @@ export function describeAppLimits(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS"
   };
 }
 
-/** An administrator's limits must stay within the app's ceiling: E_INVALID_REQUEST otherwise. */
+/** An administrator's limits must stay within the app's ceiling: E_REQUEST_INVALID otherwise. */
 export function checkWithinCeiling(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, stored: StoredAppRateLimits | undefined, settings: AppLimitSettings): void {
   const ceiling = ceilingOf(env, stored);
   for (const name of APP_RATE_LIMITS) {
     const limit = settings[name];
     if (limit && (limit.rate > ceiling[name].rate || limit.burst > ceiling[name].burst)) {
-      throw new RootstockError("E_INVALID_REQUEST", name + " is above the app's ceiling", { name, limit: toPublic(limit), ceiling: toPublic(ceiling[name]) });
+      throw new RootstockError("E_REQUEST_INVALID", name + " is above the app's ceiling", { name, limit: toPublic(limit), ceiling: toPublic(ceiling[name]) });
     }
   }
 }

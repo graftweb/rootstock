@@ -21,10 +21,10 @@ export interface AppGrant {
   grantId: string;
   /** +1 on every change; writes use If-Match on it. */
   revision: number;
-  /** Usable with the app's own identity. */
-  appPermissions: Permission[];
-  /** The ceiling when the app acts for a user (front end of the app, or its backend delegating). */
-  delegable: Permission[];
+  /** Usable with the app's own identity (the manifest's auth.requests.app). */
+  app: Permission[];
+  /** The ceiling when the app acts for a user, from its front end or its backend delegating (the manifest's auth.requests.delegate). */
+  delegate: Permission[];
   /** Whether the app may hold offline consents. */
   offline: boolean;
   /** Hash of the auth section the host approved; requests a newer version adds do not take effect until granted. */
@@ -46,8 +46,8 @@ export interface UserConsent {
 }
 
 export interface TenantAuthPolicy {
-  /** Seconds. Default 300. */
-  accessTokenTtl: number;
+  /** Lifetime of access tokens. Default 300. */
+  accessTokenTtlSeconds: number;
   /** Accept clients whose source app the host declared itself (via "direct"). */
   allowDirectClients: boolean;
   /** Accept clients without a source app. */
@@ -61,7 +61,7 @@ export interface TenantAuthPolicy {
 }
 
 export const DEFAULT_TENANT_AUTH_POLICY: TenantAuthPolicy = {
-  accessTokenTtl: 300,
+  accessTokenTtlSeconds: 300,
   allowDirectClients: true,
   allowClientsWithoutApp: true,
   allowAnonymousClients: false,

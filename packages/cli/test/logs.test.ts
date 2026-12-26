@@ -15,17 +15,17 @@ const at = Date.UTC(2026, 11, 26, 6, 1, 2, 345);
 
 describe("log lines", () => {
   it("formats each kind of entry", () => {
-    const base = { id: "1", at, requestId: "0123456789abcdef", deployment: "d1" };
+    const base = { id: "1", occurredAt: at, requestId: "0123456789abcdef", deployment: "d1" };
     expect(formatEntry({ ...base, type: "request", method: "GET", path: "/notes", status: 200, wallMs: 3, principal: "client" })).toBe("2026-12-26T06:01:02.345Z GET /notes 200 3ms client  #01234567");
-    expect(formatEntry({ ...base, type: "request", method: "POST", path: "/x", status: 429, wallMs: 0, code: "E_RATE_LIMITED", via: "com.acme.crm" })).toBe("2026-12-26T06:01:02.345Z POST /x 429 0ms E_RATE_LIMITED (from com.acme.crm)  #01234567");
+    expect(formatEntry({ ...base, type: "request", method: "POST", path: "/x", status: 429, wallMs: 0, code: "E_RATE_LIMITED", callerApp: "com.acme.crm" })).toBe("2026-12-26T06:01:02.345Z POST /x 429 0ms E_RATE_LIMITED (from com.acme.crm)  #01234567");
     expect(formatEntry({ ...base, type: "event", event: "queue", status: 500, wallMs: 12, error: "boom" })).toBe("2026-12-26T06:01:02.345Z event queue 500 12ms boom  #01234567");
-    expect(formatEntry({ id: "2", at, type: "console", level: "warn", message: "careful" })).toBe("2026-12-26T06:01:02.345Z warn: careful");
-    expect(formatEntry({ id: "3", at, type: "exception", level: "error", message: "Error: boom" }, { app: "com.acme.x" })).toBe("2026-12-26T06:01:02.345Z com.acme.x exception: Error: boom");
-    expect(formatEntry({ id: "2", at, type: "console", level: "log", message: "hi" }, { time: "clock" })).toMatch(/^\d\d:\d\d:\d\d\.345 log: hi$/);
+    expect(formatEntry({ id: "2", occurredAt: at, type: "console", level: "warn", message: "careful" })).toBe("2026-12-26T06:01:02.345Z warn: careful");
+    expect(formatEntry({ id: "3", occurredAt: at, type: "exception", level: "error", message: "Error: boom" }, { app: "com.acme.x" })).toBe("2026-12-26T06:01:02.345Z com.acme.x exception: Error: boom");
+    expect(formatEntry({ id: "2", occurredAt: at, type: "console", level: "log", message: "hi" }, { time: "clock" })).toMatch(/^\d\d:\d\d:\d\d\.345 log: hi$/);
   });
 
   it("formats workerd's log lines for dev and passes the rest through", () => {
-    const line = JSON.stringify({ rootstock: "log", tenantId: "dev", appId: "com.acme.notes", type: "console", level: "log", message: "hi", at });
+    const line = JSON.stringify({ rootstock: "log", tenantId: "dev", appId: "com.acme.notes", type: "console", level: "log", message: "hi", occurredAt: at });
     expect(formatLogLine(line, "com.acme.notes")).toMatch(/^\d\d:\d\d:\d\d\.345 log: hi$/);
     expect(formatLogLine(line, "com.acme.other")).toMatch(/ com\.acme\.notes log: hi$/);
     expect(formatLogLine("Listening on http://127.0.0.1:8787")).toBe("Listening on http://127.0.0.1:8787");

@@ -35,7 +35,7 @@ export const CLOCK_SKEW_SECONDS = 60;
 export const MAX_CHAIN = 4;
 /** Name of the platform's auth object (tenant ids cannot contain "_"). */
 export const PLATFORM_OBJECT = "__platform";
-/** Bounds on TenantAuthPolicy.accessTokenTtl, seconds. */
+/** Bounds on TenantAuthPolicy.accessTokenTtlSeconds, seconds. */
 export const TOKEN_TTL_MIN = 30;
 export const TOKEN_TTL_MAX = 3600;
 
@@ -305,7 +305,7 @@ export class AuthImpl implements Auth {
   }
 
   tokenTtl(ctx: TenantContext): number {
-    return Math.min(TOKEN_TTL_MAX, Math.max(TOKEN_TTL_MIN, Math.floor(ctx.policy.accessTokenTtl)));
+    return Math.min(TOKEN_TTL_MAX, Math.max(TOKEN_TTL_MIN, Math.floor(ctx.policy.accessTokenTtlSeconds)));
   }
 
   // ---- effective scopes ----
@@ -326,7 +326,7 @@ export class AuthImpl implements Auth {
       declared: manifest.auth?.scopes,
       who: who === "anonymous" ? "anonymous" : "user",
       ceiling: c.ceiling,
-      ...(c.azp !== undefined ? { via: { permissions: grant?.delegable, self: c.azp === target } } : {}),
+      ...(c.azp !== undefined ? { via: { permissions: grant?.delegate, self: c.azp === target } } : {}),
       ...(c.consentRequired ? { consent: consent?.scopes ?? null } : {}),
     });
     return { ...e, ...(grant ? { grant } : {}), ...(c.consentRequired && consent ? { consent } : {}) };
@@ -421,7 +421,7 @@ export class AuthImpl implements Auth {
     const self = caller.appId === target.appId;
     const base = { tenantId: caller.tenantId, requestId: from.requestId, chain };
     if (mode.kind === "app") {
-      const e = effectiveAppScopes(target.appId, { declared: target.manifest.auth?.scopes, who: "app", via: { permissions: grant?.appPermissions, self } });
+      const e = effectiveAppScopes(target.appId, { declared: target.manifest.auth?.scopes, who: "app", via: { permissions: grant?.app, self } });
       if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
       return { ...base, kind: "app", appId: caller.appId, scopes: e.scopes, ...(grant ? { grantId: grant.grantId } : {}) };
     }
@@ -436,7 +436,7 @@ export class AuthImpl implements Auth {
       declared: target.manifest.auth?.scopes,
       who: userId === undefined ? "anonymous" : "user",
       ceiling,
-      via: { permissions: grant?.delegable, self },
+      via: { permissions: grant?.delegate, self },
     });
     if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
     return {
@@ -462,14 +462,14 @@ export class AuthImpl implements Auth {
     const grant = ctx.grants[caller.appId];
     let scopes: string[];
     if (mode.kind === "app") {
-      scopes = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.appPermissions, self: false } }).scopes;
+      scopes = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.app, self: false } }).scopes;
     } else {
       const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId).scopes) : mode.ceiling;
       scopes = effectiveHostScopes({
         declared: ctx.hostScopes,
         who: userId === undefined ? "anonymous" : "user",
         ceiling,
-        via: { permissions: grant?.delegable, self: false },
+        via: { permissions: grant?.delegate, self: false },
       }).scopes;
     }
     const { token } = await this.signAccessToken(
@@ -501,7 +501,7 @@ export class AuthImpl implements Auth {
   }
 
   async appPermissions(tenantId: string, appId: string): Promise<Permission[]> {
-    return (await this.backend.tenant(tenantId).getGrant(appId))?.appPermissions ?? [];
+    return (await this.backend.tenant(tenantId).getGrant(appId))?.app ?? [];
   }
 
   infraGrants(tenantId: string): Promise<InfraGrant[]> {
@@ -515,11 +515,11 @@ export class AuthImpl implements Auth {
   // ---- token exchange ----
 
   async exchange(form: Record<string, string>): Promise<{ access_token: string; expires_in: number; scope: string }> {
-    if (form.grant_type !== TOKEN_EXCHANGE_GRANT) throw new RootstockError("E_INVALID_REQUEST", `grant_type must be ${TOKEN_EXCHANGE_GRANT}`);
-    if (form.subject_token_type !== JWT_TOKEN_TYPE) throw new RootstockError("E_INVALID_REQUEST", `subject_token_type must be ${JWT_TOKEN_TYPE}`);
+    if (form.grant_type !== TOKEN_EXCHANGE_GRANT) throw new RootstockError("E_REQUEST_INVALID", `grant_type must be ${TOKEN_EXCHANGE_GRANT}`);
+    if (form.subject_token_type !== JWT_TOKEN_TYPE) throw new RootstockError("E_REQUEST_INVALID", `subject_token_type must be ${JWT_TOKEN_TYPE}`);
     const audience = form.audience ?? "";
     const appId = audience.startsWith("app:") ? audience.slice(4) : "";
-    if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "audience must be app:<appId>");
+    if (!isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "audience must be app:<appId>");
     let jwt: DecodedJwt;
     try {
       jwt = decodeJwt(form.subject_token ?? "");

@@ -138,8 +138,8 @@ describe("public paths and auth requests", () => {
     appId: "com.a.app",
     grantId: "g",
     revision: 1,
-    appPermissions: [{ resource: "public:/hooks/", access: ["anonymous"] }, { resource: "app:com.b.app", access: ["read"] }, { resource: "net:https://api.x", access: ["fetch"] }],
-    delegable: [],
+    app: [{ resource: "public:/hooks/", access: ["anonymous"] }, { resource: "app:com.b.app", access: ["read"] }, { resource: "net:https://api.x", access: ["fetch"] }],
+    delegate: [],
     offline: false,
   };
   it("matches prefixes on segment boundaries", () => {

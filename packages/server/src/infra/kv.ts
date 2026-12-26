@@ -162,7 +162,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
   kvPut(key: string, value: ArrayBuffer, options: { ttlSeconds?: number; metadata?: unknown }, quota: number | null): Promise<Result<number>> {
     return capture(async () => {
       checkKey(key, KV_LIMITS.keyBytes);
-      if (!(value instanceof ArrayBuffer)) throw new RootstockError("E_INVALID_REQUEST", "a KV value must be bytes");
+      if (!(value instanceof ArrayBuffer)) throw new RootstockError("E_REQUEST_INVALID", "a KV value must be bytes");
       if (value.byteLength > KV_LIMITS.valueBytes) {
         throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a KV value is at most ${KV_LIMITS.valueBytes} bytes`, { maxBytes: KV_LIMITS.valueBytes });
       }
@@ -173,14 +173,14 @@ export class KvObject extends DurableObject<PlatformEnv> {
       let expiration: number | null = null;
       if (options.ttlSeconds !== undefined) {
         if (!Number.isFinite(options.ttlSeconds) || options.ttlSeconds < KV_LIMITS.minTtlSeconds) {
-          throw new RootstockError("E_INVALID_REQUEST", `ttlSeconds must be at least ${KV_LIMITS.minTtlSeconds}`);
+          throw new RootstockError("E_REQUEST_INVALID", `ttlSeconds must be at least ${KV_LIMITS.minTtlSeconds}`);
         }
         expiration = Date.now() + Math.floor(options.ttlSeconds * 1000);
       }
       const size = value.byteLength + byteLength(key) + (metadata === null ? 0 : byteLength(metadata));
       if (quota !== null) {
         const used = this.kvBytes() - this.kvSizeOf(key);
-        if (used + size > quota) throw new RootstockError("E_QUOTA", "the KV namespace is over its quota", { bytes: used, quota });
+        if (used + size > quota) throw new RootstockError("E_QUOTA_EXCEEDED", "the KV namespace is over its quota", { bytes: used, quota });
       }
       this.ctx.storage.transactionSync(() => {
         this.kvRemove(key);
@@ -327,7 +327,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
       if (quota !== null) {
         const used = this.blobBytes();
         if (used >= quota || (size !== null && used - (this.blobRow(key)?.meta.size ?? 0) + size > quota)) {
-          throw new RootstockError("E_QUOTA", "the blob store is over its quota", { bytes: used, quota });
+          throw new RootstockError("E_QUOTA_EXCEEDED", "the blob store is over its quota", { bytes: used, quota });
         }
       }
       const content = newContentRef(tenantId);
@@ -371,7 +371,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
             this.doom(content, 0);
           });
           await this.wakeAt(Date.now());
-          throw new RootstockError("E_QUOTA", "the blob store is over its quota", { bytes: used, quota });
+          throw new RootstockError("E_QUOTA_EXCEEDED", "the blob store is over its quota", { bytes: used, quota });
         }
       }
       const uploaded = Date.now();
@@ -744,7 +744,7 @@ export function conditionHolds(onlyIf: BlobConditional | undefined, current: Blo
 
 export function clampLimit(limit: number | undefined, max: number): number {
   if (limit === undefined) return max;
-  if (!Number.isInteger(limit) || limit < 1) throw new RootstockError("E_INVALID_REQUEST", "limit must be a positive integer");
+  if (!Number.isInteger(limit) || limit < 1) throw new RootstockError("E_REQUEST_INVALID", "limit must be a positive integer");
   return Math.min(limit, max);
 }
 
@@ -757,7 +757,7 @@ export function decodeCursor(cursor: string): string {
     const binary = atob(cursor.replaceAll("-", "+").replaceAll("_", "/"));
     return new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
   } catch {
-    throw new RootstockError("E_INVALID_REQUEST", "invalid cursor");
+    throw new RootstockError("E_REQUEST_INVALID", "invalid cursor");
   }
 }
 

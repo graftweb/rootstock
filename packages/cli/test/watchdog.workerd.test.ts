@@ -56,10 +56,10 @@ describe.skipIf(!built)("watchdog with workerd", () => {
     );
     await deploy({ url, key: "key1", source });
     const admin = createAdminClient({ url, tenantId: "t1", apiKey: "key1" });
-    const requests = await admin.authRequests("com.test.spin");
+    const requests = await admin.getAuthRequests("com.test.spin");
     await admin.putGrant("com.test.spin", {
-      appPermissions: requests.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] })),
-      delegable: [],
+      app: requests.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] })),
+      delegate: [],
       offline: false,
       basedOnManifest: requests.manifestHash,
     });
@@ -93,7 +93,7 @@ describe.skipIf(!built)("watchdog with workerd", () => {
     // Data survives the restart: the app is still deployed and answers.
     const ok = await fetch(url + "/t1/com.test.spin/public/ok");
     expect(await ok.text()).toBe("ok");
-    expect((await admin.suspension("com.test.spin")).strikes).toMatchObject([{ kind: "restart" }]);
+    expect((await admin.getSuspension("com.test.spin")).strikes).toMatchObject([{ kind: "restart" }]);
 
     // The second restart it causes takes it offline (2 within an hour by default).
     await spin();
@@ -105,7 +105,7 @@ describe.skipIf(!built)("watchdog with workerd", () => {
     // A loop request now never reaches the app, so the process stays up.
     expect((await fetch(url + "/t1/com.test.spin/public/spin", { signal: AbortSignal.timeout(2000) })).status).toBe(503);
 
-    await admin.resume("com.test.spin");
+    await admin.deleteSuspension("com.test.spin");
     expect(await (await fetch(url + "/t1/com.test.spin/public/ok")).text()).toBe("ok");
   }, 90_000);
 });

@@ -75,7 +75,7 @@ function decode(value: string): string {
   try {
     return decodeURIComponent(value);
   } catch {
-    throw new RootstockError("E_INVALID_REQUEST", "the path has a malformed escape");
+    throw new RootstockError("E_REQUEST_INVALID", "the path has a malformed escape");
   }
 }
 

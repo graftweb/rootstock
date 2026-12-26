@@ -272,7 +272,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   private checkGrowth(before: number, quota: number | null): void {
     const after = this.sql.databaseSize;
     if (quota !== null && after > quota && after > before) {
-      throw new RootstockError("E_QUOTA", "the write would take the database over its quota; it was rolled back", { bytes: after, quota });
+      throw new RootstockError("E_QUOTA_EXCEEDED", "the write would take the database over its quota; it was rolled back", { bytes: after, quota });
     }
   }
 

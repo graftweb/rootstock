@@ -127,23 +127,23 @@ export declare function createAdminClient(options: AdminClientOptions): {
     }>;
     putPackage: (appId: string, digest: string, zip: BodyInit) => Promise<void>;
     deploy: (appId: string, request: DeployRequest) => Promise<Deployment>;
-    deployments: (appId: string, options?: {
+    listDeployments: (appId: string, options?: {
         limit?: number;
     }) => Promise<DeploymentHistory>;
     rollback: (appId: string, request: RollbackRequest) => Promise<Deployment>;
     restore: (appId: string, request: RestoreRequest) => Promise<Deployment>;
     promote: (draftId: string) => Promise<Deployment>;
-    canary: (appId: string, action: CanaryRequest["action"]) => Promise<Deployment>;
+    endCanary: (appId: string, action: CanaryRequest["action"]) => Promise<Deployment>;
     uninstall: (appId: string) => Promise<void>;
-    dataStatus: (appId: string) => Promise<AppDataStatus>;
+    getDataStatus: (appId: string) => Promise<AppDataStatus>;
     purgeData: (appId: string) => Promise<AppDataPurge>;
     describe: (appId: string) => Promise<AppDescription>;
-    suspension: (appId: string) => Promise<AppSuspension>;
-    resume: (appId: string) => Promise<void>;
+    getSuspension: (appId: string) => Promise<AppSuspension>;
+    deleteSuspension: (appId: string) => Promise<void>;
     getRateLimits: (appId: string) => Promise<AppRateLimits>;
     putRateLimits: (appId: string, settings: AppRateLimitSettings) => Promise<AppRateLimits>;
     deleteRateLimits: (appId: string) => Promise<AppRateLimits>;
-    authRequests: (appId: string) => Promise<AuthRequests>;
+    getAuthRequests: (appId: string) => Promise<AuthRequests>;
     getGrant(appId: string): Promise<AppGrant | undefined>;
     putGrant: (appId: string, grant: AppGrantInput, options?: {
         ifMatch?: number;
@@ -161,14 +161,14 @@ export declare function createAdminClient(options: AdminClientOptions): {
     putHostScopes: (scopes: HostScopes) => Promise<HostScopes>;
     getPolicy: () => Promise<TenantAuthPolicy>;
     putPolicy: (policy: Partial<TenantAuthPolicy>) => Promise<TenantAuthPolicy>;
-    resources: (appId: string) => Promise<ResourceState[]>;
-    putResources: (appId: string, decisions: ResourceDecision[]) => Promise<ResourceState[]>;
-    secrets: (appId: string) => Promise<SecretInfo[]>;
-    secret: (appId: string, name: string) => Promise<SecretInfo>;
+    listResources: (appId: string) => Promise<Page<ResourceState>>;
+    putResources: (appId: string, decisions: ResourceDecision[]) => Promise<Page<ResourceState>>;
+    listSecrets: (appId: string) => Promise<Page<SecretInfo>>;
+    getSecret: (appId: string, name: string) => Promise<SecretInfo>;
     putSecret: (appId: string, name: string, value: string) => Promise<SecretInfo>;
     deleteSecret: (appId: string, name: string) => Promise<void>;
-    sharedResources: () => Promise<SharedResourceInfo[]>;
-    sharedResource: (type: "kv" | "blob", name: string) => Promise<SharedResourceInfo>;
+    listSharedResources: () => Promise<Page<SharedResourceInfo>>;
+    getSharedResource: (type: "kv" | "blob", name: string) => Promise<SharedResourceInfo>;
     putSharedResource: (type: "kv" | "blob", name: string, update: {
         quota: number | null;
     }) => Promise<SharedResourceInfo>;
@@ -177,32 +177,29 @@ export declare function createAdminClient(options: AdminClientOptions): {
     }) => Promise<{
         deleted: number;
     }>;
-    queues: (appId: string) => Promise<QueueInfo[]>;
-    deadLetters: (appId: string, binding: string, options?: {
+    listQueues: (appId: string) => Promise<Page<QueueInfo>>;
+    listDeadLetters: (appId: string, binding: string, options?: {
         limit?: number;
         cursor?: string;
-    }) => Promise<{
-        items: DeadLetter[];
-        cursor?: string;
-    }>;
+    }) => Promise<DeadLetterPage>;
     replayDeadLetters: (appId: string, binding: string, ids?: string[]) => Promise<{
         replayed: number;
     }>;
     deleteDeadLetters: (appId: string, binding: string, ids?: string[]) => Promise<{
         deleted: number;
     }>;
-    schedules: (appId: string) => Promise<ScheduleInfo[]>;
-    usage: (appId: string) => Promise<AppUsage>;
-    logs: (appId: string, params?: LogQuery) => Promise<LogPage>;
-    metrics: (appId: string, params?: {
+    listSchedules: (appId: string) => Promise<Page<ScheduleInfo>>;
+    getUsage: (appId: string) => Promise<AppUsage>;
+    listLogs: (appId: string, params?: LogQuery) => Promise<LogPage>;
+    getMetrics: (appId: string, params?: {
         from?: number;
         to?: number;
         step?: string;
     }) => Promise<MetricsSeries>;
-    usageAlerts(): Promise<UsageAlerts | undefined>;
+    getUsageAlerts(): Promise<UsageAlerts | undefined>;
     putUsageAlerts: (input: UsageAlertsInput) => Promise<UsageAlerts>;
     deleteUsageAlerts: () => Promise<void>;
-    audit: (params?: AuditQuery) => Promise<AuditPage>;
+    listAudit: (params?: AuditQuery) => Promise<AuditPage>;
     export: (appId: string) => Promise<Response>;
     importBegin: (appId: string, description: DataExport) => Promise<{
         appId: string;

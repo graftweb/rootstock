@@ -51,6 +51,21 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS keys (kid TEXT PRIMARY KEY, created_at INTEGER NOT NULL, v TEXT NOT NULL)",
 ];
 
+/** Field names records written before 0.2.0 have; reads map them to the current ones. */
+interface LegacyPolicy {
+  accessTokenTtl?: number;
+}
+
+interface LegacyGrant {
+  appPermissions?: AppGrant["app"];
+  delegable?: AppGrant["delegate"];
+}
+
+function grantOf(json: string): AppGrant {
+  const { appPermissions, delegable, ...grant } = JSON.parse(json) as AppGrant & LegacyGrant;
+  return { ...grant, app: grant.app ?? appPermissions ?? [], delegate: grant.delegate ?? delegable ?? [] };
+}
+
 /** How many signing keys stay published: the active one and its predecessor. */
 export const PUBLISHED_KEYS = 2;
 
@@ -102,7 +117,8 @@ export class AuthState {
   }
 
   getPolicy(): TenantAuthPolicy {
-    return { ...DEFAULT_TENANT_AUTH_POLICY, ...this.getJson<Partial<TenantAuthPolicy>>("policy") };
+    const { accessTokenTtl, ...stored } = this.getJson<Partial<TenantAuthPolicy> & LegacyPolicy>("policy") ?? {};
+    return { ...DEFAULT_TENANT_AUTH_POLICY, ...(accessTokenTtl !== undefined ? { accessTokenTtlSeconds: accessTokenTtl } : {}), ...stored };
   }
 
   putPolicy(patch: Partial<TenantAuthPolicy>): TenantAuthPolicy {
@@ -146,7 +162,7 @@ export class AuthState {
 
   getGrant(appId: string): AppGrant | undefined {
     const v = this.rows("SELECT v FROM grants WHERE app_id = ?", appId)[0]?.v;
-    return typeof v === "string" ? (JSON.parse(v) as AppGrant) : undefined;
+    return typeof v === "string" ? grantOf(v) : undefined;
   }
 
   /**
@@ -161,12 +177,12 @@ export class AuthState {
     return { ok: true, grant: next };
   }
 
-  /** The appPermissions on infra resources of every grant. */
+  /** The app permissions on infra resources of every grant. */
   infraGrants(): { appId: string; resource: string; access: string[] }[] {
     const out: { appId: string; resource: string; access: string[] }[] = [];
     for (const r of this.rows("SELECT v FROM grants ORDER BY app_id")) {
-      const g = JSON.parse(String(r.v)) as AppGrant;
-      for (const p of g.appPermissions) if (p.resource.startsWith("infra:")) out.push({ appId: g.appId, resource: p.resource, access: [...p.access] });
+      const g = grantOf(String(r.v));
+      for (const p of g.app) if (p.resource.startsWith("infra:")) out.push({ appId: g.appId, resource: p.resource, access: [...p.access] });
     }
     return out;
   }

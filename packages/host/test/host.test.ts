@@ -81,7 +81,7 @@ describe("admin client", () => {
     }) as unknown as typeof fetch;
     const admin = createAdminClient({ url: "https://rs.test", tenantId: "acme", apiKey: "k", fetch: fetcher });
     expect(await admin.getGrant("com.a.b")).toBeUndefined();
-    await admin.putGrant("com.a.b", { appPermissions: [], delegable: [], offline: false }, { ifMatch: 3 });
+    await admin.putGrant("com.a.b", { app: [], delegate: [], offline: false }, { ifMatch: 3 });
     await admin.putConsent("user/1", "com.a.b", { scopes: [], offline: true });
     await admin.revokeUser("u");
     expect(seen.map((s) => s.method + " " + s.url)).toEqual([
@@ -92,6 +92,6 @@ describe("admin client", () => {
     ]);
     expect(seen[1]!.headers.get("if-match")).toBe('"3"');
     expect(seen[1]!.headers.get("authorization")).toBe("Bearer k");
-    expect(JSON.parse(seen[1]!.body!)).toEqual({ appPermissions: [], delegable: [], offline: false });
+    expect(JSON.parse(seen[1]!.body!)).toEqual({ app: [], delegate: [], offline: false });
   });
 });

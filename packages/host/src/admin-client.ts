@@ -12,7 +12,7 @@ import type {
   AppUsage,
   AuditPage,
   AuthRequests,
-  DeadLetter,
+  DeadLetterPage,
   CanaryRequest,
   Deployment,
   DeploymentHistory,
@@ -23,6 +23,7 @@ import type {
   MetricsSeries,
   QueueInfo,
   ResourceDecision,
+  Page,
   ResourceState,
   RestoreRequest,
   StrikeRequest,
@@ -134,31 +135,31 @@ export function createAdminClient(options: AdminClientOptions) {
     },
     putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
-    deployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
+    listDeployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
     rollback: (appId: string, request: RollbackRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/rollback", json: request })),
     /** Bring SQL and KV back to before a deployment and redeploy the code active then (Cloudflare; E_UNSUPPORTED on workerd). */
     restore: (appId: string, request: RestoreRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/restore", json: request })),
     promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
     /** End the running canary now: promote it (it becomes the active deployment) or abort it. */
-    canary: (appId: string, action: CanaryRequest["action"]) => json<Deployment>(call({ method: "POST", path: app(appId) + "/canary", json: { action } satisfies CanaryRequest })),
+    endCanary: (appId: string, action: CanaryRequest["action"]) => json<Deployment>(call({ method: "POST", path: app(appId) + "/canary", json: { action } satisfies CanaryRequest })),
     /** Uninstall; the data is purged when the retention period ends. */
     uninstall: (appId: string) => none(call({ method: "DELETE", path: app(appId) })),
-    dataStatus: (appId: string) => json<AppDataStatus>(call({ method: "GET", path: app(appId) + "/data" })),
+    getDataStatus: (appId: string) => json<AppDataStatus>(call({ method: "GET", path: app(appId) + "/data" })),
     /** Purge the data of an uninstalled app now. */
     purgeData: (appId: string) => json<AppDataPurge>(call({ method: "DELETE", path: app(appId) + "/data" })),
     describe: (appId: string) => json<AppDescription>(call({ method: "GET", path: app(appId) + "/describe" })),
     /** Whether the circuit breaker took the app offline, and its recent strikes. */
-    suspension: (appId: string) => json<AppSuspension>(call({ method: "GET", path: app(appId) + "/suspension" })),
+    getSuspension: (appId: string) => json<AppSuspension>(call({ method: "GET", path: app(appId) + "/suspension" })),
     /** Bring a suspended app back online (and forget its strikes) without redeploying it. */
-    resume: (appId: string) => none(call({ method: "DELETE", path: app(appId) + "/suspension" })),
+    deleteSuspension: (appId: string) => none(call({ method: "DELETE", path: app(appId) + "/suspension" })),
     /** The app's rate limits: what applies, its own, and how far they may go. */
     getRateLimits: (appId: string) => json<AppRateLimits>(call({ method: "GET", path: app(appId) + "/rate-limits" })),
-    /** Replace the app's own rate limits (each within the ceiling; E_INVALID_REQUEST otherwise). */
+    /** Replace the app's own rate limits (each within the ceiling; E_REQUEST_INVALID otherwise). */
     putRateLimits: (appId: string, settings: AppRateLimitSettings) => json<AppRateLimits>(call({ method: "PUT", path: app(appId) + "/rate-limits", json: settings })),
     /** Back to the platform's limits. */
     deleteRateLimits: (appId: string) => json<AppRateLimits>(call({ method: "DELETE", path: app(appId) + "/rate-limits" })),
     // authorization
-    authRequests: (appId: string) => json<AuthRequests>(call({ method: "GET", path: app(appId) + "/auth-requests" })),
+    getAuthRequests: (appId: string) => json<AuthRequests>(call({ method: "GET", path: app(appId) + "/auth-requests" })),
     /** The grant, or undefined when there is none. */
     async getGrant(appId: string): Promise<AppGrant | undefined> {
       try {
@@ -184,15 +185,15 @@ export function createAdminClient(options: AdminClientOptions) {
     getPolicy: () => json<TenantAuthPolicy>(call({ method: "GET", path: "/v1/policy" })),
     putPolicy: (policy: Partial<TenantAuthPolicy>) => json<TenantAuthPolicy>(call({ method: "PUT", path: "/v1/policy", json: policy })),
     // resources and secrets
-    resources: (appId: string) => json<ResourceState[]>(call({ method: "GET", path: app(appId) + "/resources" })),
-    putResources: (appId: string, decisions: ResourceDecision[]) => json<ResourceState[]>(call({ method: "PUT", path: app(appId) + "/resources", json: decisions })),
-    secrets: (appId: string) => json<SecretInfo[]>(call({ method: "GET", path: app(appId) + "/secrets" })),
-    secret: (appId: string, name: string) => json<SecretInfo>(call({ method: "GET", path: app(appId) + "/secrets/" + seg(name) })),
+    listResources: (appId: string) => json<Page<ResourceState>>(call({ method: "GET", path: app(appId) + "/resources" })),
+    putResources: (appId: string, decisions: ResourceDecision[]) => json<Page<ResourceState>>(call({ method: "PUT", path: app(appId) + "/resources", json: decisions })),
+    listSecrets: (appId: string) => json<Page<SecretInfo>>(call({ method: "GET", path: app(appId) + "/secrets" })),
+    getSecret: (appId: string, name: string) => json<SecretInfo>(call({ method: "GET", path: app(appId) + "/secrets/" + seg(name) })),
     putSecret: (appId: string, name: string, value: string) => json<SecretInfo>(call({ method: "PUT", path: app(appId) + "/secrets/" + seg(name), json: { value } })),
     deleteSecret: (appId: string, name: string) => none(call({ method: "DELETE", path: app(appId) + "/secrets/" + seg(name) })),
     // shared resources of the tenant (infra:<type>:<name> in grants)
-    sharedResources: () => json<SharedResourceInfo[]>(call({ method: "GET", path: "/v1/shared" })),
-    sharedResource: (type: "kv" | "blob", name: string) => json<SharedResourceInfo>(call({ method: "GET", path: "/v1/shared/" + type + "/" + seg(name) })),
+    listSharedResources: () => json<Page<SharedResourceInfo>>(call({ method: "GET", path: "/v1/shared" })),
+    getSharedResource: (type: "kv" | "blob", name: string) => json<SharedResourceInfo>(call({ method: "GET", path: "/v1/shared/" + type + "/" + seg(name) })),
     /** Set the resource's quota in bytes, for every app that writes to it; null returns to the default. */
     putSharedResource: (type: "kv" | "blob", name: string, update: { quota: number | null }) =>
       json<SharedResourceInfo>(call({ method: "PUT", path: "/v1/shared/" + type + "/" + seg(name), json: update })),
@@ -200,23 +201,22 @@ export function createAdminClient(options: AdminClientOptions) {
     deleteSharedResource: (type: "kv" | "blob", name: string, options: { force?: boolean } = {}) =>
       json<{ deleted: number }>(call({ method: "DELETE", path: "/v1/shared/" + type + "/" + seg(name) + (options.force ? "?force=true" : "") })),
     // queues, schedules, operations
-    queues: (appId: string) => json<QueueInfo[]>(call({ method: "GET", path: app(appId) + "/queues" })),
+    listQueues: (appId: string) => json<Page<QueueInfo>>(call({ method: "GET", path: app(appId) + "/queues" })),
     /** A page of the queue's dead letters, oldest first; cursor is absent on the last page. */
-    deadLetters: (appId: string, binding: string, options: { limit?: number; cursor?: string } = {}) =>
-      json<{ items: DeadLetter[]; cursor?: string }>(call({ method: "GET", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter" + query(options) })),
+    listDeadLetters: (appId: string, binding: string, options: { limit?: number; cursor?: string } = {}) =>
+      json<DeadLetterPage>(call({ method: "GET", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter" + query(options) })),
     replayDeadLetters: (appId: string, binding: string, ids?: string[]) =>
       json<{ replayed: number }>(call({ method: "POST", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter/replay", json: ids ? { ids } : {} })),
     deleteDeadLetters: (appId: string, binding: string, ids?: string[]) =>
       json<{ deleted: number }>(call({ method: "DELETE", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter", json: ids ? { ids } : {} })),
-    schedules: (appId: string) => json<ScheduleInfo[]>(call({ method: "GET", path: app(appId) + "/schedules" })),
-    usage: (appId: string) => json<AppUsage>(call({ method: "GET", path: app(appId) + "/usage" })),
+    listSchedules: (appId: string) => json<Page<ScheduleInfo>>(call({ method: "GET", path: app(appId) + "/schedules" })),
+    getUsage: (appId: string) => json<AppUsage>(call({ method: "GET", path: app(appId) + "/usage" })),
     /** The app's log, oldest first: the newest entries, or those after (or before) an entry id. */
-    logs: (appId: string, params: LogQuery = {}) => json<LogPage>(call({ method: "GET", path: app(appId) + "/logs" + query(params) })),
-    /** The tenant's audit log, oldest first: the newest entries, or those after (or before) an entry id. */
+    listLogs: (appId: string, params: LogQuery = {}) => json<LogPage>(call({ method: "GET", path: app(appId) + "/logs" + query(params) })),
     /** The app's metrics from `from` to `to` (epoch ms; default the last day) per `step` ("5m", "1h", "1d"; default "1h"). */
-    metrics: (appId: string, params: { from?: number; to?: number; step?: string } = {}) => json<MetricsSeries>(call({ method: "GET", path: app(appId) + "/metrics" + query(params) })),
+    getMetrics: (appId: string, params: { from?: number; to?: number; step?: string } = {}) => json<MetricsSeries>(call({ method: "GET", path: app(appId) + "/metrics" + query(params) })),
     /** The tenant's usage alerts, or undefined when there are none. */
-    async usageAlerts(): Promise<UsageAlerts | undefined> {
+    async getUsageAlerts(): Promise<UsageAlerts | undefined> {
       try {
         return await json<UsageAlerts>(call({ method: "GET", path: "/v1/metrics/alerts" }));
       } catch (e) {
@@ -227,7 +227,8 @@ export function createAdminClient(options: AdminClientOptions) {
     /** Set the webhook and rules; the answer has the signing secret when it is new (first time, or rotateSecret). */
     putUsageAlerts: (input: UsageAlertsInput) => json<UsageAlerts>(call({ method: "PUT", path: "/v1/metrics/alerts", json: input })),
     deleteUsageAlerts: () => none(call({ method: "DELETE", path: "/v1/metrics/alerts" })),
-    audit: (params: AuditQuery = {}) => json<AuditPage>(call({ method: "GET", path: "/v1/audit" + query(params) })),
+    /** The tenant's audit log, oldest first: the newest entries, or those after (or before) an entry id. */
+    listAudit: (params: AuditQuery = {}) => json<AuditPage>(call({ method: "GET", path: "/v1/audit" + query(params) })),
     /** A ZIP of the app's data, as a response to stream. */
     export: (appId: string) => call({ method: "GET", path: app(appId) + "/export" }),
     // import: begin with the export's rootstock-export.json, send its files, finish (the CLI's rootstock import does all of it)

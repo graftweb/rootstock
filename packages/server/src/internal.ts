@@ -28,9 +28,9 @@ export interface Auth {
   delegate(from: Principal, caller: { tenantId: string; appId: string }, target: { appId: string; manifest: RootstockManifest }, options: { as?: "app"; userId?: string }): Promise<Principal>;
   /** A call from inside an app worker to the host backend: a short-lived token with aud "host", and the tenant's host URL. */
   hostToken(from: Principal, caller: { tenantId: string; appId: string }, options: { as?: "app"; userId?: string }): Promise<{ token: string; url: string }>;
-  /** The current AppGrant.appPermissions of an app, [] without a grant (shared infra resources check it). */
+  /** The current AppGrant.app of an app, [] without a grant (shared infra resources check it). */
   appPermissions(tenantId: string, appId: string): Promise<Permission[]>;
-  /** Every grant's appPermissions on shared infra resources (infra:<type>:<name>), by app (shared resource management). */
+  /** Every grant's app permissions on shared infra resources (infra:<type>:<name>), by app (shared resource management). */
   infraGrants(tenantId: string): Promise<InfraGrant[]>;
   /** The principal for platform events (cron, queue): kind "app". */
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal;

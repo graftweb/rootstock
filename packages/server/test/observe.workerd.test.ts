@@ -176,8 +176,8 @@ describe("the app log on workerd", () => {
   it("records app-to-app calls in the target's log", async () => {
     const res = await app("/call");
     expect(await res.text()).toBe("hi");
-    const items = await until((e) => e.type === "request" && (e as { via?: string }).via === APP);
-    expect(items.find((e) => e.type === "request" && (e as { via?: string }).via === APP)).toMatchObject({ path: "/hello", principal: "app", status: 200, requestId: res.headers.get("rootstock-request-id") });
+    const items = await until((e) => e.type === "request" && (e as { callerApp?: string }).callerApp === APP);
+    expect(items.find((e) => e.type === "request" && (e as { callerApp?: string }).callerApp === APP)).toMatchObject({ path: "/hello", principal: "app", status: 200, requestId: res.headers.get("rootstock-request-id") });
   });
 
   it("records platform events", async () => {

@@ -209,7 +209,7 @@ describe("bindings shim", () => {
     expect(await env.KV.get("k")).toBe('{"a":1}');
     expect(await env.KV.get("k", "json")).toEqual({ a: 1 });
     expect(await env.KV.getWithMetadata("k", "json")).toEqual({ value: { a: 1 }, metadata: { m: 1 } });
-    await expect(env.KV.get("k", "stream")).rejects.toMatchObject({ code: "E_INVALID_REQUEST" });
+    await expect(env.KV.get("k", "stream")).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
   });
 });
 

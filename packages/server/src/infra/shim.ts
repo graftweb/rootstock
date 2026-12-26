@@ -38,7 +38,7 @@ function unwrap(result) {
 }
 
 function invalid(message) {
-  return new RootstockError({ code: "E_INVALID_REQUEST", message });
+  return new RootstockError({ code: "E_REQUEST_INVALID", message });
 }
 
 // ---- SQL ----
