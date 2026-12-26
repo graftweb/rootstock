@@ -9,6 +9,8 @@ import type {
   Deployment,
   DeployRequest,
   HostScopes,
+  LogEntryType,
+  LogPage,
   QueueInfo,
   ResourceDecision,
   ResourceState,
@@ -24,6 +26,18 @@ import type {
 import { signAdminJwt } from "./assertion.js";
 import { errorFrom, seg, trimUrl } from "./http.js";
 import type { SigningKey } from "./keys.js";
+
+/** GET /v1/apps/{appId}/logs parameters. */
+export interface LogQuery {
+  /** At most this many entries (1–1000, default 100). */
+  limit?: number;
+  /** Entries after this id (a page's cursor): the next ones, for following the log. */
+  after?: string;
+  /** Entries before this id: the page before. */
+  before?: string;
+  type?: LogEntryType;
+  requestId?: string;
+}
 
 type Credentials = { key: SigningKey; apiKey?: undefined } | { apiKey: string; key?: undefined };
 
@@ -129,8 +143,8 @@ export function createAdminClient(options: AdminClientOptions) {
       json<{ deleted: number }>(call({ method: "DELETE", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter", json: ids ? { ids } : {} })),
     schedules: (appId: string) => json<ScheduleInfo[]>(call({ method: "GET", path: app(appId) + "/schedules" })),
     usage: (appId: string) => json<AppUsage>(call({ method: "GET", path: app(appId) + "/usage" })),
-    /** The raw response: the log format is the gateway's. */
-    logs: (appId: string, params: Record<string, string | number | undefined> = {}) => call({ method: "GET", path: app(appId) + "/logs" + query(params) }),
+    /** The app's log, oldest first: the newest entries, or those after (or before) an entry id. */
+    logs: (appId: string, params: LogQuery = {}) => json<LogPage>(call({ method: "GET", path: app(appId) + "/logs" + query(params) })),
     /** A ZIP of the app's data, as a response to stream. */
     export: (appId: string) => call({ method: "GET", path: app(appId) + "/export" }),
   };

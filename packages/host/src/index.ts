@@ -5,7 +5,7 @@ export type { AssertionInput } from "./assertion.js";
 export { createTokenClient } from "./token-client.js";
 export type { ExchangeRequest, TokenClient, TokenClientOptions } from "./token-client.js";
 export { createAdminClient, createOperatorClient } from "./admin-client.js";
-export type { AdminClient, AdminClientOptions, OperatorClient } from "./admin-client.js";
+export type { AdminClient, AdminClientOptions, LogQuery, OperatorClient } from "./admin-client.js";
 export { createHostVerifier } from "./verify.js";
 export type { HostCall, HostVerifier, HostVerifierOptions } from "./verify.js";
 export { RootstockApiError } from "./http.js";

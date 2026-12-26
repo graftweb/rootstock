@@ -12,26 +12,51 @@ import {
   RootstockError,
   TENANT_ID_PATTERN,
   isAppId,
+  type PrincipalKind,
 } from "@graftweb/rootstock-protocol";
 import { compose } from "../compose.js";
 import { limitBody, safeDecode } from "../http.js";
 import { appRequestUrl } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
+import type { NewLogEntry, Observe } from "../observe/index.js";
 import { ANONYMOUS_RATE, APP_RATE, take } from "./ratelimit.js";
 
 /** Largest request body the gateway forwards to an app. */
 export const MAX_REQUEST_BYTES = 100 << 20;
 
+/** What the gateway learned about a request to an app, for its log entry. */
+interface Served {
+  observe: Observe;
+  tenantId: string;
+  appId: string;
+  deployment: string;
+  /** The app's own path (after /<tenant>/<appId>), without the query. */
+  path: string;
+  principal?: PrincipalKind;
+  code?: string;
+}
+
 export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: ExecutionContext): Promise<Response> {
   const requestId = crypto.randomUUID();
+  const started = Date.now();
+  const served: { app?: Served } = {};
   let response: Response;
   try {
-    response = await route(request, env, ctx, requestId);
+    response = await route(request, env, ctx, requestId, served);
   } catch (e) {
-    response = toError(e).toResponse(requestId);
+    const error = toError(e);
+    if (served.app) served.app.code = error.code;
+    response = error.toResponse(requestId);
   }
   response = new Response(response.body, response);
   response.headers.set(REQUEST_ID_HEADER, requestId);
+  const app = served.app;
+  if (app) {
+    const entry: NewLogEntry = { type: "request", at: started, requestId, deployment: app.deployment, method: request.method, path: app.path, status: response.status, wallMs: Date.now() - started };
+    if (app.code) entry.code = app.code;
+    if (app.principal) entry.principal = app.principal;
+    app.observe.record(ctx, app.tenantId, app.appId, [entry]);
+  }
   return response;
 }
 
@@ -40,7 +65,7 @@ function toError(e: unknown): RootstockError {
   return new RootstockError("E_INTERNAL", "internal error", { cause: e instanceof Error ? e.message : String(e) });
 }
 
-async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, requestId: string): Promise<Response> {
+async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, requestId: string, served: { app?: Served }): Promise<Response> {
   const url = new URL(request.url);
   const m = compose(env, ctx);
 
@@ -48,7 +73,7 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
     const own = await m.auth.handle(request, url);
     if (own) return own;
     const { tenantId } = await m.auth.admin(request);
-    const res = (await m.control.handle(request, url, tenantId)) ?? (await m.infra.handle(request, url, tenantId));
+    const res = (await m.control.handle(request, url, tenantId)) ?? (await m.infra.handle(request, url, tenantId)) ?? (await m.observe.handle(request, url, tenantId));
     if (res) return res;
     throw new RootstockError("E_NOT_FOUND", "no such admin endpoint: " + request.method + " " + url.pathname);
   }
@@ -69,14 +94,18 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
     if (!(await m.control.exists(tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
     throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
   }
+  const log: Served = { observe: m.observe, tenantId, appId, deployment: app.deployment.id, path };
+  served.app = log;
 
   // Inbound platform headers never count; auth sees the gateway's request id.
   const inbound = new Headers();
   for (const [name, value] of request.headers) if (!name.toLowerCase().startsWith(RESERVED_HEADER_PREFIX)) inbound.append(name, value);
   inbound.set(REQUEST_ID_HEADER, requestId);
   const principal = await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
+  log.principal = principal.kind;
   const limited = take(tenantId + "/" + appId + (principal.kind === "anonymous" ? "/anonymous" : ""), principal.kind === "anonymous" ? ANONYMOUS_RATE : APP_RATE);
   if (limited) {
+    log.code = "E_RATE_LIMITED";
     const res = new RootstockError("E_RATE_LIMITED", "too many requests for this app").toResponse(requestId);
     res.headers.set("Retry-After", String(limited));
     return res;

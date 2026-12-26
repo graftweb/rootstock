@@ -5,8 +5,14 @@
  * stubs into the protocol's interfaces (wrapEnv) and puts the principal on ctx. Platform events
  * arrive by a separate method, event(type, body, principal, rs), which only the platform calls:
  * no request, whatever its path, can reach scheduled() or queue().
+ *
+ * The wrapper also takes over console: what the worker logs (and the exceptions it throws) is
+ * collected, secret values masked, and sent to the app's log with rs.log() before the response
+ * returns. A line is tagged with its request when only one request is in flight in the isolate.
+ * Lines logged after the response (a streaming body, waitUntil) go with the next request.
  */
 import { EVENTS_PATH, PRINCIPAL_HEADER, REQUEST_ID_HEADER } from "@graftweb/rootstock-protocol";
+import { MAX_CONSOLE_BATCH, MAX_MESSAGE } from "../observe/entries.js";
 
 /** Module name of the wrapper in the loaded worker. */
 export const WRAPPER_MODULE = "__rootstock/main.js";
@@ -39,6 +45,53 @@ const REQUEST_ID = ${JSON.stringify(REQUEST_ID_HEADER)};
 const META = ${JSON.stringify(META_KEY)};
 const BASE = "http://rootstock.invalid";
 const LIMIT = ${LIMIT_ERROR.toString()};
+const MAX_LOGS = ${MAX_CONSOLE_BATCH - 1};
+const MAX_MESSAGE = ${MAX_MESSAGE};
+
+// console: collected for the app's log, sent by flushLogs().
+let logs = [];
+let dropped = 0;
+let masks = [];
+const inflight = new Set();
+function show(value) {
+  if (typeof value === "string") return value;
+  if (value instanceof Error) return value.stack || String(value);
+  try {
+    const s = JSON.stringify(value);
+    return s === undefined ? String(value) : s;
+  } catch {
+    return String(value);
+  }
+}
+function mask(text) {
+  for (const m of masks) text = text.split(m).join("***");
+  return text;
+}
+function capture(type, level, args) {
+  if (logs.length >= MAX_LOGS) {
+    dropped++;
+    return;
+  }
+  let message = args.map(show).join(" ");
+  if (message.length > MAX_MESSAGE) message = message.slice(0, MAX_MESSAGE);
+  const entry = { type, level, message: mask(message), at: Date.now() };
+  if (inflight.size === 1) entry.requestId = inflight.values().next().value;
+  logs.push(entry);
+}
+for (const level of ["debug", "info", "log", "warn", "error"]) console[level] = (...args) => capture("console", level, args);
+console.trace = (...args) => capture("console", "debug", args);
+async function flushLogs(rs) {
+  if (!logs.length && !dropped) return;
+  const batch = logs;
+  if (dropped) batch.push({ type: "console", level: "warn", message: dropped + " more log lines were dropped", at: Date.now() });
+  logs = [];
+  dropped = 0;
+  try {
+    await rs.log(batch);
+  } catch {
+    // The log is best effort; the response is what matters.
+  }
+}
 
 let baseEnv;
 let resources;
@@ -48,6 +101,8 @@ function envFor(raw, rs) {
     delete copy[META];
     const wrapped = wrapEnv(copy);
     resources = wrapped.__rootstock_resources ?? raw.__rootstock_resources ?? {};
+    // Short values would mask ordinary words.
+    masks = (raw[META]?.secrets ?? []).map((name) => raw[name]).filter((v) => typeof v === "string" && v.length >= 6);
     // The platform's own keys are not the app's business.
     baseEnv = Object.fromEntries(Object.entries(wrapped).filter(([key]) => !key.startsWith("__rootstock_")));
   }
@@ -130,6 +185,7 @@ async function queueBatch(handler, event, env, ctx) {
   try {
     await handler(queueBatchObject, env, ctx);
   } catch (e) {
+    capture("exception", "error", [e]);
     threw = e;
   }
   const ack = [];
@@ -155,12 +211,18 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     if (new URL(request.url).pathname.startsWith(EVENTS)) return errorResponse("E_NOT_FOUND", 404, "platform event paths are not reachable by requests", requestId);
     const env = envFor(this.env, rs);
     const ctx = context(this.ctx, principal);
+    if (requestId) inflight.add(requestId);
+    let response;
     try {
-      if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
-      return await app.fetch(request, env, ctx);
+      if (typeof app.fetch !== "function") response = errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
+      else response = await app.fetch(request, env, ctx);
     } catch (e) {
-      return failure(e, requestId);
+      capture("exception", "error", [e]);
+      response = failure(e, requestId);
     }
+    await flushLogs(rs);
+    if (requestId) inflight.delete(requestId);
+    return response;
   }
 
   // A platform event, only from the platform's events entrypoint: to scheduled() or queue(), or
@@ -169,19 +231,29 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     const requestId = principal?.requestId;
     const env = envFor(this.env, rs);
     const ctx = context(this.ctx, principal);
+    if (requestId) inflight.add(requestId);
     try {
-      if (type === "scheduled" && typeof app.scheduled === "function") {
-        await app.scheduled(body, env, ctx);
-        return new Response(null, { status: 204 });
-      }
-      if (type === "queue" && typeof app.queue === "function") return await queueBatch(app.queue.bind(app), body, env, ctx);
-      if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker handles no " + type + " events", requestId);
-      const request = new Request(BASE + EVENTS + type, { method: "POST", headers: { "content-type": "application/json", [PRINCIPAL]: principalHeader(principal), [REQUEST_ID]: requestId ?? "" }, body: JSON.stringify(body) });
-      return await app.fetch(request, env, ctx);
+      return await dispatch(type, body, principal, env, ctx);
     } catch (e) {
+      capture("exception", "error", [e]);
       return failure(e, requestId);
+    } finally {
+      await flushLogs(rs);
+      if (requestId) inflight.delete(requestId);
     }
   }
+}
+
+async function dispatch(type, body, principal, env, ctx) {
+  const requestId = principal?.requestId;
+  if (type === "scheduled" && typeof app.scheduled === "function") {
+    await app.scheduled(body, env, ctx);
+    return new Response(null, { status: 204 });
+  }
+  if (type === "queue" && typeof app.queue === "function") return await queueBatch(app.queue.bind(app), body, env, ctx);
+  if (typeof app.fetch !== "function") return errorResponse("E_NOT_FOUND", 404, "the app's worker handles no " + type + " events", requestId);
+  const request = new Request(BASE + EVENTS + type, { method: "POST", headers: { "content-type": "application/json", [PRINCIPAL]: principalHeader(principal), [REQUEST_ID]: requestId ?? "" }, body: JSON.stringify(body) });
+  return await app.fetch(request, env, ctx);
 }
 
 export default {
