@@ -23,7 +23,7 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/apps/{appId}/suspension                  AppSuspension: whether the circuit breaker suspended the app, and its recent strikes
  *   DELETE /v1/apps/{appId}/suspension                  resume a suspended app and forget its strikes
  *   GET    /v1/apps/{appId}/rate-limits                 AppRateLimits
- *   PUT    /v1/apps/{appId}/rate-limits                 AppRateLimitSettings (replaces the app's own limits; each ≤ the ceiling) → AppRateLimits
+ *   PUT    /v1/apps/{appId}/rate-limits                 AppRateLimitSettings (replaces the app's own limits; each within the ceiling) → AppRateLimits
  *   DELETE /v1/apps/{appId}/rate-limits                 back to the platform's limits → AppRateLimits
  *   PUT    /v1/apps/{appId}/grant                       If-Match: revision
  *   DELETE /v1/apps/{appId}/grant
@@ -608,7 +608,7 @@ export interface AppSuspension {
 
 /** A token bucket: tokens added per second, and its size. */
 export interface RateLimit {
-  rate: number;
+  ratePerSecond: number;
   burst: number;
 }
 

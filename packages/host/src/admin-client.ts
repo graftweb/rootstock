@@ -152,9 +152,9 @@ export function createAdminClient(options: AdminClientOptions) {
     /** Bring a suspended app back online (and forget its strikes) without redeploying it. */
     resume: (appId: string) => none(call({ method: "DELETE", path: app(appId) + "/suspension" })),
     /** The app's rate limits: what applies, its own, and how far they may go. */
-    rateLimits: (appId: string) => json<AppRateLimits>(call({ method: "GET", path: app(appId) + "/rate-limits" })),
-    /** Replace the app's own rate limits (each within the ceiling; E_FORBIDDEN otherwise). */
-    setRateLimits: (appId: string, settings: AppRateLimitSettings) => json<AppRateLimits>(call({ method: "PUT", path: app(appId) + "/rate-limits", json: settings })),
+    getRateLimits: (appId: string) => json<AppRateLimits>(call({ method: "GET", path: app(appId) + "/rate-limits" })),
+    /** Replace the app's own rate limits (each within the ceiling; E_INVALID_REQUEST otherwise). */
+    putRateLimits: (appId: string, settings: AppRateLimitSettings) => json<AppRateLimits>(call({ method: "PUT", path: app(appId) + "/rate-limits", json: settings })),
     /** Back to the platform's limits. */
     deleteRateLimits: (appId: string) => json<AppRateLimits>(call({ method: "DELETE", path: app(appId) + "/rate-limits" })),
     // authorization
@@ -265,7 +265,7 @@ export function createOperatorClient(options: { url: string; operatorKey: string
     /** Count a strike against an app's circuit breaker (the watchdog of rootstock serve reports restarts this way). */
     strike: (tenantId: string, appId: string, request: StrikeRequest) => json<AppSuspension>(call({ method: "POST", path: path(tenantId) + "/apps/" + seg(appId) + "/strikes", json: request })),
     /** How far the tenant may raise an app's rate limits, above the platform's ceiling or below it. */
-    setRateLimitCeiling: (tenantId: string, appId: string, ceiling: AppRateLimitSettings) =>
+    putRateLimitCeiling: (tenantId: string, appId: string, ceiling: AppRateLimitSettings) =>
       json<AppRateLimits>(call({ method: "PUT", path: path(tenantId) + "/apps/" + seg(appId) + "/rate-limit-ceiling", json: ceiling })),
     /** Back to the platform's ceiling (ROOTSTOCK_RATE_LIMITS). */
     deleteRateLimitCeiling: (tenantId: string, appId: string) => json<AppRateLimits>(call({ method: "DELETE", path: path(tenantId) + "/apps/" + seg(appId) + "/rate-limit-ceiling" })),

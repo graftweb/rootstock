@@ -11,12 +11,20 @@
  *   request; their buckets share an app's capacity fairly, while the app's total is the bound. On
  *   workerd the platform runs in one isolate, so they are exact there too.
  */
-import { RootstockError, type AppRateLimitName, type AppRateLimits, type AppRateLimitSettings, type Principal, type RateLimit } from "@graftweb/rootstock-protocol";
+import { RootstockError, type AppRateLimitName, type AppRateLimits, type Principal, type RateLimit as PublicRateLimit } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
 import { hasObjects, objectStub } from "./objects.js";
 import type { RateLimitObject } from "./ratelimit-object.js";
 
-export type { RateLimit } from "@graftweb/rootstock-protocol";
+export interface RateLimit {
+  /** Tokens added per second. */
+  rate: number;
+  /** Bucket size. */
+  burst: number;
+}
+
+/** Some of an app's limits, as stored and counted (the API calls rate ratePerSecond). */
+export type AppLimitSettings = Partial<Record<AppRateLimitName, RateLimit>>;
 
 export interface RateLimits {
   /** Every request to an app, whoever calls it. Global. */
@@ -60,8 +68,8 @@ export const APP_RATE_LIMITS: readonly AppRateLimitName[] = ["app", "anonymous",
 
 /** An app's own limits and the operator's ceiling for it, as RegistryObject stores them. */
 export interface StoredAppRateLimits {
-  overrides?: AppRateLimitSettings;
-  ceiling?: AppRateLimitSettings;
+  overrides?: AppLimitSettings;
+  ceiling?: AppLimitSettings;
 }
 
 let parsed: { text: string | undefined; limits: RateLimits; ceiling: Record<AppRateLimitName, RateLimit> } | undefined;
@@ -73,7 +81,7 @@ let parsed: { text: string | undefined; limits: RateLimits; ceiling: Record<AppR
 function parseRateLimits(text: string | undefined): NonNullable<typeof parsed> {
   if (parsed && parsed.text === text) return parsed;
   const limits = { ...DEFAULT_RATE_LIMITS };
-  let ceiling: AppRateLimitSettings = {};
+  let ceiling: AppLimitSettings = {};
   if (text !== undefined && text.trim() !== "") {
     let v: unknown;
     try {
@@ -105,34 +113,39 @@ export function rateLimits(text: string | undefined): RateLimits {
   return parseRateLimits(text).limits;
 }
 
-function checkLimit(limit: unknown): string | undefined {
-  const { rate, burst } = (limit ?? {}) as Partial<RateLimit>;
+function checkLimit(limit: unknown, rateKey: "rate" | "ratePerSecond" = "rate"): string | undefined {
+  const { [rateKey]: rate, burst } = (limit ?? {}) as Record<string, unknown>;
   if (typeof rate !== "number" || !(rate > 0) || !Number.isFinite(rate) || typeof burst !== "number" || !(burst >= 1) || !Number.isFinite(burst)) {
-    return "needs a positive rate and a burst of at least 1";
+    return "needs a positive " + rateKey + " and a burst of at least 1";
   }
   return undefined;
 }
 
-/** { "<app limit>": { rate, burst } }, or what is wrong with it. */
-function appLimitSettings(v: unknown): AppRateLimitSettings | string {
+/** { "<app limit>": { <rateKey>, burst } }, or what is wrong with it. */
+function appLimitSettings(v: unknown, rateKey: "rate" | "ratePerSecond" = "rate"): AppLimitSettings | string {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return "it must be an object of limits";
-  const out: AppRateLimitSettings = {};
+  const out: AppLimitSettings = {};
   for (const [name, limit] of Object.entries(v)) {
     if (!APP_RATE_LIMITS.includes(name as AppRateLimitName)) return "unknown limit " + name + " (one of " + APP_RATE_LIMITS.join(", ") + ")";
-    const problem = checkLimit(limit);
+    const problem = checkLimit(limit, rateKey);
     if (problem) return name + " " + problem;
-    out[name as AppRateLimitName] = { rate: (limit as RateLimit).rate, burst: (limit as RateLimit).burst };
+    const l = limit as Record<string, number>;
+    out[name as AppRateLimitName] = { rate: l[rateKey]!, burst: l.burst! };
   }
   return out;
 }
+
+const toPublic = (l: RateLimit): PublicRateLimit => ({ ratePerSecond: l.rate, burst: l.burst });
+const allToPublic = (all: Partial<Record<AppRateLimitName, RateLimit>>) =>
+  Object.fromEntries(Object.entries(all).map(([name, l]) => [name, toPublic(l)]));
 
 function invalidLimits(why: string): RootstockError {
   return new RootstockError("E_INTERNAL", "ROOTSTOCK_RATE_LIMITS is invalid: " + why);
 }
 
-/** A request body of app limits; E_INVALID_REQUEST when it is not one. */
-export function parseAppLimitSettings(v: unknown): AppRateLimitSettings {
-  const out = appLimitSettings(v);
+/** A request body of app limits (AppRateLimitSettings); E_INVALID_REQUEST when it is not one. */
+export function parseAppLimitSettings(v: unknown): AppLimitSettings {
+  const out = appLimitSettings(v, "ratePerSecond");
   if (typeof out === "string") throw new RootstockError("E_INVALID_REQUEST", out);
   return out;
 }
@@ -157,16 +170,21 @@ export function appLimits(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, store
 
 /** GET /v1/apps/{appId}/rate-limits. */
 export function describeAppLimits(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, appId: string, stored: StoredAppRateLimits | undefined): AppRateLimits {
-  return { appId, limits: appLimits(env, stored), overrides: stored?.overrides ?? {}, ceiling: ceilingOf(env, stored) };
+  return {
+    appId,
+    limits: allToPublic(appLimits(env, stored)) as AppRateLimits["limits"],
+    overrides: allToPublic(stored?.overrides ?? {}),
+    ceiling: allToPublic(ceilingOf(env, stored)) as AppRateLimits["ceiling"],
+  };
 }
 
-/** An administrator's limits must stay within the app's ceiling: E_FORBIDDEN otherwise. */
-export function checkWithinCeiling(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, stored: StoredAppRateLimits | undefined, settings: AppRateLimitSettings): void {
+/** An administrator's limits must stay within the app's ceiling: E_INVALID_REQUEST otherwise. */
+export function checkWithinCeiling(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, stored: StoredAppRateLimits | undefined, settings: AppLimitSettings): void {
   const ceiling = ceilingOf(env, stored);
   for (const name of APP_RATE_LIMITS) {
     const limit = settings[name];
     if (limit && (limit.rate > ceiling[name].rate || limit.burst > ceiling[name].burst)) {
-      throw new RootstockError("E_FORBIDDEN", name + " is above the ceiling the operator set for this app", { limit: name, ceiling: ceiling[name] });
+      throw new RootstockError("E_INVALID_REQUEST", name + " is above the app's ceiling", { name, limit: toPublic(limit), ceiling: toPublic(ceiling[name]) });
     }
   }
 }

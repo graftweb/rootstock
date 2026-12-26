@@ -11,7 +11,6 @@ import {
   RootstockError,
   type AppDataPurge,
   type AppDataStatus,
-  type AppRateLimitSettings,
   type AppSuspension,
   type AuditActor,
   type AuditEntry,
@@ -29,7 +28,7 @@ import {
   type UsageAlertRule,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import type { StoredAppRateLimits } from "../ratelimit.js";
+import type { AppLimitSettings, StoredAppRateLimits } from "../ratelimit.js";
 import { createInfra } from "../infra/index.js";
 import type { BreakerPolicy } from "./breaker.js";
 
@@ -324,7 +323,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   }
 
   /** Replace the app's own limits or its ceiling (null clears it); null when the app was never deployed. */
-  setRateLimitSettings(appId: string, part: keyof StoredAppRateLimits, value: AppRateLimitSettings | null): StoredAppRateLimits | null {
+  setRateLimitSettings(appId: string, part: keyof StoredAppRateLimits, value: AppLimitSettings | null): StoredAppRateLimits | null {
     return this.ctx.storage.transactionSync(() => {
       const current = this.rateLimitSettings(appId);
       if (!current) return null;

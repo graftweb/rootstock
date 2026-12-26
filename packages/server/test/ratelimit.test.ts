@@ -198,17 +198,18 @@ describe("an app's own limits", () => {
   });
 
   it("have a ceiling: ROOTSTOCK_RATE_LIMITS's, else the limits themselves, unless the operator set one for the app", () => {
-    expect(describeAppLimits(env, "a.b", undefined)).toMatchObject({ appId: "a.b", overrides: {}, ceiling: { app: { rate: 500, burst: 1000 }, caller: DEFAULT_RATE_LIMITS.caller } });
-    expect(describeAppLimits(env, "a.b", { ceiling: { app: { rate: 2000, burst: 4000 } } }).ceiling.app).toEqual({ rate: 2000, burst: 4000 });
-    expect(() => checkWithinCeiling(env, undefined, { app: { rate: 600, burst: 100 } })).toThrow(/above the ceiling/);
-    expect(() => checkWithinCeiling(env, undefined, { caller: { rate: 51, burst: 100 } })).toThrow(/above the ceiling/);
+    expect(describeAppLimits(env, "a.b", undefined)).toMatchObject({ appId: "a.b", overrides: {}, ceiling: { app: { ratePerSecond: 500, burst: 1000 }, caller: { ratePerSecond: 50, burst: 100 } } });
+    expect(describeAppLimits(env, "a.b", { ceiling: { app: { rate: 2000, burst: 4000 } } }).ceiling.app).toEqual({ ratePerSecond: 2000, burst: 4000 });
+    expect(() => checkWithinCeiling(env, undefined, { app: { rate: 600, burst: 100 } })).toThrow(expect.objectContaining({ code: "E_INVALID_REQUEST", detail: { name: "app", limit: { ratePerSecond: 600, burst: 100 }, ceiling: { ratePerSecond: 500, burst: 1000 } } }));
+    expect(() => checkWithinCeiling(env, undefined, { caller: { rate: 51, burst: 100 } })).toThrow(/above the app's ceiling/);
     expect(() => checkWithinCeiling(env, { ceiling: { app: { rate: 2000, burst: 4000 } } }, { app: { rate: 600, burst: 1200 } })).not.toThrow();
   });
 
-  it("are checked: only the four app limits, each with a positive rate and burst", () => {
-    expect(parseAppLimitSettings({ anonymous: { rate: 1, burst: 2 } })).toEqual({ anonymous: { rate: 1, burst: 2 } });
-    expect(() => parseAppLimitSettings({ token: { rate: 1, burst: 2 } })).toThrow(/unknown limit token/);
-    expect(() => parseAppLimitSettings({ app: { rate: -1, burst: 2 } })).toThrow(/positive rate/);
+  it("are checked: only the four app limits, each with a positive ratePerSecond and burst", () => {
+    expect(parseAppLimitSettings({ anonymous: { ratePerSecond: 1, burst: 2 } })).toEqual({ anonymous: { rate: 1, burst: 2 } });
+    expect(() => parseAppLimitSettings({ token: { ratePerSecond: 1, burst: 2 } })).toThrow(/unknown limit token/);
+    expect(() => parseAppLimitSettings({ app: { ratePerSecond: -1, burst: 2 } })).toThrow(/positive ratePerSecond/);
+    expect(() => parseAppLimitSettings({ app: { rate: 1, burst: 2 } })).toThrow(/positive ratePerSecond/);
     expect(() => parseAppLimitSettings([])).toThrow(/object/);
     expect(() => rateLimits('{"ceiling":{"admin":{"rate":1,"burst":1}}}')).toThrow(/ceiling: unknown limit admin/);
   });

@@ -23,7 +23,6 @@ import {
   type AppDataPurge,
   type AppDataStatus,
   type AppDescription,
-  type AppRateLimitSettings,
   type AppSuspension,
   type CanaryOptions,
   type CanaryRequest,
@@ -44,7 +43,7 @@ import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { CanaryEnd, PackageChunk, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
-import { checkWithinCeiling, describeAppLimits, parseAppLimitSettings, type StoredAppRateLimits } from "../ratelimit.js";
+import { checkWithinCeiling, describeAppLimits, parseAppLimitSettings, type AppLimitSettings, type StoredAppRateLimits } from "../ratelimit.js";
 import { zipEntries } from "./zip.js";
 import { largeOp } from "../largeops.js";
 import { zipStream, type ZipEntry } from "../infra/zip.js";
@@ -221,7 +220,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   /** An app's own rate limits or its ceiling: replaced (or cleared with null), then all of them as they apply. */
-  async function setRateLimits(tenantId: string, appId: string, part: "overrides" | "ceiling", value: AppRateLimitSettings | null): Promise<Response> {
+  async function setRateLimits(tenantId: string, appId: string, part: "overrides" | "ceiling", value: AppLimitSettings | null): Promise<Response> {
     const reg = registry(tenantId);
     if (part === "overrides" && value) {
       const stored = (await reg.rateLimitSettings(appId)) as StoredAppRateLimits | null;
