@@ -63,7 +63,7 @@ A manifest **asks**; the host **decides**. Resources, scopes for other apps, off
 | `auth.public` | path prefixes served without credentials, such as webhooks |
 | `limits` | `cpuMs`, `subrequests` asked per request; capped by the tenant |
 
-`rootstock check` validates the manifest against its JSON Schema and more. See [Identity and authorization](auth.md) for scopes and principals.
+`rootstock check` validates the manifest against its JSON Schema and more, and reads the worker's own source: an `env.X` that is no resource, secret or var warns (it would be undefined), and a `requireScope`/`hasScope` with a scope missing from `auth.scopes` is an error (no caller could have it). `rootstock check --against active` also compares your migrations with those of the deployed version. See [Identity and authorization](auth.md) for scopes and principals.
 
 ## 3. The worker
 

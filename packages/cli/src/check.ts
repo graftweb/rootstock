@@ -1,10 +1,11 @@
 /*
- * rootstock check: the manifest, the worker build and the migrations, without writing anything. With --against
- * (the package or source directory of the active deployment), applied migrations must be unchanged.
+ * rootstock check: the manifest, the worker build, the worker's use of env and scopes, and the migrations,
+ * without writing anything. With --against (the package or source directory of the active deployment, or the
+ * active deployment itself, downloaded), applied migrations must be unchanged.
  */
 import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { MANIFEST_FILE, listMigrations, validateManifest, type RootstockManifest } from "@graftweb/rootstock-protocol";
 import { build, migrationDirs, readManifest, readMigrations } from "./build.js";
 import { CliError, type Issue } from "./report.js";
@@ -41,6 +42,53 @@ export function lintMigration(path: string, sql: string): Issue[] {
   return issues;
 }
 
+/** Remove comments, keeping line breaks so that line numbers stay right. Strings stay: scopes are string literals. */
+function stripComments(code: string): string {
+  return code.replace(/\/\*[\s\S]*?\*\/|(?<![:"'`\\])\/\/[^\n]*/g, (m) => m.replace(/[^\n]/g, " "));
+}
+
+const ENV_MEMBER = /\benv\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|\benv\s*\[\s*(["'`])([^"'`\n]+)\2\s*\]/g;
+const SCOPE_CALL = /\b(requireScope|hasScope)\s*\(([^()]*)\)/g;
+const STRING = /(["'`])([^"'`\n]*)\1/g;
+
+/**
+ * What the worker's own source uses against what rootstock.json declares: env.X for a name that is not a
+ * resource, secret or var (it would be undefined), and requireScope/hasScope with a scope the app does not
+ * declare (no caller could ever have it). Only literal names are seen.
+ */
+export function scanSource(path: string, code: string, manifest: RootstockManifest): Issue[] {
+  const text = stripComments(code);
+  const declared = new Set(["RS", ...Object.keys(manifest.resources ?? {}), ...(manifest.secrets ?? []).map((s) => s.name), ...Object.keys(manifest.vars ?? {})]);
+  const scopes = new Set(Object.keys(manifest.auth?.scopes ?? {}));
+  const issues: Issue[] = [];
+  const line = (index: number) => path + ":" + text.slice(0, index).split("\n").length;
+  const seen = new Set<string>();
+  for (const m of text.matchAll(ENV_MEMBER)) {
+    const name = m[1] ?? m[3]!;
+    if (declared.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    issues.push({ severity: "warning", where: line(m.index), message: "env." + name + " is not a resource, secret or var in " + MANIFEST_FILE + "; it is undefined at run time" });
+  }
+  for (const m of text.matchAll(SCOPE_CALL)) {
+    for (const s of m[2]!.matchAll(STRING)) {
+      const scope = s[2]!;
+      if (scope === "*" || scopes.has(scope)) continue;
+      issues.push({ severity: "error", where: line(m.index), message: m[1] + "(\"" + scope + "\"): the scope is not declared in " + MANIFEST_FILE + "#/auth/scopes, so no caller can have it" });
+    }
+  }
+  return issues;
+}
+
+/** The manifest and migration files of a package. */
+function packageFiles(name: string, zip: Uint8Array): { manifest: RootstockManifest; files: Files } {
+  const files = readZip(zip);
+  const raw = files.get(MANIFEST_FILE);
+  if (!raw) throw new CliError(name + " has no " + MANIFEST_FILE);
+  const r = validateManifest(JSON.parse(new TextDecoder().decode(raw)));
+  if (!r.ok) throw new CliError(name + ": " + MANIFEST_FILE + " is invalid");
+  return { manifest: r.manifest, files };
+}
+
 /** Migration files of a package or a source directory. */
 async function loadFiles(path: string): Promise<{ manifest: RootstockManifest; files: Files }> {
   const abs = resolve(path);
@@ -49,12 +97,7 @@ async function loadFiles(path: string): Promise<{ manifest: RootstockManifest; f
     const { manifest } = await readManifest(abs);
     return { manifest, files: (await readMigrations(abs, manifest)).files };
   }
-  const files = readZip(await readFile(abs));
-  const raw = files.get(MANIFEST_FILE);
-  if (!raw) throw new CliError(path + " has no " + MANIFEST_FILE);
-  const r = validateManifest(JSON.parse(new TextDecoder().decode(raw)));
-  if (!r.ok) throw new CliError(path + ": " + MANIFEST_FILE + " is invalid");
-  return { manifest: r.manifest, files };
+  return packageFiles(path, await readFile(abs));
 }
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -82,8 +125,8 @@ export function compareMigrations(before: { manifest: RootstockManifest; files: 
 export interface CheckOptions {
   dir?: string;
   entry?: string;
-  /** The previous package (.rootstock) or source directory. */
-  against?: string;
+  /** The previous package (.rootstock) or source directory, or a downloaded package (name for messages, ZIP bytes). */
+  against?: string | { name: string; zip: Uint8Array };
 }
 
 export interface CheckResult {
@@ -96,6 +139,9 @@ export async function check(opts: CheckOptions = {}): Promise<CheckResult> {
   const dir = resolve(opts.dir ?? ".");
   const r = await build({ dir, write: false, ...(opts.entry ? { entry: opts.entry } : {}) });
   const issues = [...r.issues];
+  for (const source of r.sources) {
+    if (/\.(m?[jt]sx?|cjs|cts)$/.test(source)) issues.push(...scanSource(source, await readFile(join(dir, source), "utf8"), r.manifest));
+  }
   for (const d of migrationDirs(r.manifest)) {
     let migrations;
     try {
@@ -107,6 +153,9 @@ export async function check(opts: CheckOptions = {}): Promise<CheckResult> {
     for (const m of migrations) issues.push(...lintMigration(m.path, new TextDecoder().decode(r.files.get(m.path))));
     if (!migrations.length) issues.push({ severity: "warning", where: d, message: "has no migrations; the database starts empty" });
   }
-  if (opts.against) issues.push(...compareMigrations(await loadFiles(opts.against), { manifest: r.manifest, files: r.files }));
+  if (opts.against) {
+    const before = typeof opts.against === "string" ? await loadFiles(opts.against) : packageFiles(opts.against.name, opts.against.zip);
+    issues.push(...compareMigrations(before, { manifest: r.manifest, files: r.files }));
+  }
   return { manifest: r.manifest, digest: r.digest, issues };
 }

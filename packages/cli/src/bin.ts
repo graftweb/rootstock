@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { ADMIN_OPTIONS, adminTarget } from "./admin.js";
-import { build } from "./build.js";
-import { check } from "./check.js";
+import { ADMIN_OPTIONS, admin, adminClient, adminTarget } from "./admin.js";
+import { build, readManifest } from "./build.js";
+import { check, type CheckOptions } from "./check.js";
 import { deploy } from "./deploy.js";
 import { LOGS_USAGE, runLogs } from "./logs.js";
 import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
@@ -16,9 +16,11 @@ Commands:
       --out <file>          Output (default: <dir>/.rootstock/<id>-<version>.rootstock)
       --minify              Minify the bundle
       --no-sourcemap        Do not inline a source map
-  check [dir]             Validate rootstock.json, build the worker, lint migrations
+  check [dir]             Validate rootstock.json, build the worker, check its env and scopes, lint migrations
       --entry <file>
-      --against <pkg|dir>   The deployed package or source: applied migrations must be unchanged
+      --against <pkg|dir|active>
+                            The deployed package or source: applied migrations must be unchanged.
+                            "active" downloads the app's active deployment (needs --url and --key, as deploy)
       --strict              Fail on warnings too
   deploy [dir|file]       Upload a package and deploy it
       --url <url>           Gateway URL (env ROOTSTOCK_URL)
@@ -96,7 +98,14 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "check": {
-      const r = await check({ dir, ...entry, ...(v.against ? { against: v.against } : {}) });
+      let against: CheckOptions["against"] = v.against;
+      if (v.against === "active") {
+        const target = await adminTarget(v, "check --against active");
+        const appId = v.app ?? (await readManifest(dir)).manifest.id;
+        const pkg = await admin("download the active package of " + appId, target.url, (await adminClient(target)).getPackage(appId, "active"));
+        against = { name: appId + " (active, " + pkg.digest.slice(0, 12) + ")", zip: pkg.zip };
+      }
+      const r = await check({ dir, ...entry, ...(against ? { against } : {}) });
       const failed = r.issues.some((i) => i.severity === "error" || (v.strict && i.severity === "warning"));
       printIssues(r.issues, out);
       if (out.json) console.log(JSON.stringify({ ok: !failed, id: r.manifest.id, version: r.manifest.version, digest: r.digest, issues: r.issues }));

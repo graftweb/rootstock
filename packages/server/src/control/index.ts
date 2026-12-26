@@ -8,6 +8,7 @@ import {
   DEFAULT_MIGRATIONS,
   DIGEST_PATTERN,
   MANIFEST_FILE,
+  PACKAGE_MEDIA_TYPE,
   RootstockError,
   TENANT_ID_PATTERN,
   draftBase,
@@ -32,6 +33,10 @@ import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./brea
 import type { RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
 import { readZip } from "./zip.js";
+import { zipStream, type ZipEntry } from "../infra/zip.js";
+
+/** Response header of GET /packages/{digest|active}: the package's digest. */
+export const PACKAGE_DIGEST_HEADER = "Rootstock-Package-Digest";
 
 export { RegistryObject } from "./registry.js";
 export { BREAKER, breakerPolicy } from "./breaker.js";
@@ -290,6 +295,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
     if (route(/^\/packages\/[^/]+$/, "PUT")) return upload(request, tenantId, appId, rest.slice("/packages/".length));
+    if (route(/^\/packages\/[^/]+$/, "GET")) return download(tenantId, appId, rest.slice("/packages/".length));
     if (route("/deployments", "POST")) {
       const body = await json<DeployRequest>(request);
       if (typeof body.digest !== "string") throw new RootstockError("E_INVALID_REQUEST", "a deployment needs { digest }");
@@ -319,6 +325,27 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: allowFor(rest) } });
   }
 
+  /** GET /packages/{digest|active}: the package as a .rootstock ZIP; Rootstock-Package-Digest names it. */
+  async function download(tenantId: string, appId: string, which: string): Promise<Response> {
+    let digest = which;
+    if (which === "active") {
+      const p = await pointer(tenantId, appId, true);
+      if (!p) throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment");
+      digest = p.deployment.digest;
+    } else if (!DIGEST_PATTERN.test(which)) throw new RootstockError("E_INVALID_REQUEST", "a package is named by its digest (64 lowercase hex digits) or \"active\"");
+    const reg = registry(tenantId);
+    const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
+    // Another app's package is as absent as one never uploaded.
+    if (!pkg || (pkg.manifest.id !== appId && draftBase(pkg.manifest.id) !== appId)) throw new RootstockError("E_NOT_FOUND", "no package with this digest for this app", { digest });
+    const files = (await reg.packageFiles(digest)) as Record<string, Uint8Array>;
+    async function* entries(): AsyncIterable<ZipEntry> {
+      for (const name of Object.keys(files).sort()) yield { name, data: files[name]! };
+    }
+    return new Response(zipStream(entries(), new Date(pkg.createdAt)), {
+      headers: { "content-type": PACKAGE_MEDIA_TYPE, "content-disposition": `attachment; filename="${appId}-${pkg.manifest.version}.rootstock"`, [PACKAGE_DIGEST_HEADER]: digest },
+    });
+  }
+
   async function exists(tenantId: string, appId: string): Promise<boolean> {
     return (await registry(tenantId).known(appId)) as boolean;
   }
@@ -327,7 +354,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
 }
 
 function allowFor(rest: string): string {
-  if (rest.startsWith("/packages/")) return "PUT";
+  if (rest.startsWith("/packages/")) return "GET, PUT";
   if (rest === "/deployments") return "GET, POST";
   if (rest === "/describe") return "GET";
   if (rest === "/suspension") return "GET, DELETE";
