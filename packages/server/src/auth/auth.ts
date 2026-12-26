@@ -17,6 +17,7 @@ import {
 import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import type { Auth, AuthDeps, Target } from "../internal.js";
+import { createLimiter } from "../ratelimit.js";
 import { handleApi } from "./api.js";
 import { TenantKeys } from "./jwks.js";
 import { KeyRing } from "./keys.js";
@@ -169,7 +170,19 @@ export class AuthImpl implements Auth {
     return undefined;
   }
 
-  async admin(request: Request): Promise<{ tenantId: string }> {
+  private readonly admins = new WeakMap<Request, Promise<{ tenantId: string }>>();
+
+  /** The tenant of admin credentials. Verified once per request: an admin JWT's jti is single use. */
+  admin(request: Request): Promise<{ tenantId: string }> {
+    let verified = this.admins.get(request);
+    if (!verified) {
+      verified = this.verifyAdmin(request);
+      this.admins.set(request, verified);
+    }
+    return verified;
+  }
+
+  private async verifyAdmin(request: Request): Promise<{ tenantId: string }> {
     const token = bearer(request);
     if (!token) throw new RootstockError("E_UNAUTHENTICATED", "admin credentials are required");
     if (!isJwt(token)) {
@@ -449,6 +462,8 @@ export class AuthImpl implements Auth {
     const ctx = await state.context(sub, azp !== undefined ? [azp] : []);
     if (!ctx.tenant || ctx.tenant.issuer !== issuer) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
     await this.verifyHostJwt(jwt, ctx.tenant, state, "E_ASSERTION_INVALID");
+    // Counted once the assertion is verified, so that nobody else can use up a tenant's exchanges.
+    await createLimiter(this.env).token(tenantId);
     if (sub !== undefined && ctx.revokedBefore !== undefined && (p.iat as number) * 1000 < ctx.revokedBefore) throw new RootstockError("E_ASSERTION_INVALID", "revoked");
     const hostDelegated = p.via === undefined && azp === undefined && sub !== undefined;
     const via = (p.via as "graft" | "direct" | undefined) ?? "direct";

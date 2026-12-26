@@ -53,7 +53,11 @@ export class RootstockError extends Error {
     return { error: { code: this.code, message: this.message, hint: ERRORS[this.code].hint, detail: this.detail, requestId } };
   }
 
+  /** The error as a response; E_RATE_LIMITED with detail.retryAfter (seconds) also sets Retry-After. */
   toResponse(requestId?: string): Response {
-    return Response.json(this.toBody(requestId), { status: this.status });
+    const res = Response.json(this.toBody(requestId), { status: this.status });
+    const retryAfter = this.detail?.retryAfter;
+    if (this.code === "E_RATE_LIMITED" && typeof retryAfter === "number") res.headers.set("Retry-After", String(retryAfter));
+    return res;
   }
 }

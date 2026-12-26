@@ -92,7 +92,18 @@ beforeAll(async () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = "http://127.0.0.1:" + port;
   events = "http://127.0.0.1:" + (port + 1);
-  let config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir });
+  let config = workerdConfig({
+    port,
+    dataDir: dir,
+    url: base,
+    kek: btoa("k".repeat(32)),
+    adminKeys: "acme:" + ADMIN,
+    workerScript: script,
+    configDir: dir,
+    // Only requests that send this header have an address; the other tests send none.
+    clientIpHeader: "x-test-client",
+    rateLimits: JSON.stringify({ failure: { rate: 0.1, burst: 3 } }),
+  });
   // A test-only front door to the events entrypoint, as infra's schedulers would call it.
   config = config.replace(
     "  sockets = [",
@@ -131,6 +142,16 @@ describe("gateway, control and runtime on workerd", () => {
     const res = await fetch(base + "/v1/apps/com.acme.hello/deployments");
     expect(res.status).toBe(401);
     expect(res.headers.get("rootstock-request-id")).toBeTruthy();
+  });
+
+  it("refuses an address after repeated failed authentications, before checking credentials", async () => {
+    const from = (address: string, key: string) => fetch(base + "/v1/apps/com.acme.hello/deployments", { headers: { authorization: "Bearer " + key, "x-test-client": address } });
+    for (let i = 0; i < 3; i++) expect((await from("192.0.2.1", "wrong")).status).toBe(401);
+    const refused = await from("192.0.2.1", ADMIN);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get("retry-after")).toMatch(/^\d+$/);
+    expect(((await refused.json()) as { error: { detail: { limit: string } } }).error.detail.limit).toBe("failure");
+    expect((await from("192.0.2.2", ADMIN)).status).not.toBe(429);
   });
 
   it("uploads a package idempotently and checks its digest", async () => {

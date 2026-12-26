@@ -9,6 +9,7 @@ export type { PlatformEnv } from "./env.js";
 export { AuthObject } from "./auth/object.js";
 export { createAuth } from "./auth/index.js";
 export { RegistryObject } from "./control/index.js";
+export { RateLimitObject } from "./ratelimit-object.js";
 export { EgressEntrypoint, EventsEntrypoint, PlatformEntrypoint } from "./runtime/index.js";
 export { SqlObject, KvObject, AppStateObject, SqlBinding, KvBinding, BlobBinding, QueueBinding } from "./infra/index.js";
 export { createInfra, checkManifestInfra } from "./infra/index.js";

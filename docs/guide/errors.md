@@ -46,9 +46,9 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 |---|---|---|---|
 | `E_SQL` | 400 | A SQL statement failed; `detail.cause` has SQLite's message. | Fix the statement. |
 | `E_SQL_TX_UNSUPPORTED` | 400 | `BEGIN`, `COMMIT` or `SAVEPOINT` in a statement. | Put the statements in one `db.batch([...])`, which is atomic; use conditional updates for optimistic concurrency. |
-| `E_QUOTA` | 507 | A resource is over its quota. | Delete data, or the host raises the quota in its resource decision. |
+| `E_QUOTA` | 507 | A write would take a resource over its quota; a SQL write is rolled back. | Delete data (deleting works over the quota), or the host raises the quota in its resource decision. |
 | `E_EGRESS_DENIED` | 403 | `fetch()` to an origin the host did not grant. | List it in `egress` in `rootstock.json`; the host grants `net:<origin>`. |
-| `E_RATE_LIMITED` | 429 | Too many requests for the app or tenant. | Retry after `Retry-After`. |
+| `E_RATE_LIMITED` | 429 | Too many requests: `detail.limit` names the bucket (`app`, `anonymous`, `caller`, `anonymousCaller`, `token`, `admin`, `failure`). | Retry after `Retry-After` (also `detail.retryAfter`, seconds). |
 | `E_LIMIT_EXCEEDED` | 503 | The worker went over a time, memory or subrequest limit. | Do less per request; move work to a queue. |
 | `E_PAYLOAD_TOO_LARGE` | 413 | The request body is over the tenant's limit. | Upload large files in parts, or directly to a blob binding. |
 

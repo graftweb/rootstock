@@ -79,6 +79,16 @@ export default {
     if (path === "/sql/meta") return attempt(async () => (await env.DB.prepare("UPDATE items SET name = name WHERE 1").run()).meta.changes);
     if (path === "/sql/raw") return attempt(() => env.DB.prepare("SELECT 1 AS one, 'x' AS two").raw({ columnNames: true }));
     if (path === "/sql/bad") return attempt(() => env.DB.prepare("SELEC nothing").all());
+    if (path === "/sql/fill") {
+      // About 100 KB in one statement: over a quota set just above the database's size.
+      await env.DB.exec("CREATE TABLE IF NOT EXISTS fill (b BLOB)");
+      const outcome = await attempt(() =>
+        env.DB.prepare("INSERT INTO fill SELECT randomblob(1000) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 100) SELECT i FROM c)").run(),
+      );
+      const rows = await env.DB.prepare("SELECT count(*) AS n FROM fill").first<number>("n");
+      return json({ outcome: await outcome.json(), rows });
+    }
+    if (path === "/sql/free") return attempt(async () => (await env.DB.prepare("DELETE FROM fill").run()).meta.changes);
 
     // KV
     if (path.startsWith("/kv/")) {

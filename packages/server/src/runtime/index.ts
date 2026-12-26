@@ -19,6 +19,7 @@ import {
   type QueueEventResult,
 } from "@graftweb/rootstock-protocol";
 import { compose } from "../compose.js";
+import { createLimiter } from "../ratelimit.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
 import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
 import { consoleEntries, type NewLogEntry, type Observe } from "../observe/index.js";
@@ -212,6 +213,7 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       };
       const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: app.manifest }, options);
       served.entry.principal = principal.kind;
+      await createLimiter(this.env).app(props.tenantId, appId, principal);
       const forwarded = new Request(target, {
         method: request.method,
         headers: cleanHeaders(request.headers),

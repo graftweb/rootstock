@@ -35,6 +35,10 @@ export interface WorkerdConfigOptions {
   durableObjects?: DurableObjectBinding[];
   /** Let granted egress reach private addresses too (development against local services). Default false. */
   egressPrivate?: boolean;
+  /** The header a reverse proxy in front sets to the client's address (ROOTSTOCK_CLIENT_IP_HEADER). */
+  clientIpHeader?: string;
+  /** Overrides of the rate limits, JSON (ROOTSTOCK_RATE_LIMITS). */
+  rateLimits?: string;
 }
 
 /** Directories the config refers to; workerd does not start until they exist. */
@@ -68,6 +72,8 @@ export function workerdConfig(o: WorkerdConfigOptions): string {
     ...text("ROOTSTOCK_KEK", o.kek),
     ...text("ROOTSTOCK_ADMIN_KEYS", o.adminKeys),
     ...text("ROOTSTOCK_OPERATOR_KEY", o.operatorKey),
+    ...text("ROOTSTOCK_CLIENT_IP_HEADER", o.clientIpHeader),
+    ...text("ROOTSTOCK_RATE_LIMITS", o.rateLimits),
   ];
   const namespaces = objects.map(
     (b) => `(className = ${str(DURABLE_OBJECT_CLASSES[b])}, uniqueKey = ${str("rootstock-" + b.toLowerCase())}, enableSql = true)`,

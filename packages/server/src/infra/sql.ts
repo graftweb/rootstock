@@ -81,8 +81,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   query(query: SqlQuery, quota: number | null): Promise<Result<unknown>> {
     return capture(() => {
       const statement = checkSingle(query.sql);
-      this.checkQuota(statement, quota);
-      const result = this.run(query.sql, query.params ?? [], statement);
+      const result = this.withinQuota([statement], quota, () => this.run(query.sql, query.params ?? [], statement));
       return shape(query, result);
     });
   }
@@ -90,18 +89,21 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
     return capture(() => {
       const statements = queries.map((q) => checkSingle(q.sql));
-      for (const s of statements) this.checkQuota(s, quota);
       let index = 0;
       try {
-        return this.ctx.storage.transactionSync(() =>
-          queries.map((q, i) => {
+        return this.ctx.storage.transactionSync(() => {
+          const before = this.sql.databaseSize;
+          const results = queries.map((q, i) => {
             index = i;
             const { results, meta } = this.run(q.sql, q.params ?? [], statements[i]!);
             return { results, meta, success: true };
-          }),
-        );
+          });
+          index = -1;
+          this.checkGrowth(before, quota);
+          return results;
+        });
       } catch (error) {
-        if (error instanceof RootstockError) {
+        if (error instanceof RootstockError && index >= 0) {
           throw new RootstockError(error.code, error.message, { ...error.detail, index });
         }
         throw error;
@@ -112,17 +114,18 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   exec(text: string, quota: number | null): Promise<Result<{ count: number; durationMs: number }>> {
     return capture(() => {
       const statements = checkSql(text);
-      for (const s of statements) this.checkQuota(s, quota);
       const started = Date.now();
       const sql = executable(text);
       if (sql) {
-        try {
-          const cursor = this.sql.exec(sql);
-          cursor.toArray();
-          this.count(cursor.rowsRead, cursor.rowsWritten);
-        } catch (error) {
-          throw sqlError(error);
-        }
+        this.withinQuota(statements, quota, () => {
+          try {
+            const cursor = this.sql.exec(sql);
+            cursor.toArray();
+            this.count(cursor.rowsRead, cursor.rowsWritten);
+          } catch (error) {
+            throw sqlError(error);
+          }
+        });
       }
       return { count: statements.length, durationMs: Date.now() - started };
     });
@@ -218,9 +221,25 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     });
   }
 
-  private checkQuota(statement: Statement, quota: number | null): void {
-    if (statement.writes && quota !== null && this.sql.databaseSize >= quota) {
-      throw new RootstockError("E_QUOTA", "the database is over its quota", { bytes: this.sql.databaseSize, quota });
+  /**
+   * The quota is a hard limit: writes run in a transaction that is rolled back when it leaves the
+   * database larger than before and over its quota. Writes that do not grow it (a DELETE, an
+   * UPDATE in place) succeed even over the quota, so that an app can free space.
+   */
+  private withinQuota<T>(statements: Statement[], quota: number | null, fn: () => T): T {
+    if (quota === null || !statements.some((s) => s.writes)) return fn();
+    return this.ctx.storage.transactionSync(() => {
+      const before = this.sql.databaseSize;
+      const result = fn();
+      this.checkGrowth(before, quota);
+      return result;
+    });
+  }
+
+  private checkGrowth(before: number, quota: number | null): void {
+    const after = this.sql.databaseSize;
+    if (quota !== null && after > quota && after > before) {
+      throw new RootstockError("E_QUOTA", "the write would take the database over its quota; it was rolled back", { bytes: after, quota });
     }
   }
 
