@@ -56,7 +56,7 @@ export async function admin<T>(what: string, url: string, p: Promise<T>): Promis
       const issues: Issue[] = [];
       const list = (e.detail as { issues?: { path?: string; message?: string; severity?: string }[] } | undefined)?.issues;
       if (Array.isArray(list)) for (const i of list) issues.push({ severity: i.severity === "warning" ? "warning" : "error", where: MANIFEST_FILE + "#" + (i.path ?? ""), message: String(i.message) });
-      throw new CliError(what + ": " + (e.httpStatus ? e.httpStatus + " " : "") + e.code + " " + e.message + (e.requestId ? " (request " + e.requestId + ")" : ""), issues, e.hint);
+      throw new CliError(what + ": " + (e.httpStatus ? e.httpStatus + " " : "") + e.code + " " + e.message + (e.requestId ? " (request " + e.requestId + ")" : ""), issues, e.hint, e.code);
     }
     if (e instanceof TypeError) {
       throw new CliError(what + ": cannot reach " + url + ": " + ((e.cause as Error | undefined)?.message ?? e.message), [], "Is Rootstock running? Start one with rootstock serve.");
