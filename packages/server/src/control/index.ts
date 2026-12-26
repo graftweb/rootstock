@@ -16,7 +16,8 @@ import {
   draftBase,
   isAppId,
   listMigrations,
-  packageDigest,
+  packageDigestOfHashes,
+  sha256Hex,
   schemaVersion,
   validateManifest,
   type AppDataPurge,
@@ -39,9 +40,10 @@ import {
 import type { PlatformEnv } from "../env.js";
 import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
-import type { CanaryEnd, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
+import type { CanaryEnd, PackageChunk, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
-import { readZip } from "./zip.js";
+import { zipEntries } from "./zip.js";
+import { largeOp } from "../largeops.js";
 import { zipStream, type ZipEntry } from "../infra/zip.js";
 
 /** Response header of GET /packages/{digest|active}: the package's digest. */
@@ -52,6 +54,10 @@ export { BREAKER, breakerPolicy } from "./breaker.js";
 
 /** Upload limits. */
 export const PACKAGE_LIMITS = { maxUploadBytes: 10 << 20, maxEntries: 1000, maxBytes: 50 << 20 };
+/** Package files are stored in rows of at most this many bytes (SQLite rows hold at most 2 MB). */
+const PACKAGE_CHUNK = 1 << 20;
+/** Unpacked bytes sent to the registry per call while an upload is read. */
+const STAGE_BATCH_BYTES = 4 << 20;
 /** How long an isolate trusts its copy of an active pointer: the switch window. */
 export const POINTER_TTL_MS = 1000;
 /** Files the loader gets as modules. */
@@ -221,38 +227,67 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       checkOwner(existing.manifest, appId);
       return Response.json(describePackage(existing), { status: 200 });
     }
-    const body = await readLimited(request, PACKAGE_LIMITS.maxUploadBytes);
-    const files = await readZip(body, PACKAGE_LIMITS);
-    let actual: string;
-    try {
-      actual = await packageDigest(files);
-    } catch (e) {
-      throw new RootstockError("E_PACKAGE_INVALID", (e as Error).message);
-    }
-    if (actual !== digest) throw new RootstockError("E_PACKAGE_INVALID", "the digest does not match the package's files", { expected: digest, actual });
-    for (const [path, data] of files) {
-      if (path.startsWith(RESERVED_PREFIX)) throw new RootstockError("E_PACKAGE_INVALID", "paths under " + RESERVED_PREFIX + " are reserved for the platform", { path });
-      if (path.endsWith(".json") && path !== MANIFEST_FILE) {
-        try {
-          JSON.parse(new TextDecoder().decode(data));
-        } catch {
-          throw new RootstockError("E_PACKAGE_INVALID", path + " is not valid JSON", { path });
-        }
-      }
-    }
-    const manifest = parseManifest(files);
-    checkOwner(manifest, appId);
-    const main = manifest.main ?? DEFAULT_MAIN;
-    if (!files.has(main)) throw new RootstockError("E_PACKAGE_INVALID", "the entry module " + main + " is not in the package");
-    for (const [binding, dir] of sqlBindings(manifest)) {
+    // Only the ZIP and one unpacked file at a time are in memory; files go to the registry in batches as they are unpacked.
+    return largeOp(env, async () => {
+      const body = await readLimited(request, PACKAGE_LIMITS.maxUploadBytes);
+      const upload = crypto.randomUUID();
+      const hashes: [string, string][] = [];
+      let manifestFile: Uint8Array | undefined;
+      let size = 0;
+      let batch: PackageChunk[] = [];
+      let batchBytes = 0;
+      const flush = async () => {
+        if (batch.length) await reg.stagePackageFiles(upload, batch);
+        batch = [];
+        batchBytes = 0;
+      };
       try {
-        listMigrations(files.keys(), dir);
+        for await (const [path, data] of zipEntries(body, PACKAGE_LIMITS)) {
+          if (path.startsWith(RESERVED_PREFIX)) throw new RootstockError("E_PACKAGE_INVALID", "paths under " + RESERVED_PREFIX + " are reserved for the platform", { path });
+          if (path.endsWith(".json") && path !== MANIFEST_FILE) {
+            try {
+              JSON.parse(new TextDecoder().decode(data));
+            } catch {
+              throw new RootstockError("E_PACKAGE_INVALID", path + " is not valid JSON", { path });
+            }
+          }
+          if (path === MANIFEST_FILE) manifestFile = data;
+          hashes.push([path, await sha256Hex(data)]);
+          size += data.byteLength;
+          for (let i = 0, chunk = 0; i < data.byteLength || chunk === 0; i += PACKAGE_CHUNK, chunk++) {
+            const part = data.subarray(i, i + PACKAGE_CHUNK);
+            batch.push({ path, chunk, data: part });
+            batchBytes += part.byteLength;
+            if (batchBytes >= STAGE_BATCH_BYTES) await flush();
+          }
+        }
+        let actual: string;
+        try {
+          actual = await packageDigestOfHashes(hashes);
+        } catch (e) {
+          throw new RootstockError("E_PACKAGE_INVALID", (e as Error).message);
+        }
+        if (actual !== digest) throw new RootstockError("E_PACKAGE_INVALID", "the digest does not match the package's files", { expected: digest, actual });
+        const paths = new Set(hashes.map(([path]) => path));
+        const manifest = parseManifest(manifestFile ? new Map([[MANIFEST_FILE, manifestFile]]) : new Map());
+        checkOwner(manifest, appId);
+        const main = manifest.main ?? DEFAULT_MAIN;
+        if (!paths.has(main)) throw new RootstockError("E_PACKAGE_INVALID", "the entry module " + main + " is not in the package");
+        for (const [binding, dir] of sqlBindings(manifest)) {
+          try {
+            listMigrations(paths, dir);
+          } catch (e) {
+            throw new RootstockError("E_PACKAGE_INVALID", (e as Error).message, { binding });
+          }
+        }
+        await flush();
+        const stored = (await reg.commitPackage(upload, digest, manifest, size)) as StoredPackage;
+        return Response.json(describePackage(stored), { status: 201 });
       } catch (e) {
-        throw new RootstockError("E_PACKAGE_INVALID", (e as Error).message, { binding });
+        await reg.abortPackage(upload).catch(() => {});
+        throw e;
       }
-    }
-    const stored = (await reg.putPackage(digest, manifest, [...files])) as StoredPackage;
-    return Response.json(describePackage(stored), { status: 201 });
+    });
   }
 
   /**

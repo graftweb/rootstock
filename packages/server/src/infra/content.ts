@@ -1,5 +1,6 @@
 import { RootstockError } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { largeOp } from "../largeops.js";
 
 /*
  * Blob contents in BLOBS: an R2 bucket on Cloudflare, a writable disk service on workerd. Objects
@@ -11,8 +12,11 @@ import type { PlatformEnv } from "../env.js";
 
 /** Largest object accepted. */
 export const MAX_BLOB_BYTES = 5 * 1024 * 1024 * 1024;
-/** R2 needs a known length; a stream without one is buffered up to this size. */
-export const MAX_UNSIZED_STREAM_BYTES = 32 * 1024 * 1024;
+/**
+ * R2 needs a known length: a stream without one is written as a multipart upload in parts of this
+ * size (R2's smallest but for the last), so only one part is in memory at a time.
+ */
+export const UNSIZED_PART_BYTES = 5 * 1024 * 1024;
 
 export interface ContentStore {
   /** Store a content; resolves to its size. */
@@ -49,11 +53,11 @@ function isR2(blobs: PlatformEnv["BLOBS"]): blobs is R2Bucket {
   return typeof (blobs as Fetcher).fetch !== "function";
 }
 
-export function contentStore(env: Pick<PlatformEnv, "BLOBS">): ContentStore {
-  return isR2(env.BLOBS) ? r2Store(env.BLOBS) : diskStore(env.BLOBS);
+export function contentStore(env: Pick<PlatformEnv, "BLOBS" | "ROOTSTOCK_LARGE_OPS">): ContentStore {
+  return isR2(env.BLOBS) ? r2Store(env.BLOBS, env) : diskStore(env.BLOBS);
 }
 
-function r2Store(bucket: R2Bucket): ContentStore {
+function r2Store(bucket: R2Bucket, env: Pick<PlatformEnv, "ROOTSTOCK_LARGE_OPS">): ContentStore {
   return {
     async put(id, body, length) {
       let value: ReadableStream | ArrayBuffer = body;
@@ -63,7 +67,7 @@ function r2Store(bucket: R2Bucket): ContentStore {
           void body.pipeTo(fixed.writable).catch(() => {});
           value = fixed.readable;
         } else {
-          value = await collect(body, MAX_UNSIZED_STREAM_BYTES);
+          return largeOp(env, () => putInParts(bucket, contentPath(id), body));
         }
       }
       const object = await bucket.put(contentPath(id), value);
@@ -131,25 +135,65 @@ export function tooLarge(): RootstockError {
   return new RootstockError("E_PAYLOAD_TOO_LARGE", `a blob is at most ${MAX_BLOB_BYTES} bytes`, { maxBytes: MAX_BLOB_BYTES });
 }
 
-async function collect(stream: ReadableStream<Uint8Array>, max: number): Promise<ArrayBuffer> {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > max) {
-      await reader.cancel();
-      throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a stream without a length is at most ${max} bytes; pass the size or a Blob`, { maxBytes: max });
+/** Write a stream of unknown length to R2: one put when it fits in a part, a multipart upload otherwise. */
+async function putInParts(bucket: R2Bucket, key: string, stream: ReadableStream<Uint8Array>): Promise<number> {
+  const parts = new PartReader(stream);
+  let part = await parts.next();
+  if (part.last) {
+    const object = await bucket.put(key, part.data);
+    if (!object) throw new RootstockError("E_INTERNAL", "blob store write failed");
+    return object.size;
+  }
+  const upload = await bucket.createMultipartUpload(key);
+  try {
+    const uploaded: R2UploadedPart[] = [];
+    let size = 0;
+    for (;;) {
+      size += part.data.byteLength;
+      if (size > MAX_BLOB_BYTES) throw tooLarge();
+      // The stream can end right at a part's end: the next part is then empty, and is not sent.
+      if (part.data.byteLength > 0 || uploaded.length === 0) uploaded.push(await upload.uploadPart(uploaded.length + 1, part.data));
+      if (part.last) break;
+      part = await parts.next();
     }
-    chunks.push(value);
+    await upload.complete(uploaded);
+    return size;
+  } catch (e) {
+    await parts.cancel();
+    await upload.abort().catch(() => {});
+    throw e;
   }
-  const out = new Uint8Array(size);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
+}
+
+/** A stream cut into parts of exactly UNSIZED_PART_BYTES; the last one can be shorter (or empty). */
+class PartReader {
+  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  private rest: Uint8Array | undefined;
+  private done = false;
+
+  constructor(stream: ReadableStream<Uint8Array>) {
+    this.reader = stream.getReader();
   }
-  return out.buffer;
+
+  async next(): Promise<{ data: Uint8Array; last: boolean }> {
+    const out = new Uint8Array(UNSIZED_PART_BYTES);
+    let n = 0;
+    for (;;) {
+      if (this.rest) {
+        const take = Math.min(this.rest.byteLength, UNSIZED_PART_BYTES - n);
+        out.set(this.rest.subarray(0, take), n);
+        n += take;
+        this.rest = take < this.rest.byteLength ? this.rest.subarray(take) : undefined;
+      }
+      if (n === UNSIZED_PART_BYTES) return { data: out, last: false };
+      if (this.done) return { data: out.subarray(0, n), last: true };
+      const { done, value } = await this.reader.read();
+      if (done) this.done = true;
+      else this.rest = value;
+    }
+  }
+
+  async cancel(): Promise<void> {
+    await this.reader.cancel().catch(() => {});
+  }
 }

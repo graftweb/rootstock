@@ -19,6 +19,38 @@ const invalid = (message: string, detail?: Record<string, unknown>) => new Roots
 
 /** The files of a ZIP archive, by path. Throws E_PACKAGE_INVALID on anything it cannot read. */
 export async function readZip(data: Uint8Array, limits: ZipLimits): Promise<Map<string, Uint8Array>> {
+  const files = new Map<string, Uint8Array>();
+  for await (const [name, content] of zipEntries(data, limits)) files.set(name, content);
+  return files;
+}
+
+interface Entry {
+  name: string;
+  method: number;
+  crc: number;
+  size: number;
+  start: number;
+  compressedSize: number;
+}
+
+/**
+ * The files of a ZIP archive, one at a time, so that only one is unpacked in memory. The whole
+ * central directory is checked (limits, names, bounds) before the first file is unpacked.
+ */
+export async function* zipEntries(data: Uint8Array, limits: ZipLimits): AsyncGenerator<[path: string, content: Uint8Array]> {
+  for (const e of centralDirectory(data, limits)) {
+    const raw = data.subarray(e.start, e.start + e.compressedSize);
+    let content: Uint8Array;
+    if (e.method === 0) content = raw.slice();
+    else if (e.method === 8) content = await inflate(raw, e.size, e.name);
+    else throw invalid("unsupported ZIP compression method " + e.method, { path: e.name });
+    if (content.byteLength !== e.size) throw invalid("ZIP entry size mismatch", { path: e.name });
+    if (crc32(content) !== e.crc) throw invalid("ZIP entry checksum mismatch", { path: e.name });
+    yield [e.name, content];
+  }
+}
+
+function centralDirectory(data: Uint8Array, limits: ZipLimits): Entry[] {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const u16 = (o: number) => view.getUint16(o, true);
   const u32 = (o: number) => view.getUint32(o, true);
@@ -41,7 +73,8 @@ export async function readZip(data: Uint8Array, limits: ZipLimits): Promise<Map<
   if (cdOffset + cdSize > eocd) throw invalid("corrupt ZIP central directory");
 
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  const files = new Map<string, Uint8Array>();
+  const entries: Entry[] = [];
+  const names = new Set<string>();
   let total = 0;
   let o = cdOffset;
   for (let i = 0; i < count; i++) {
@@ -64,23 +97,17 @@ export async function readZip(data: Uint8Array, limits: ZipLimits): Promise<Map<
     o += 46 + nameLength + extraLength + commentLength;
     if (name.endsWith("/")) continue;
     if (flags & 0x1) throw invalid("encrypted ZIP entries are not supported", { path: name });
-    if (files.has(name)) throw invalid("duplicate path in the package", { path: name });
+    if (names.has(name)) throw invalid("duplicate path in the package", { path: name });
+    names.add(name);
     total += size;
     if (total > limits.maxBytes) throw invalid("the package is too large when unpacked", { maxBytes: limits.maxBytes });
 
     if (localOffset + 30 > data.byteLength || u32(localOffset) !== LOCAL) throw invalid("corrupt ZIP entry", { path: name });
     const start = localOffset + 30 + u16(localOffset + 26) + u16(localOffset + 28);
     if (start + compressedSize > data.byteLength) throw invalid("corrupt ZIP entry", { path: name });
-    const raw = data.subarray(start, start + compressedSize);
-    let content: Uint8Array;
-    if (method === 0) content = raw.slice();
-    else if (method === 8) content = await inflate(raw, size, name);
-    else throw invalid("unsupported ZIP compression method " + method, { path: name });
-    if (content.byteLength !== size) throw invalid("ZIP entry size mismatch", { path: name });
-    if (crc32(content) !== crc) throw invalid("ZIP entry checksum mismatch", { path: name });
-    files.set(name, content);
+    entries.push({ name, method, crc, size, start, compressedSize });
   }
-  return files;
+  return entries;
 }
 
 async function inflate(raw: Uint8Array, size: number, path: string): Promise<Uint8Array> {

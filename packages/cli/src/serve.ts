@@ -49,6 +49,7 @@ interface WorkerdOptions {
   inflightLog?: boolean;
   breaker?: string;
   appOrigin?: string;
+  largeOps?: number;
 }
 interface ServerWorkerd {
   workerdConfig(opts: WorkerdOptions): string;
@@ -139,6 +140,7 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
   if (process.env.ROOTSTOCK_CLIENT_IP_HEADER) opts.clientIpHeader = process.env.ROOTSTOCK_CLIENT_IP_HEADER;
   if (process.env.ROOTSTOCK_RATE_LIMITS) opts.rateLimits = process.env.ROOTSTOCK_RATE_LIMITS;
   if (process.env.ROOTSTOCK_BREAKER) opts.breaker = process.env.ROOTSTOCK_BREAKER;
+  if (process.env.ROOTSTOCK_LARGE_OPS) opts.largeOps = Number(process.env.ROOTSTOCK_LARGE_OPS);
   if (o.appOrigin) opts.appOrigin = o.appOrigin;
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const configFile = join(dataDir, "workerd.capnp");

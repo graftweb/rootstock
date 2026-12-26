@@ -22,6 +22,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 | `ROOTSTOCK_RATE_LIMITS` | overrides of the rate limits, JSON: `{ "app": { "rate": 100, "burst": 200 } }`; the names and defaults are in [docs/design](../design/README.md) §8.1 |
 | `ROOTSTOCK_AUTH_CACHE_MS` | how long the gateway reuses what it read of a tenant's grants, consents, revocations and policy, in milliseconds. Default 2000; `0` reads them on every request. It bounds how long a revocation takes to reach every isolate |
 | `ROOTSTOCK_RETENTION_DAYS` | days an uninstalled app's data is kept before it is purged; default 30, `0` keeps it until you delete it (`serve --retention-days`) |
+| `ROOTSTOCK_LARGE_OPS` | package uploads and blob streams of unknown length (on Cloudflare) at a time per isolate, the operations that hold megabytes in memory. Default 2; the others wait their turn |
 
 On Cloudflare the same variables are the worker's vars and secrets; see `packages/server/wrangler.jsonc`.
 

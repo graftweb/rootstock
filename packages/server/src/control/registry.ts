@@ -54,8 +54,10 @@ export interface AuditQuery {
   action?: string;
 }
 
-/** SQLite rows hold at most 2 MB; package files are stored in chunks of this size. */
-const CHUNK = 1 << 20;
+/** package_files rows of an upload not yet committed have this prefix and the upload's id as digest. */
+const STAGED = "upload:";
+/** An upload staged this long without being committed is dropped. */
+const STALE_UPLOAD_MS = 60 * 60 * 1000;
 /** A deployment stuck in pending, migrating, checking or activating this long no longer blocks the next one (a canary blocks until it ends). */
 export const STALE_DEPLOYMENT_MS = 15 * 60 * 1000;
 /** A purge that started this long ago and did not finish no longer blocks deployments. */
@@ -66,6 +68,13 @@ const PURGE_RETRY_MS = 5 * 60 * 1000;
 const DELETE_BATCH = 10;
 
 type OwnResource = AppDataPurge["resources"][number];
+
+/** One row of a package file: files are split into chunks, numbered from 0, so that no row is over 2 MB. */
+export interface PackageChunk {
+  path: string;
+  chunk: number;
+  data: Uint8Array;
+}
 
 export interface StoredPackage {
   digest: string;
@@ -139,6 +148,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS packages (digest TEXT PRIMARY KEY, manifest TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS package_files (digest TEXT NOT NULL, path TEXT NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (digest, path, chunk));
+      CREATE TABLE IF NOT EXISTS package_uploads (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS apps (app_id TEXT PRIMARY KEY, active TEXT, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS deployments (
         id TEXT PRIMARY KEY, app_id TEXT NOT NULL, digest TEXT NOT NULL, version TEXT NOT NULL,
@@ -222,21 +232,42 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return row ? toPackage(row) : null;
   }
 
-  /** Idempotent: a digest already stored is left as it is. */
-  putPackage(digest: string, manifest: RootstockManifest, files: [string, Uint8Array][]): StoredPackage {
-    const existing = this.hasPackage(digest);
-    if (existing) return existing;
-    const size = files.reduce((n, [, data]) => n + data.byteLength, 0);
-    const createdAt = Date.now();
+  /**
+   * An upload's files arrive in batches, unpacked one at a time, and are staged under the upload's
+   * id until commitPackage. Uploads neither committed nor aborted within the hour are dropped here.
+   */
+  stagePackageFiles(upload: string, chunks: PackageChunk[]): void {
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("INSERT INTO packages (digest, manifest, size, created_at) VALUES (?, ?, ?, ?)", digest, JSON.stringify(manifest), size, createdAt);
-      for (const [path, data] of files) {
-        for (let i = 0, chunk = 0; i < data.byteLength || chunk === 0; i += CHUNK, chunk++) {
-          this.sql.exec("INSERT INTO package_files (digest, path, chunk, data) VALUES (?, ?, ?, ?)", digest, path, chunk, data.slice(i, i + CHUNK));
-        }
-      }
+      const now = Date.now();
+      for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM package_uploads WHERE created_at < ?", now - STALE_UPLOAD_MS).toArray()) this.dropUpload(id);
+      this.sql.exec("INSERT INTO package_uploads (id, created_at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING", upload, now);
+      for (const c of chunks) this.sql.exec("INSERT INTO package_files (digest, path, chunk, data) VALUES (?, ?, ?, ?)", STAGED + upload, c.path, c.chunk, c.data);
     });
-    return { digest, manifest, size, createdAt };
+  }
+
+  /** Store a staged upload as the package with this digest. Idempotent: a digest already stored is left as it is. */
+  commitPackage(upload: string, digest: string, manifest: RootstockManifest, size: number): StoredPackage {
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.hasPackage(digest);
+      if (existing) {
+        this.dropUpload(upload);
+        return existing;
+      }
+      const createdAt = Date.now();
+      this.sql.exec("INSERT INTO packages (digest, manifest, size, created_at) VALUES (?, ?, ?, ?)", digest, JSON.stringify(manifest), size, createdAt);
+      this.sql.exec("UPDATE package_files SET digest = ? WHERE digest = ?", digest, STAGED + upload);
+      this.sql.exec("DELETE FROM package_uploads WHERE id = ?", upload);
+      return { digest, manifest, size, createdAt };
+    });
+  }
+
+  abortPackage(upload: string): void {
+    this.ctx.storage.transactionSync(() => this.dropUpload(upload));
+  }
+
+  private dropUpload(upload: string): void {
+    this.sql.exec("DELETE FROM package_files WHERE digest = ?", STAGED + upload);
+    this.sql.exec("DELETE FROM package_uploads WHERE id = ?", upload);
   }
 
   /** The files of a package whose paths pass the filter (all when no prefixes are given). */

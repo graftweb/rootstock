@@ -51,6 +51,8 @@ export interface WorkerdConfigOptions {
   breaker?: string;
   /** App origins: a template such as "https://{key}.rsapps.example" (ROOTSTOCK_APP_ORIGIN). */
   appOrigin?: string;
+  /** Large operations at a time per isolate (ROOTSTOCK_LARGE_OPS). Default 2. */
+  largeOps?: number;
 }
 
 /** Directories the config refers to; workerd does not start until they exist. */
@@ -91,6 +93,7 @@ export function workerdConfig(o: WorkerdConfigOptions): string {
     ...text("ROOTSTOCK_AUTH_CACHE_MS", o.authCacheMs === undefined ? undefined : String(o.authCacheMs)),
     ...text("ROOTSTOCK_APP_ORIGIN", o.appOrigin),
     ...text("ROOTSTOCK_RETENTION_DAYS", o.retentionDays),
+    ...text("ROOTSTOCK_LARGE_OPS", o.largeOps === undefined ? undefined : String(o.largeOps)),
   ];
   const namespaces = objects.map(
     (b) => `(className = ${str(DURABLE_OBJECT_CLASSES[b])}, uniqueKey = ${str("rootstock-" + b.toLowerCase())}, enableSql = true)`,
