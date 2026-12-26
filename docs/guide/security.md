@@ -25,7 +25,7 @@ The host backend is trusted with its tenant: it is the administrator, the source
 
 - Host assertions are short (five minutes at most), single use (`jti`) and signed with the tenant's registered keys (Ed25519 or P-256 only; no shared secrets, no `alg: none`).
 - Rootstock's tokens are signed with its own Ed25519 keys, published at `/.well-known/jwks.json`, and valid for one app of one tenant for five minutes. There are no refresh tokens: offline access lives in Rootstock as a consent, not in app code.
-- Admin credentials are a fresh `private_key_jwt` per call, or a static key (`ROOTSTOCK_ADMIN_KEYS`) compared in constant time. Prefer `private_key_jwt` outside development; a static key does not expire.
+- Admin credentials are a fresh `private_key_jwt` per call, or a static key (`ROOTSTOCK_ADMIN_KEYS`) compared in constant time. A static key opens the admin API (`/v1`) only, never an app's paths, and may carry an expiry (`tenant:key:2027-01-01`). Prefer `private_key_jwt` outside development.
 - A client's source app is as trustworthy as whoever signed it: Graft's router (`via: "graft"`), or the host's own declaration (`via: "direct"`). See [Identity and authorization](auth.md#sources-who-vouches-for-the-app).
 
 ## What the host must get right
@@ -33,7 +33,7 @@ The host backend is trusted with its tenant: it is the administrator, the source
 - **Take `azp` from Graft's `ctx.caller`, never from an app's arguments.** `rootstockProxy` does; a hand-written proxy must too.
 - **An app may only narrow its token.** A scope an app asks for goes into the exchange's `scope` (`narrow` in `createTokenClient`), never into the assertion's ceiling.
 - **The ceiling is the host's statement of what the user may do.** Rootstock cannot check it. `"*"` means the host trusts the app's grant alone.
-- **Keep the signing key in a secret store or KMS**, and the operator key and KEK out of the repository. Rotate a leaked key by removing it from the JWKS, then `revokeUser` for anything it may have signed.
+- **Keep the signing key in a secret store or KMS**, and the operator key and KEK out of the repository. Rotate a leaked key by removing it from the JWKS, then `revokeUser` for anything it may have signed; [Key rotation and revocation](keys.md) has the steps.
 - **Validate inputs in your own backend** for calls from apps (`env.RS.host()`): `createHostVerifier` proves who calls, not that the arguments are sane.
 
 ## What an app must get right
@@ -52,5 +52,6 @@ The host backend is trusted with its tenant: it is the administrator, the source
 - **Rate limits per caller are per isolate**: an app's total, its anonymous total and a tenant's token exchanges and admin calls are counted globally, but the share of one caller (a user, an app, an address) and failed authentications per address are counted in each isolate. On Cloudflare a caller whose requests reach several isolates can get more than its share, never more than the app's total. Behind a reverse proxy, set `ROOTSTOCK_CLIENT_IP_HEADER` to the header it sets, or nothing is limited per address.
 - **Revocation timing**: consents and user revocations are read on every request; a changed grant reaches bindings and egress within seconds (each isolate caches an app's permissions for up to 5 s); a key removed from a `jwksUri` keeps working until the five-minute cache expires.
 - **`ROOTSTOCK_URL` is the token issuer**: access tokens carry it as `iss` and admin JWTs as `aud`. Changing it invalidates every token issued so far, and hosts must sign admin JWTs for the new URL.
-- **A static admin key never expires** and acts for its tenant everywhere, including app paths.
+- **A static admin key without an expiry never expires.** Give each one an expiry, or use `private_key_jwt`.
+- **`ROOTSTOCK_KEK` cannot be rotated in place**: secrets and signing keys sealed with it cannot be opened with another.
 - **Origin of front ends**: Rootstock cannot tell a front end's origin; a token taken from a browser is usable by whoever holds it until it expires. Graft's proxy keeps tokens out of apps altogether.

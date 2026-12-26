@@ -19,7 +19,8 @@ const BLOCKED_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa"];
 /** Whether a URL's host is one egress never reaches, whatever the grant says. */
 export function isBlockedHost(url: URL): boolean {
   if (url.protocol !== "https:" && url.protocol !== "http:") return true;
-  const host = url.hostname.toLowerCase();
+  // A fully qualified name ("localhost.") is the same host as without its root dot.
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (host === "localhost" || BLOCKED_SUFFIXES.some((s) => host.endsWith(s))) return true;
   if (host.startsWith("[")) return isBlockedIPv6(host.slice(1, -1));
   const v4 = parseIPv4(host);
@@ -70,8 +71,14 @@ function isBlockedIPv6(addr: string): boolean {
   const zeroHead = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0;
   // ::, ::1, IPv4-compatible ::a.b.c.d and IPv4-mapped ::ffff:a.b.c.d
   if (zeroHead && (g5 === 0 || g5 === 0xffff)) return g5 === 0 && g6 === 0 ? true : isBlockedIPv4(v4Of(g6, g7));
+  // IPv4-translated ::ffff:0:a.b.c.d (RFC 2765)
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return isBlockedIPv4(v4Of(g6, g7));
   // NAT64 64:ff9b::/96 and 6to4 2002::/16 carry an IPv4 address.
   if (g0 === 0x64 && g1 === 0xff9b && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return isBlockedIPv4(v4Of(g6, g7));
   if (g0 === 0x2002) return isBlockedIPv4(v4Of(g1, g2));
+  // Local-use NAT64 64:ff9b:1::/48, discard 100::/64, Teredo 2001::/32 and documentation 2001:db8::/32.
+  if (g0 === 0x64 && g1 === 0xff9b && g2 === 1) return true;
+  if (g0 === 0x100 && g1 === 0 && g2 === 0 && g3 === 0) return true;
+  if (g0 === 0x2001 && (g1 === 0 || g1 === 0xdb8)) return true;
   return (g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xff00) === 0xff00;
 }

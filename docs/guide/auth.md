@@ -6,7 +6,7 @@ Rootstock keeps no accounts. The host backend is the only source of identity: it
 
 | `kind` | Who | `appId` | `userId` | Scopes |
 |---|---|---|---|---|
-| `host` | the host backend, with admin credentials | — | — | `["*"]` |
+| `host` | the host backend, with an admin JWT | — | — | `["*"]` |
 | `app` | an app's backend with its own permissions: cron, queues, `env.RS.app(x, { as: "app" })` | the acting app | — | its grant's `appPermissions` on the target |
 | `user-delegated` | a backend acting for a user: the host backend (with a token for the user), or an app's backend (propagating a user's request, or `env.RS.asUser`) | the acting app; none for the host backend | the user | see below |
 | `client` | a front end with a token: the app's own front end, another app's, the host page's | the source app, if any | the user; none for an anonymous client | see below |

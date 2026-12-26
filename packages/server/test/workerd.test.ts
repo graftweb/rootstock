@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { packageDigest } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
+import { hostCredentials } from "./helpers/host-jwt.js";
 import { storedZip } from "./helpers/zip.js";
 
 const ADMIN = "test-admin-key";
@@ -82,6 +83,10 @@ async function pkg(version: string, extra: Record<string, string> = {}) {
 const admin = (path: string, init: RequestInit = {}) =>
   fetch(base + path, { ...init, headers: { authorization: "Bearer " + ADMIN, "content-type": "application/json", ...(init.headers as Record<string, string>) } });
 
+let hostAuth: () => Promise<Record<string, string>>;
+/** A request to an app as the host: a fresh admin JWT each time. */
+const asHost = async (path: string, init: RequestInit = {}) => fetch(base + path, { ...init, headers: { ...(init.headers as Record<string, string>), ...(await hostAuth()) } });
+
 async function upload(version: string) {
   const p = await pkg(version);
   const res = await admin("/v1/apps/com.acme.hello/packages/" + p.digest, { method: "PUT", body: p.zip, headers: { "content-type": "application/vnd.rootstock.package+zip" } });
@@ -128,11 +133,8 @@ beforeAll(async () => {
   const workerd = "workerd";
   const bin = ((await import(workerd)) as { default: string }).default;
   child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "inherit", "inherit"] });
-  for (let i = 0; i < 100; i++) {
-    if (await fetch(base + "/").then((r) => r.ok, () => false)) return;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error("workerd did not start");
+  for (let i = 0; i < 100 && !(await fetch(base + "/").then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  hostAuth = await hostCredentials(base, OPERATOR, "acme");
 }, 30_000);
 
 afterAll(async () => {
@@ -172,7 +174,7 @@ describe("gateway, control and runtime on workerd", () => {
   });
 
   it("answers 404 for an app that was never deployed", async () => {
-    const res = await fetch(base + "/acme/com.acme.hello/whoami", { headers: { authorization: "Bearer " + ADMIN } });
+    const res = await asHost("/acme/com.acme.hello/whoami");
     expect(res.status).toBe(404);
     expect((await fetch(base + "/nobody/com.acme.hello/whoami")).status).toBe(404);
   });
@@ -185,7 +187,7 @@ describe("gateway, control and runtime on workerd", () => {
     expect(d.status).toBe("active");
     first = d.id;
 
-    const res = await fetch(base + "/acme/com.acme.hello/whoami?x=1", { headers: { authorization: "Bearer " + ADMIN, "rootstock-principal": "forged", cookie: "c=d" } });
+    const res = await asHost("/acme/com.acme.hello/whoami?x=1", { headers: { "rootstock-principal": "forged", cookie: "c=d" } });
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, any>;
     expect(body.principal).toMatchObject({ tenantId: "acme", kind: "host", scopes: ["*"] });
@@ -201,6 +203,10 @@ describe("gateway, control and runtime on workerd", () => {
 
   it("authenticates, serves public paths and strips cookies", async () => {
     expect((await fetch(base + "/acme/com.acme.hello/whoami")).status).toBe(401);
+    // A static admin key opens /v1 only.
+    const keyed = await fetch(base + "/acme/com.acme.hello/whoami", { headers: { authorization: "Bearer " + ADMIN } });
+    expect(keyed.status).toBe(401);
+    expect(((await keyed.json()) as { error: { code: string } }).error.code).toBe("E_UNAUTHENTICATED");
     expect((await fetch(base + "/acme/com.acme.hello/public/ping")).status).toBe(401);
     const grant = await admin("/v1/apps/com.acme.hello/grant", {
       method: "PUT",
@@ -217,19 +223,18 @@ describe("gateway, control and runtime on workerd", () => {
   });
 
   it("never turns a request into a platform event", async () => {
-    const auth = { authorization: "Bearer " + ADMIN };
     const queue = JSON.stringify({ queue: "JOBS", messages: [{ id: "x", body: "retry", attempts: 1, timestamp: 0 }] });
     for (const path of ["//x/__rootstock/events/queue", "/x/__rootstock/events/queue"]) {
-      const res = await fetch(base + "/acme/com.acme.hello" + path, { method: "POST", headers: auth, body: queue });
+      const res = await asHost("/acme/com.acme.hello" + path, { method: "POST", body: queue });
       expect(await res.text(), path).toMatch(/^v1\.0\.0 \//);
     }
     for (const path of ["/%2F__rootstock/events/queue", "//__rootstock/events/queue", "/%5F_rootstock/events/queue", "/__rootstock%2fevents/queue", "///__rootstock//events/queue"]) {
-      const res = await fetch(base + "/acme/com.acme.hello" + path, { method: "POST", headers: auth, body: queue });
+      const res = await asHost("/acme/com.acme.hello" + path, { method: "POST", body: queue });
       expect(res.status, path).toBe(404);
       expect(await res.text(), path).not.toContain('"ack"');
     }
     for (const path of ["//x/__rootstock/events/queue", "/__rootstock/events/queue"]) {
-      const res = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello&path=" + encodeURIComponent(path), { headers: auth });
+      const res = await asHost("/acme/com.acme.hello/call?app=com.acme.hello&path=" + encodeURIComponent(path));
       const text = await res.text();
       expect(text, path).not.toContain('"retry"');
       expect(text, path).not.toContain('"ack"');
@@ -237,21 +242,20 @@ describe("gateway, control and runtime on workerd", () => {
   });
 
   it("turns exceptions into errors and denies egress", async () => {
-    const auth = { headers: { authorization: "Bearer " + ADMIN } };
-    const boom = await fetch(base + "/acme/com.acme.hello/throw", auth);
+    const boom = await asHost("/acme/com.acme.hello/throw");
     expect(boom.status).toBe(500);
     expect(((await boom.json()) as { error: { detail: { cause: string } } }).error.detail.cause).toBe("boom");
     for (const to of ["http://127.0.0.1:1/", "https://example.com/"]) {
-      const net = await fetch(base + "/acme/com.acme.hello/net?to=" + encodeURIComponent(to), auth);
+      const net = await asHost("/acme/com.acme.hello/net?to=" + encodeURIComponent(to));
       expect(net.status).toBe(403);
       expect(await net.text()).toContain("E_EGRESS_DENIED");
     }
-    const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.missing", auth);
+    const call = await asHost("/acme/com.acme.hello/call?app=com.acme.missing");
     expect(call.status).toBe(404);
   });
 
   it("calls another app through the gateway", async () => {
-    const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello", { headers: { authorization: "Bearer " + ADMIN } });
+    const call = await asHost("/acme/com.acme.hello/call?app=com.acme.hello");
     expect(call.status).toBe(200);
     const body = (await call.json()) as Record<string, any>;
     expect(body.principal).toMatchObject({ kind: "app", appId: "com.acme.hello", chain: ["com.acme.hello"] });
@@ -263,12 +267,11 @@ describe("gateway, control and runtime on workerd", () => {
     expect(stale.status).toBe(409);
     const dep = await admin("/v1/apps/com.acme.hello/deployments", { method: "POST", body: JSON.stringify({ digest: v2.digest, expectedActive: first }) });
     expect(dep.status).toBe(201);
-    const auth = { headers: { authorization: "Bearer " + ADMIN } };
-    expect(await (await fetch(base + "/acme/com.acme.hello/x", auth)).text()).toBe("v2.0.0 /x");
+    expect(await (await asHost("/acme/com.acme.hello/x")).text()).toBe("v2.0.0 /x");
 
     const back = await admin("/v1/apps/com.acme.hello/rollback", { method: "POST", body: JSON.stringify({ to: first }) });
     expect(back.status).toBe(201);
-    expect(await (await fetch(base + "/acme/com.acme.hello/x", auth)).text()).toBe("v1.0.0 /x");
+    expect(await (await asHost("/acme/com.acme.hello/x")).text()).toBe("v1.0.0 /x");
 
     const history = (await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string; deployments: { id: string; status: string }[] };
     expect(history.deployments.map((d) => d.status)).toEqual(["active", "superseded", "superseded"]);
@@ -311,9 +314,8 @@ describe("gateway, control and runtime on workerd", () => {
     const dep = await admin("/v1/apps/com.acme.db/deployments", { method: "POST", body: JSON.stringify({ digest }) });
     expect(dep.status, await dep.clone().text()).toBe(201);
     expect(((await dep.json()) as { schemaVersion: number }).schemaVersion).toBe(1);
-    const auth = { headers: { authorization: "Bearer " + ADMIN } };
-    await fetch(base + "/acme/com.acme.db/a", auth);
-    const res = await fetch(base + "/acme/com.acme.db/b", auth);
+    await asHost("/acme/com.acme.db/a");
+    const res = await asHost("/acme/com.acme.db/b");
     expect(res.status).toBe(200);
     const body = (await res.json()) as { results: { text: string }[]; kinds: string[] };
     expect(body.results.map((r) => r.text)).toEqual(["/a", "/b"]);
@@ -348,15 +350,14 @@ describe("gateway, control and runtime on workerd", () => {
     const dep = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });
     expect(dep.status, await dep.clone().text()).toBe(201);
     expect(((await dep.json()) as { schemaVersion: number }).schemaVersion).toBe(1);
-    expect(await (await fetch(base + "/acme/com.acme.secret/", { headers: { authorization: "Bearer " + ADMIN } })).text()).toBe("k");
+    expect(await (await asHost("/acme/com.acme.secret/")).text()).toBe("k");
   });
 
   it("suspends an app after repeated limit errors or restarts, until it is resumed or redeployed", async () => {
-    const auth = { headers: { authorization: "Bearer " + ADMIN } };
     const state = async () => (await (await admin("/v1/apps/com.acme.hello/suspension")).json()) as Record<string, any>;
     expect(await state()).toEqual({ appId: "com.acme.hello", suspended: null, strikes: [] });
 
-    const limit = await fetch(base + "/acme/com.acme.hello/limit", auth);
+    const limit = await asHost("/acme/com.acme.hello/limit");
     expect(limit.status).toBe(503);
     expect(((await limit.json()) as { error: { code: string } }).error.code).toBe("E_LIMIT_EXCEEDED");
     expect(limit.headers.has("rootstock-limit-exceeded")).toBe(false);
@@ -365,23 +366,23 @@ describe("gateway, control and runtime on workerd", () => {
     expect(one.strikes).toMatchObject([{ kind: "limit", cause: "Too many subrequests.", requestId: limit.headers.get("rootstock-request-id") }]);
 
     // The second strike within the window reaches the threshold (2 in this config).
-    await (await fetch(base + "/acme/com.acme.hello/limit", auth)).body?.cancel();
+    await (await asHost("/acme/com.acme.hello/limit")).body?.cancel();
     const two = await state();
     expect(two.suspended).toMatchObject({ reason: { kind: "limit", strikes: 2, windowMs: 300_000 } });
     const audit = (await (await admin("/v1/audit?action=app.suspend")).json()) as { items: Record<string, unknown>[] };
     expect(audit.items).toMatchObject([{ action: "app.suspend", actor: { kind: "platform" }, appId: "com.acme.hello", detail: { deployment: two.suspended.deployment, kind: "limit", strikes: 2 } }]);
-    const refused = await fetch(base + "/acme/com.acme.hello/x", auth);
+    const refused = await asHost("/acme/com.acme.hello/x");
     expect(refused.status).toBe(503);
     expect(((await refused.json()) as { error: { code: string; detail: Record<string, unknown> } }).error).toMatchObject({ code: "E_APP_SUSPENDED", detail: { appId: "com.acme.hello" } });
     // App → App calls and platform events are refused too.
-    const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello", auth);
+    const call = await asHost("/acme/com.acme.hello/call?app=com.acme.hello");
     expect(call.status).toBe(503);
     const event = await fetch(events, { method: "POST", body: JSON.stringify({ tenantId: "acme", appId: "com.acme.hello", event: { type: "scheduled", event: { name: "ok", cron: "* * * * *", scheduledTime: 0, attempt: 1 } } }) });
     expect(await event.json()).toMatchObject({ status: 0 });
 
     expect((await admin("/v1/apps/com.acme.hello/suspension", { method: "DELETE" })).status).toBe(204);
     expect(await state()).toEqual({ appId: "com.acme.hello", suspended: null, strikes: [] });
-    expect((await fetch(base + "/acme/com.acme.hello/x", auth)).status).toBe(200);
+    expect((await asHost("/acme/com.acme.hello/x")).status).toBe(200);
 
     // Restarts the watchdog attributes come through the operator API and count on their own.
     const strike = (body: unknown, key = OPERATOR) =>
@@ -389,24 +390,24 @@ describe("gateway, control and runtime on workerd", () => {
     expect((await strike({ kind: "restart" }, ADMIN)).status).toBe(401);
     expect((await strike({ kind: "nope" })).status).toBe(400);
     expect((await strike({ kind: "restart", deployment: "dnope" })).status).toBe(409);
-    await (await fetch(base + "/acme/com.acme.hello/limit", auth)).body?.cancel();
+    await (await asHost("/acme/com.acme.hello/limit")).body?.cancel();
     const r1 = (await (await strike({ kind: "restart", cause: "workerd stopped answering" })).json()) as Record<string, any>;
     expect(r1.suspended).toBeNull();
     expect(r1.strikes.map((s: { kind: string }) => s.kind)).toEqual(["limit", "restart"]);
     const r2 = (await (await strike({ kind: "restart" })).json()) as Record<string, any>;
     expect(r2.suspended).toMatchObject({ reason: { kind: "restart", strikes: 2, windowMs: 3_600_000 } });
-    expect((await fetch(base + "/acme/com.acme.hello/x", auth)).status).toBe(503);
+    expect((await asHost("/acme/com.acme.hello/x")).status).toBe(503);
 
     // A new deployment (here a rollback to the active package) starts with a clean record.
     const active = ((await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string }).active;
     expect((await admin("/v1/apps/com.acme.hello/rollback", { method: "POST", body: JSON.stringify({ to: active }) })).status).toBe(201);
     expect(await state()).toEqual({ appId: "com.acme.hello", suspended: null, strikes: [] });
-    expect((await fetch(base + "/acme/com.acme.hello/x", auth)).status).toBe(200);
+    expect((await asHost("/acme/com.acme.hello/x")).status).toBe(200);
   });
 
   it("uninstalls", async () => {
     expect((await admin("/v1/apps/com.acme.hello", { method: "DELETE" })).status).toBe(204);
     await new Promise((r) => setTimeout(r, 1100));
-    expect((await fetch(base + "/acme/com.acme.hello/x", { headers: { authorization: "Bearer " + ADMIN } })).status).toBe(503);
+    expect((await asHost("/acme/com.acme.hello/x")).status).toBe(503);
   });
 });
