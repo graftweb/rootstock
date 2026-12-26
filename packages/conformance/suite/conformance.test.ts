@@ -7,7 +7,7 @@
  * CONFORMANCE_SLOW=1 adds the cron check (waits for the next minute).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { base64urlEncode, signJwt, type Principal } from "@graftweb/rootstock-protocol";
+import { appUrl, base64urlEncode, signJwt, type Principal } from "@graftweb/rootstock-protocol";
 import { createOperatorClient } from "@graftweb/rootstock-host";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
@@ -292,6 +292,28 @@ describe("app to app", () => {
     );
     expect(results).toEqual(apps.map(() => ({ ok: true, appId: MAIN })));
   }, 120_000);
+});
+
+describe("revocation", () => {
+  // Isolates reuse a tenant's revocations for up to ROOTSTOCK_AUTH_CACHE_MS (default 2 s; docs/design §7).
+  const windowMs = Number(process.env.CONFORMANCE_AUTH_CACHE_MS ?? 2000);
+
+  it("voids a user's earlier tokens within the cache window", async () => {
+    const { access_token } = await t.tokens.exchange({ app: MAIN, userId: "carol" });
+    const call = () => fetch(appUrl(target.url, t.tenantId, MAIN, "/whoami"), { headers: { authorization: "Bearer " + access_token } });
+    expect((await call()).status).toBe(200);
+    const revoked = Date.now();
+    await t.admin.revokeUser("carol");
+    let res = await call();
+    while (res.status === 200 && Date.now() - revoked < windowMs + 5000) {
+      await new Promise((r) => setTimeout(r, 100));
+      res = await call();
+    }
+    expect(res.status).toBe(401);
+    expect(await errorCode(res)).toBe("E_TOKEN_INVALID");
+    // The admin call's own round trip counts: allow it and one poll on top of the window.
+    expect(Date.now() - revoked).toBeLessThan(windowMs + 3000);
+  });
 });
 
 describe("deployments", () => {

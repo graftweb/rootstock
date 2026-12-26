@@ -169,6 +169,8 @@ export class Leases {
   private readonly map = new Map<string, Lease>();
   /** Counts in the isolate when there is no source, or it cannot be reached. */
   private readonly local = new Buckets();
+  /** Lease fetches in flight: concurrent takers wait for one instead of each draining the global bucket. */
+  private readonly pending = new Map<string, Promise<void>>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -187,23 +189,34 @@ export class Leases {
       return r.granted ? 0 : r.waitMs;
     };
     if (!source) return local();
-    let r: { granted: number; waitMs: number };
+    const inflight = this.pending.get(id);
+    if (inflight) {
+      await inflight;
+      return this.take(source, object, key, limit);
+    }
+    let done!: () => void;
+    this.pending.set(id, new Promise<void>((resolve) => (done = resolve)));
     try {
-      r = await source.take(object, key, limit, leaseSize(limit));
-    } catch {
-      // The object is unreachable: bound requests in the isolate rather than refuse them all.
-      return local();
+      let r: { granted: number; waitMs: number };
+      try {
+        r = await source.take(object, key, limit, leaseSize(limit));
+      } catch {
+        // The object is unreachable: bound requests in the isolate rather than refuse them all.
+        return local();
+      }
+      const at = this.now();
+      if (r.granted < 1) {
+        this.set(id, { tokens: 0, until: 0, blockedUntil: at + r.waitMs });
+        return r.waitMs;
+      }
+      const current = this.map.get(id);
+      const kept = current && current.until > at ? current.tokens : 0;
+      this.set(id, { tokens: kept + r.granted - 1, until: at + LEASE_MS, blockedUntil: 0 });
+      return 0;
+    } finally {
+      this.pending.delete(id);
+      done();
     }
-    const at = this.now();
-    if (r.granted < 1) {
-      this.set(id, { tokens: 0, until: 0, blockedUntil: at + r.waitMs });
-      return r.waitMs;
-    }
-    // Leases fetched concurrently add up.
-    const current = this.map.get(id);
-    const kept = current && current.until > at ? current.tokens : 0;
-    this.set(id, { tokens: kept + r.granted - 1, until: at + LEASE_MS, blockedUntil: 0 });
-    return 0;
   }
 
   private set(id: string, lease: Lease): void {
