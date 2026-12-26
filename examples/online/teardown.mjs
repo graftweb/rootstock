@@ -17,11 +17,20 @@ try {
   console.log("no state file: nothing to delete");
   process.exit(0);
 }
-try {
-  await createOperatorClient({ url: state.url, operatorKey }).deleteTenant(state.tenant);
-  console.log("deleted tenant " + state.tenant);
-} catch (e) {
-  if (e?.code !== "E_NOT_FOUND") throw e;
-  console.log("tenant " + state.tenant + " does not exist");
+const operator = createOperatorClient({ url: state.url, operatorKey });
+for (let i = 1; ; i++) {
+  try {
+    await operator.deleteTenant(state.tenant);
+    console.log("deleted tenant " + state.tenant);
+    break;
+  } catch (e) {
+    if (e?.code === "E_NOT_FOUND") {
+      console.log("tenant " + state.tenant + " does not exist");
+      break;
+    }
+    // As in setup.mjs: a server that still runs the previous version does not know the operator key.
+    if (e?.code !== "E_UNAUTHENTICATED" || i === 15) throw e;
+    await new Promise((r) => setTimeout(r, 2000));
+  }
 }
 await rm(stateFile, { force: true });

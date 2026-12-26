@@ -21,7 +21,18 @@ const { publicJwk, privateJwk } = await generateSigningKey();
 // Written before the tenant exists, so that teardown.mjs finds it whatever fails next.
 await writeFile(stateFile, JSON.stringify({ url, tenant, issuer, privateJwk }) + "\n", { mode: 0o600 });
 
-await createOperatorClient({ url, operatorKey }).putTenant(tenant, { issuer, jwks: { keys: [publicJwk] } });
+// Right after a deploy, some servers may still run the previous version, which has another operator key.
+const operator = createOperatorClient({ url, operatorKey });
+for (let i = 1; ; i++) {
+  try {
+    await operator.putTenant(tenant, { issuer, jwks: { keys: [publicJwk] } });
+    break;
+  } catch (e) {
+    if (e?.code !== "E_UNAUTHENTICATED" || i === 15) throw e;
+    console.log("operator key not accepted yet, retrying");
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
 console.log("tenant " + tenant + " on " + url);
 
 const source = fileURLToPath(new URL("../notes", import.meta.url));
