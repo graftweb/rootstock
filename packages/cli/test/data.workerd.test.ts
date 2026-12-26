@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +8,7 @@ import { createAdminClient, createOperatorClient, generateSigningKey, signAdminJ
 import { importData, runData } from "../src/data.js";
 import { deploy } from "../src/deploy.js";
 import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /*
  * Export an app's data, import it into another app and into the same app after an uninstall, on a
@@ -16,16 +16,6 @@ import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
  */
 
 const built = existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url)));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 let run: SupervisedWorkerd | undefined;
 let dir: string | undefined;
@@ -94,7 +84,7 @@ const M2 = { ...M1, "0002_more.sql": "CREATE TABLE more (x INTEGER);\n" };
 describe.skipIf(!built)("export and import with workerd", () => {
   it("moves an app's data to another app and back into the same app", { timeout: 90_000 }, async () => {
     dir = await mkdtemp(join(tmpdir(), "rootstock-data-"));
-    const port = await freePort();
+    const port = await freePorts();
     const url = "http://127.0.0.1:" + port;
     run = await superviseWorkerd({ port, host: "127.0.0.1", dataDir: join(dir, "data"), url, adminKeys: "t1:key1", quiet: true, watchdog: false });
     const admin = createAdminClient({ url, tenantId: "t1", apiKey: "key1" });

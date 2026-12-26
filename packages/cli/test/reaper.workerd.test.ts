@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { startWorkerd } from "../src/serve.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /*
  * A workerd started by the rootstock command dies with it, even when the command is killed outright (SIGKILL), so
@@ -15,16 +16,6 @@ import { startWorkerd } from "../src/serve.js";
 
 const dist = fileURLToPath(new URL("../dist/serve.js", import.meta.url));
 const built = existsSync(dist) && existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url)));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 /** Whether a process runs: it exists and is not a zombie waiting for a parent to reap it. */
 function running(pid: number): boolean {
@@ -43,7 +34,7 @@ afterAll(async () => {
 describe.skipIf(!built)("reaper", () => {
   it("kills workerd when the command that started it is killed", async () => {
     dir = await mkdtemp(join(tmpdir(), "rootstock-reaper-"));
-    const port = await freePort();
+    const port = await freePorts();
     const script = join(dir, "run.mjs");
     await writeFile(
       script,
@@ -72,7 +63,7 @@ setInterval(() => {}, 1000);
   }, 30_000);
 
   it("says why workerd did not start", async () => {
-    const port = await freePort();
+    const port = await freePorts();
     const taken = createServer();
     await new Promise<void>((resolve) => taken.listen(port, "127.0.0.1", resolve));
     try {

@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +8,7 @@ import { createAdminClient, createOperatorClient, createTokenClient, generateSig
 import { deploy } from "../src/deploy.js";
 import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
 import type { WatchdogEvent } from "../src/watchdog.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /*
  * rootstock serve split into processes, with a real workerd: an app that holds up a worker process
@@ -17,26 +17,6 @@ import type { WatchdogEvent } from "../src/watchdog.js";
  */
 
 const built = existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url)));
-
-const canListen = (port: number) =>
-  new Promise<boolean>((resolve) => {
-    const s = createServer();
-    s.once("error", () => resolve(false));
-    s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
-  });
-
-/**
- * The first of n free consecutive ports, below the systems' ephemeral ranges (Linux from 32768, macOS from 49152):
- * where one hands out ports in order (macOS), another test asking for a free port would likely get the one after ours.
- */
-async function freePorts(n: number): Promise<number> {
-  for (;;) {
-    const first = 20_000 + Math.floor(Math.random() * (32_768 - 20_000 - n));
-    let ok = true;
-    for (let i = 0; i < n && ok; i++) ok = await canListen(first + i);
-    if (ok) return first;
-  }
-}
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (what: string, fn: () => boolean, ms = 8000) => {

@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +9,7 @@ import type { LogEntry } from "@graftweb/rootstock-protocol";
 import { deploy } from "../src/deploy.js";
 import { followLogs, formatEntry, formatLogLine, runLogs } from "../src/logs.js";
 import { startWorkerd, type Running } from "../src/serve.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 const at = Date.UTC(2026, 11, 26, 6, 1, 2, 345);
 
@@ -36,23 +36,13 @@ describe("log lines", () => {
 /* Against a real workerd. Needs the server built (npm run build), as rootstock serve does. */
 const built = existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url)));
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
-
 let run: Running | undefined;
 let dir: string | undefined;
 let url = "";
 const lines: string[] = [];
 const APP = "com.test.logs";
 afterAll(async () => {
-  run?.stop();
+  await run?.stop();
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
@@ -63,7 +53,7 @@ const call = async (path: string) => fetch(url + "/t1/" + APP + path, { headers:
 describe.skipIf(!built)("rootstock logs with workerd", () => {
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "rootstock-logs-"));
-    const port = await freePort();
+    const port = await freePorts();
     url = "http://127.0.0.1:" + port;
     run = await startWorkerd({ port, host: "127.0.0.1", dataDir: join(dir, "data"), url, adminKeys: "t1:key1", onLine: (l) => lines.push(l) });
     const { key, publicJwk } = await generateSigningKey("EdDSA");

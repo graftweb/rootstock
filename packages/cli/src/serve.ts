@@ -120,7 +120,8 @@ export interface Running {
   child: ChildProcess;
   /** Every process, by name ("workerd", or "control", "sql", "worker-0", …). */
   children: Record<string, ChildProcess>;
-  stop(): void;
+  /** Stop every process; resolves once they exited (SIGKILL for one still draining after 2 s). */
+  stop(): Promise<void>;
 }
 
 /** One workerd process to start. */
@@ -313,13 +314,18 @@ async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): P
 export async function startWorkerd(o: ServeOptions): Promise<Running> {
   const plat = await prepare(o);
   const children: Record<string, ChildProcess> = {};
-  const stop = () => {
-    for (const c of Object.values(children).reverse()) c.kill();
+  const stop = async () => {
+    const all = Object.values(children);
+    const exited = all.map((c) => (c.exitCode !== null || c.signalCode !== null ? Promise.resolve() : new Promise<void>((r) => c.once("exit", () => r()))));
+    for (const c of all) c.kill();
+    const timer = setTimeout(() => all.forEach((c) => c.kill("SIGKILL")), 2000);
+    await Promise.all(exited);
+    clearTimeout(timer);
   };
   try {
     for (const p of plat.processes) children[p.name] = await launch(p, o);
   } catch (e) {
-    stop();
+    await stop();
     throw e;
   }
   const first = children.workerd ?? children["worker-0"]!;
@@ -428,7 +434,7 @@ export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<Wa
     const run = await startWorkerd(o);
     const exits = Object.values(run.children).map((c) => new Promise<number>((r) => (c.exitCode !== null ? r(c.exitCode) : c.once("exit", (code) => r(code ?? 0)))));
     const done = Promise.all(exits).then((codes) => Math.max(...codes));
-    return { url: o.url, operatorKey: run.operatorKey, done, stop: async () => (run.stop(), done) };
+    return { url: o.url, operatorKey: run.operatorKey, done, stop: async () => (await run.stop(), done) };
   }
   const plat = await prepare(o, true);
   const log = o.log ?? logWatchdog;
