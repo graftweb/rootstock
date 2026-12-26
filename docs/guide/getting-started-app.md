@@ -117,7 +117,7 @@ export default defineWorker<Env>({
 - **Data belongs to the app, not to the user.** Rootstock separates tenants and apps; scoping rows to `userId` is the worker's job, as above.
 - `ctx.waitUntil(promise)` keeps work going after the response; do not rely on `env.RS` there (its per-request handle stops working at the request's time limit).
 - Platform events go to `scheduled` and `queue`. A worker without those handlers gets them in `fetch` as `POST /__rootstock/events/<type>`; if you handle them there, check `ctx.principal.kind === "app"` and `ctx.principal.appId` is your own app, because the path alone proves nothing.
-- A request has 30 s of wall-clock time until its response headers, scheduled and queue handlers 15 minutes (`E_LIMIT_EXCEEDED`); request bodies are at most 100 MB; each app has a request rate limit (`E_RATE_LIMITED`).
+- A request has 30 s of wall-clock time until its response headers, scheduled and queue handlers 15 minutes (`E_LIMIT_EXCEEDED`); request bodies are at most 100 MB; each app has a request rate limit, and each caller (a user, an app, a client address) a share of it (`E_RATE_LIMITED`, with `Retry-After`).
 
 ## 4. Bindings
 

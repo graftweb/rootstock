@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { RootstockError } from "@graftweb/rootstock-protocol";
 import { readZip } from "../src/control/zip.js";
 import { egressAllowed, isBlockedHost } from "../src/runtime/egress.js";
-import { take } from "../src/gateway/ratelimit.js";
 import { workerdConfig } from "../src/workerd.js";
 import { LIMIT_ERROR } from "../src/runtime/wrapper.js";
 import { limitBody, readLimited, safeDecode } from "../src/http.js";
@@ -60,20 +59,10 @@ describe("egress", () => {
   });
 });
 
-describe("rate limit", () => {
-  it("refills over time", () => {
-    const limit = { rate: 1, burst: 2 };
-    expect(take("k", limit, 0)).toBe(0);
-    expect(take("k", limit, 0)).toBe(0);
-    expect(take("k", limit, 0)).toBe(1);
-    expect(take("k", limit, 1000)).toBe(0);
-  });
-});
-
 describe("workerd config", () => {
   it("declares every binding the platform worker uses", () => {
     const text = workerdConfig({ port: 8787, dataDir: "/data/", url: "http://localhost:8787", kek: "k", workerScript: "/w.js", adminKeys: "acme:key" });
-    for (const s of ['name = "LOADER"', 'className = "RegistryObject"', 'className = "AppStateObject"', 'path = "/data/do"', 'path = "/data/blobs"', 'text = "acme:key"', 'allow = ["public"]', 'embed "/w.js"']) {
+    for (const s of ['name = "LOADER"', 'className = "RegistryObject"', 'className = "AppStateObject"', 'className = "RateLimitObject"', 'path = "/data/do"', 'path = "/data/blobs"', 'text = "acme:key"', 'allow = ["public"]', 'embed "/w.js"']) {
       expect(text).toContain(s);
     }
     expect(text).not.toContain("ROOTSTOCK_OPERATOR_KEY");

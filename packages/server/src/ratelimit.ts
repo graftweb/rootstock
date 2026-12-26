@@ -1,0 +1,312 @@
+/*
+ * Rate limits: token buckets of two kinds.
+ *
+ * - Totals (all requests to an app, its requests without credentials, a tenant's token exchanges
+ *   and admin calls) are global. A RateLimitObject per app or tenant holds their buckets, and each
+ *   isolate leases a few tokens at a time, so most requests take a token without a round trip.
+ *   Leased tokens are taken from the bucket when leased, so a total is never exceeded; a lease left
+ *   unused after LEASE_MS is dropped, which can only admit fewer requests.
+ * - Per caller (a user, an app, a client address) and per address for failed authentications: in
+ *   the isolate. Callers are many and short-lived, and a global count would cost a round trip per
+ *   request; their buckets share an app's capacity fairly, while the app's total is the bound. On
+ *   workerd the platform runs in one isolate, so they are exact there too.
+ */
+import { RootstockError, type Principal } from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "./env.js";
+import type { RateLimitObject } from "./ratelimit-object.js";
+
+export interface RateLimit {
+  /** Tokens added per second. */
+  rate: number;
+  /** Bucket size. */
+  burst: number;
+}
+
+export interface RateLimits {
+  /** Every request to an app, whoever calls it. Global. */
+  app: RateLimit;
+  /** Requests without credentials to an app (its public paths). Global. */
+  anonymous: RateLimit;
+  /** One caller of an app: a user, an app, or the address of a client without a user. Per isolate. */
+  caller: RateLimit;
+  /** One client address on an app's public paths. Per isolate. */
+  anonymousCaller: RateLimit;
+  /** Token exchanges of a tenant (POST /v1/token). Global. */
+  token: RateLimit;
+  /** Admin API requests of a tenant. Global. */
+  admin: RateLimit;
+  /** Failed authentications from one client address, on any path. Per isolate. */
+  failure: RateLimit;
+}
+
+export const DEFAULT_RATE_LIMITS: RateLimits = {
+  app: { rate: 100, burst: 200 },
+  anonymous: { rate: 20, burst: 40 },
+  caller: { rate: 50, burst: 100 },
+  anonymousCaller: { rate: 5, burst: 10 },
+  token: { rate: 100, burst: 200 },
+  admin: { rate: 50, burst: 100 },
+  failure: { rate: 1, burst: 20 },
+};
+
+const MESSAGES: Record<keyof RateLimits, string> = {
+  app: "too many requests for this app",
+  anonymous: "too many requests without credentials for this app",
+  caller: "too many requests from this caller for this app",
+  anonymousCaller: "too many requests from this address for this app",
+  token: "too many token exchanges for this tenant",
+  admin: "too many admin API requests for this tenant",
+  failure: "too many failed authentications from this address",
+};
+
+let parsed: { text: string | undefined; limits: RateLimits } | undefined;
+
+/** The limits, with the overrides of ROOTSTOCK_RATE_LIMITS (JSON: { "<name>": { rate, burst } }). */
+export function rateLimits(text: string | undefined): RateLimits {
+  if (parsed && parsed.text === text) return parsed.limits;
+  const limits = { ...DEFAULT_RATE_LIMITS };
+  if (text !== undefined && text.trim() !== "") {
+    let v: unknown;
+    try {
+      v = JSON.parse(text);
+    } catch {
+      throw invalidLimits("it is not JSON");
+    }
+    if (v === null || typeof v !== "object" || Array.isArray(v)) throw invalidLimits("it is not an object");
+    for (const [name, limit] of Object.entries(v)) {
+      if (!(name in DEFAULT_RATE_LIMITS)) throw invalidLimits("unknown limit " + name);
+      const { rate, burst } = (limit ?? {}) as Partial<RateLimit>;
+      if (typeof rate !== "number" || !(rate > 0) || !Number.isFinite(rate) || typeof burst !== "number" || !(burst >= 1) || !Number.isFinite(burst)) {
+        throw invalidLimits(name + " needs a positive rate and a burst of at least 1");
+      }
+      limits[name as keyof RateLimits] = { rate, burst };
+    }
+  }
+  parsed = { text, limits };
+  return limits;
+}
+
+function invalidLimits(why: string): RootstockError {
+  return new RootstockError("E_INTERNAL", "ROOTSTOCK_RATE_LIMITS is invalid: " + why);
+}
+
+export function rateLimited(limit: keyof RateLimits, waitMs: number): RootstockError {
+  return new RootstockError("E_RATE_LIMITED", MESSAGES[limit], { limit, retryAfter: Math.max(1, Math.ceil(waitMs / 1000)) });
+}
+
+// ---- token buckets ----
+
+interface Bucket {
+  tokens: number;
+  at: number;
+}
+
+const MAX_BUCKETS = 10_000;
+
+/** Token buckets by key, least recently used dropped first (a new bucket starts full). */
+export class Buckets {
+  private readonly map = new Map<string, Bucket>();
+
+  constructor(private readonly max = MAX_BUCKETS) {}
+
+  private bucket(key: string, limit: RateLimit, now: number): Bucket {
+    let b = this.map.get(key);
+    if (b) this.map.delete(key);
+    else {
+      if (this.map.size >= this.max) this.map.delete(this.map.keys().next().value!);
+      b = { tokens: limit.burst, at: now };
+    }
+    this.map.set(key, b);
+    b.tokens = Math.min(limit.burst, b.tokens + (Math.max(0, now - b.at) / 1000) * limit.rate);
+    b.at = Math.max(b.at, now);
+    return b;
+  }
+
+  /** Take up to `want` whole tokens: how many were taken, and when none, the wait for one in ms. */
+  take(key: string, limit: RateLimit, want = 1, now = Date.now()): { granted: number; waitMs: number } {
+    const b = this.bucket(key, limit, now);
+    const granted = Math.min(want, Math.floor(b.tokens));
+    if (granted >= 1) {
+      b.tokens -= granted;
+      return { granted, waitMs: 0 };
+    }
+    return { granted: 0, waitMs: Math.ceil(((1 - b.tokens) / limit.rate) * 1000) };
+  }
+
+  /** The wait in ms before a token is available, without taking one. */
+  peek(key: string, limit: RateLimit, now = Date.now()): number {
+    const b = this.map.get(key);
+    if (!b) return 0;
+    const tokens = Math.min(limit.burst, b.tokens + (Math.max(0, now - b.at) / 1000) * limit.rate);
+    return tokens >= 1 ? 0 : Math.ceil(((1 - tokens) / limit.rate) * 1000);
+  }
+}
+
+// ---- leases of global buckets ----
+
+/** Where leases come from: the RateLimitObject named `object`. */
+export interface LeaseSource {
+  take(object: string, key: string, limit: RateLimit, want: number): Promise<{ granted: number; waitMs: number }>;
+}
+
+/** How long leased tokens stay usable in an isolate. */
+export const LEASE_MS = 1000;
+/** A lease is this share of a second's tokens, at least one. */
+const LEASE_SHARE = 0.05;
+
+export function leaseSize(limit: RateLimit): number {
+  return Math.max(1, Math.min(Math.floor(limit.burst), Math.floor(limit.rate * LEASE_SHARE)));
+}
+
+interface Lease {
+  tokens: number;
+  until: number;
+  /** The object refused: no request is sent to it again before this time. */
+  blockedUntil: number;
+}
+
+export class Leases {
+  private readonly map = new Map<string, Lease>();
+  /** Counts in the isolate when there is no source, or it cannot be reached. */
+  private readonly local = new Buckets();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Take one token of a global bucket; resolves to 0, or the wait in ms. */
+  async take(source: LeaseSource | undefined, object: string, key: string, limit: RateLimit): Promise<number> {
+    const id = object + " " + key;
+    const now = this.now();
+    const lease = this.map.get(id);
+    if (lease && lease.blockedUntil > now) return lease.blockedUntil - now;
+    if (lease && lease.until > now && lease.tokens >= 1) {
+      lease.tokens -= 1;
+      return 0;
+    }
+    const local = () => {
+      const r = this.local.take(id, limit, 1, now);
+      return r.granted ? 0 : r.waitMs;
+    };
+    if (!source) return local();
+    let r: { granted: number; waitMs: number };
+    try {
+      r = await source.take(object, key, limit, leaseSize(limit));
+    } catch {
+      // The object is unreachable: bound requests in the isolate rather than refuse them all.
+      return local();
+    }
+    const at = this.now();
+    if (r.granted < 1) {
+      this.set(id, { tokens: 0, until: 0, blockedUntil: at + r.waitMs });
+      return r.waitMs;
+    }
+    // Leases fetched concurrently add up.
+    const current = this.map.get(id);
+    const kept = current && current.until > at ? current.tokens : 0;
+    this.set(id, { tokens: kept + r.granted - 1, until: at + LEASE_MS, blockedUntil: 0 });
+    return 0;
+  }
+
+  private set(id: string, lease: Lease): void {
+    this.map.delete(id);
+    if (this.map.size >= MAX_BUCKETS) this.map.delete(this.map.keys().next().value!);
+    this.map.set(id, lease);
+  }
+}
+
+// ---- the platform's limiter ----
+
+/** Who counts as one caller of an app; undefined: only the app's totals apply. */
+export function callerKey(principal: Pick<Principal, "kind" | "userId" | "appId">, address: string | undefined): string | undefined {
+  switch (principal.kind) {
+    case "host":
+      // The tenant's administrator.
+      return undefined;
+    case "app":
+      return "app:" + principal.appId;
+    case "user-delegated":
+    case "client":
+      if (principal.userId !== undefined) return "user:" + principal.userId;
+      return address !== undefined ? "address:" + address : undefined;
+    case "anonymous":
+      return address !== undefined ? "address:" + address : undefined;
+  }
+}
+
+/**
+ * The client's address from the header ROOTSTOCK_CLIENT_IP_HEADER names (Cloudflare:
+ * cf-connecting-ip; behind a reverse proxy, the header it sets). Only that header is trusted, and
+ * of a list its last entry, the one the nearest proxy added. IPv6 addresses count by their /64.
+ */
+export function clientAddress(request: Request, env: Pick<PlatformEnv, "ROOTSTOCK_CLIENT_IP_HEADER">): string | undefined {
+  const name = env.ROOTSTOCK_CLIENT_IP_HEADER;
+  if (!name) return undefined;
+  const value = request.headers.get(name)?.split(",").at(-1)?.trim();
+  return value ? addressKey(value) : undefined;
+}
+
+export function addressKey(address: string): string {
+  const ip = address.replace(/^\[|\](:\d+)?$/g, "").replace(/%.*$/, "").toLowerCase();
+  if (!ip.includes(":")) return ip;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (mapped) return mapped[1]!;
+  const [head, tail] = ip.split("::") as [string, string | undefined];
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? h : [...h, ...Array<string>(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
+  const prefix = groups.slice(0, 4).map((g) => parseInt(g, 16));
+  if (prefix.length < 4 || prefix.some((g) => !(g >= 0 && g <= 0xffff))) return ip;
+  return prefix.map((g) => g.toString(16)).join(":") + "::/64";
+}
+
+const callers = new Buckets();
+const failures = new Buckets();
+const leases = new Leases();
+
+export interface Limiter {
+  /** A request to an app: its caller's bucket, then the app's totals. Throws E_RATE_LIMITED. */
+  app(tenantId: string, appId: string, principal: Pick<Principal, "kind" | "userId" | "appId">, address?: string): Promise<void>;
+  /** A token exchange of a tenant, once its assertion is verified. */
+  token(tenantId: string): Promise<void>;
+  /** An admin API request of a tenant, once its credentials are verified. */
+  admin(tenantId: string): Promise<void>;
+  /** Before authenticating: refuses an address with too many recent failures. */
+  checkFailures(address: string | undefined): void;
+  /** An authentication from this address failed. */
+  failed(address: string | undefined): void;
+}
+
+export function createLimiter(env: Pick<PlatformEnv, "RATELIMIT" | "ROOTSTOCK_RATE_LIMITS">): Limiter {
+  const limits = rateLimits(env.ROOTSTOCK_RATE_LIMITS);
+  const ns = env.RATELIMIT;
+  const source: LeaseSource | undefined = ns && {
+    take: (object, key, limit, want) => (ns.get(ns.idFromName(object)) as unknown as DurableObjectStub<RateLimitObject>).take(key, limit, want),
+  };
+  const total = async (object: string, name: keyof RateLimits) => {
+    const wait = await leases.take(source, object, name, limits[name]);
+    if (wait > 0) throw rateLimited(name, wait);
+  };
+  return {
+    async app(tenantId, appId, principal, address) {
+      const anonymous = principal.kind === "anonymous";
+      const caller = callerKey(principal, address);
+      if (caller !== undefined) {
+        const name = anonymous ? "anonymousCaller" : "caller";
+        const r = callers.take(tenantId + "/" + appId + " " + caller, limits[name]);
+        if (!r.granted) throw rateLimited(name, r.waitMs);
+      }
+      const object = "app:" + tenantId + ":" + appId;
+      if (anonymous) await total(object, "anonymous");
+      await total(object, "app");
+    },
+    token: (tenantId) => total("tenant:" + tenantId, "token"),
+    admin: (tenantId) => total("tenant:" + tenantId, "admin"),
+    checkFailures(address) {
+      if (address === undefined) return;
+      const wait = failures.peek(address, limits.failure);
+      if (wait > 0) throw rateLimited("failure", wait);
+    },
+    failed(address) {
+      if (address !== undefined) failures.take(address, limits.failure);
+    },
+  };
+}

@@ -146,6 +146,24 @@ describe("sql", () => {
   it("fails bad statements with E_SQL", async () => {
     expect(await outcome(t.call(MAIN, "/sql/bad"))).toMatchObject({ ok: false, code: "E_SQL" });
   });
+
+  it("rolls back a write that would go over the quota, and lets the app free space", async () => {
+    await (await t.call(MAIN, "/sql/free")).text();
+    const bytes = (await t.admin.usage(MAIN)).resources.DB!.bytes!;
+    await t.grantAll(MAIN, { resources: [{ binding: "DB", quota: bytes + 16 * 1024 }] });
+    try {
+      // Decisions reach other isolates within 5 s.
+      const r = await eventually(
+        async () => (await (await t.call(MAIN, "/sql/fill")).json()) as { outcome: Outcome; rows: number },
+        (v) => !v.outcome.ok,
+        15_000,
+      );
+      expect(r.outcome).toMatchObject({ ok: false, code: "E_QUOTA" });
+      expect(r.rows).toBe(0);
+    } finally {
+      await t.grantAll(MAIN);
+    }
+  });
 });
 
 describe("kv", () => {
@@ -250,6 +268,44 @@ describe("deployments", () => {
     const r = await t.call("conformance.nothing", "/", { as: "none" });
     expect(["E_NOT_FOUND", "E_NO_DEPLOYMENT"]).toContain(await errorCode(r));
   });
+});
+
+describe("rate limits", () => {
+  const BENCH = "bench.main";
+  const ping = (userId: string) => t.call(BENCH, "/ping", { as: { userId } });
+  const flood = async (users: string[], each: number) => {
+    // Tokens first (the token client caches them), so the flood is only app requests.
+    for (const u of users) await t.tokens.exchange({ app: BENCH, userId: u });
+    const responses = await Promise.all(users.flatMap((u) => Array.from({ length: each }, () => ping(u))));
+    const limited: { limit?: string; retryAfter: string | null }[] = [];
+    for (const r of responses) {
+      const body = await r.text();
+      if (r.status === 429) limited.push({ limit: (JSON.parse(body) as { error: { detail?: { limit?: string } } }).error.detail?.limit, retryAfter: r.headers.get("retry-after") });
+      else expect(r.status, body).toBe(200);
+    }
+    return limited;
+  };
+
+  beforeAll(async () => {
+    await t.deploy("bench");
+    await t.grantAll(BENCH);
+  }, 120_000);
+
+  // Per-caller buckets are per isolate (docs/design §8.1): exact on workerd's single isolate, so
+  // only there is one caller's flood certain to meet its own limit before the app's.
+  it.runIf(!remote)("limits one caller of an app before the app, so that other callers get through", async () => {
+    const limited = await flood(["flood"], 150);
+    expect(limited.length).toBeGreaterThan(0);
+    expect(limited[0]).toEqual({ limit: "caller", retryAfter: expect.stringMatching(/^\d+$/) });
+    expect((await ping("calm")).status).toBe(200);
+  });
+
+  it("limits an app's requests across callers and isolates", async () => {
+    await new Promise((r) => setTimeout(r, 2500));
+    const limited = await flood(["u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8"], 50);
+    expect(limited.length).toBeGreaterThan(0);
+    expect(limited.every((l) => l.limit === "app" && Number(l.retryAfter) >= 1)).toBe(true);
+  }, 60_000);
 });
 
 describe("limits", () => {

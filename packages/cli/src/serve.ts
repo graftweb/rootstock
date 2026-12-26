@@ -40,6 +40,8 @@ interface WorkerdOptions {
   adminKeys?: string;
   operatorKey?: string;
   workerScript: string;
+  clientIpHeader?: string;
+  rateLimits?: string;
 }
 interface ServerWorkerd {
   workerdConfig(opts: WorkerdOptions): string;
@@ -105,6 +107,9 @@ async function prepare(o: ServeOptions): Promise<Prepared> {
   const operatorKey = o.operatorKey ?? process.env.ROOTSTOCK_OPERATOR_KEY ?? (await persisted(join(o.dataDir, "operator-key"), () => "op_" + randomBytes(24).toString("base64url")));
   const dataDir = resolve(o.dataDir);
   const opts: WorkerdOptions = { port: o.port, host: o.host, dataDir, configDir: dataDir, url: o.url, kek, operatorKey, workerScript, ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}) };
+  // Behind a reverse proxy: the header it sets to the client's address, and limit overrides.
+  if (process.env.ROOTSTOCK_CLIENT_IP_HEADER) opts.clientIpHeader = process.env.ROOTSTOCK_CLIENT_IP_HEADER;
+  if (process.env.ROOTSTOCK_RATE_LIMITS) opts.rateLimits = process.env.ROOTSTOCK_RATE_LIMITS;
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const configFile = join(dataDir, "workerd.capnp");
   await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });

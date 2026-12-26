@@ -17,6 +17,8 @@ export interface PlatformEnv {
   APPSTATE: DurableObjectNamespace;
   /** Per (tenant, app): the app's log of requests, events and console output (observe). */
   LOGS: DurableObjectNamespace;
+  /** Per app and per tenant: the global rate-limit buckets (src/ratelimit.ts). Without it every limit counts per isolate. */
+  RATELIMIT?: DurableObjectNamespace;
   /** Blob storage: an R2 bucket on Cloudflare, a writable disk service on workerd (infra wraps both). */
   BLOBS: R2Bucket | Fetcher;
   /** Public base URL of the gateway, also the issuer of Rootstock tokens. */
@@ -38,6 +40,14 @@ export interface PlatformEnv {
    * address would be reachable.
    */
   ROOTSTOCK_EGRESS?: "direct";
+  /**
+   * The request header that carries the client's address, set by the platform in front of the
+   * gateway: "cf-connecting-ip" on Cloudflare, the reverse proxy's header (such as x-real-ip) on
+   * workerd. Without it no limit is kept per address.
+   */
+  ROOTSTOCK_CLIENT_IP_HEADER?: string;
+  /** Overrides of the rate limits, JSON: { "app": { "rate": 100, "burst": 200 }, … } (src/ratelimit.ts). */
+  ROOTSTOCK_RATE_LIMITS?: string;
 }
 
 /**
@@ -52,9 +62,10 @@ export const DURABLE_OBJECT_CLASSES = {
   KV: "KvObject",
   APPSTATE: "AppStateObject",
   LOGS: "LogObject",
+  RATELIMIT: "RateLimitObject",
 } as const satisfies Record<DurableObjectBinding, string>;
 
-export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE" | "LOGS";
+export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE" | "LOGS" | "RATELIMIT";
 
 /** The subset of the Worker Loader binding Rootstock uses (workerd `workerLoader`, Cloudflare Dynamic Worker Loader). */
 export interface WorkerLoader {
