@@ -11,7 +11,7 @@ import {
 } from "@graftweb/rootstock-protocol";
 import { createAuth } from "../auth/index.js";
 import type { PlatformEnv } from "../env.js";
-import type { Infra, InfraDeps } from "../internal.js";
+import type { Infra, InfraDeps, RestorePoint } from "../internal.js";
 import { logObject } from "../observe/index.js";
 import type { ActiveConfig } from "./appstate.js";
 import { queueSettings } from "./queue.js";
@@ -21,7 +21,7 @@ import { exportApp } from "./export.js";
 import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, resourceObjectName, SHARED_NAME_PATTERN, sharedObjectName, type ResourceType } from "./names.js";
 import { ownSql, queueObject } from "./objects.js";
 import { appState, cached, decisionFor, invalidate, invalidateShared, permissions, quotaFor, sharedAccess, sharedQuota, type BindingProps } from "./policy.js";
-import { Namespace } from "./shards.js";
+import { Namespace, SHARDS } from "./shards.js";
 import { unwrap } from "./result.js";
 import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
 
@@ -116,6 +116,12 @@ function activeConfig(manifest: RootstockManifest): ActiveConfig {
 
 export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
   const sqlObject = (tenantId: string, appId: string, binding: string) => ownSql(env, tenantId, appId, binding);
+  /** The object behind a restore point: a SQL database, or a KV namespace's base or one of its shards. */
+  const restorable = (tenantId: string, appId: string, p: Omit<RestorePoint, "bookmark">) => {
+    if (p.type === "sql") return sqlObject(tenantId, appId, p.binding);
+    const ns = ownNamespace(tenantId, appId, "kv", p.binding);
+    return p.shard === undefined ? ns.base() : ns.shard(p.shard);
+  };
   const ownNamespace = (tenantId: string, appId: string, type: "kv" | "blob", binding: string) => new Namespace(env, type, resourceObjectName(tenantId, appId, type, binding));
   const sharedNamespace = (tenantId: string, type: "kv" | "blob", name: string) => new Namespace(env, type, sharedObjectName(tenantId, type, name));
 
@@ -212,6 +218,34 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       // Messages written before queues had their own objects are still in the state object, which this clears too.
       unwrap(await appState(env, tenantId, appId).purgeData());
       await logObject(env, tenantId, appId).clear();
+      invalidate(tenantId, appId);
+    },
+
+    async bookmarks(tenantId, appId, list, at) {
+      const points: RestorePoint[] = [];
+      for (const r of list) {
+        if (r.type !== "sql" && r.type !== "kv") continue;
+        checkBinding(r.binding);
+        // A KV namespace is its base and its shards (shards.ts): each has its own history.
+        const instances: (number | undefined)[] = r.type === "sql" ? [undefined] : [undefined, ...Array(SHARDS).keys()];
+        for (const shard of instances) {
+          const p = { type: r.type, binding: r.binding, ...(shard !== undefined ? { shard } : {}) };
+          points.push({ ...p, bookmark: unwrap(await restorable(tenantId, appId, p).bookmark(at)) });
+        }
+      }
+      return points;
+    },
+
+    async restore(tenantId, appId, points) {
+      for (const p of points) {
+        checkBinding(p.binding);
+        const stub = () => restorable(tenantId, appId, p);
+        // The object aborts itself to restart from the bookmark: the call may fail with that.
+        const scheduled = await stub().restore(p.bookmark).catch(() => undefined);
+        if (scheduled) unwrap(scheduled);
+        // A new stub reaches the restarted object; it answers once the restore is done.
+        unwrap(await stub().bookmark());
+      }
       invalidate(tenantId, appId);
     },
 

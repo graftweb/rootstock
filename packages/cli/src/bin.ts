@@ -55,6 +55,12 @@ ${METRICS_USAGE}
       --no-watchdog         Do not probe or restart workerd
       --retention-days <n>  Keep an uninstalled app's data n days (env ROOTSTOCK_RETENTION_DAYS;
                             default 30; 0: until DELETE /v1/apps/<id>/data); also for dev
+      --backup-dir <dir>    Back up the data directory into <dir>/<time> while running
+      --backup-every <h>    Every h hours (default 24)
+      --backup-keep <n>     Keep the newest n backups (default 7)
+  backup                  Copy a data directory consistently, also while serve runs
+      --data <dir>          Default .rootstock/data
+      --out <dir>           A new directory; restore by starting serve on it (--data)
   dev [dir]               serve, plus deploy dir on every change and a local host
       --tenant <id>         Default dev
       --host-port <n>       The local host, default 8788
@@ -103,6 +109,15 @@ async function main(argv: string[]): Promise<number> {
   if ((MANAGE_COMMANDS as readonly string[]).includes(cmd)) return runManage(cmd as ManageCommand, rest);
   if (cmd === "logs") return runLogs(rest);
   if (cmd === "metrics") return runMetrics(rest);
+  if (cmd === "backup") {
+    const { values: b } = parseArgs({ args: rest, options: { data: { type: "string", default: ".rootstock/data" }, out: { type: "string" }, json: { type: "boolean" } } });
+    if (!b.out) throw new CliError("backup needs --out <dir>", [], "Pass a new directory for the copy.");
+    const { backup } = await import("./backup.js");
+    const r = await backup({ dataDir: b.data!, out: b.out });
+    if (b.json) console.log(JSON.stringify(r));
+    else console.log("backed up " + b.data + " to " + r.out + ": " + r.databases + " databases, " + r.blobs + " blobs, " + r.bytes + " bytes in " + r.ms + " ms");
+    return 0;
+  }
   const { values: v, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,

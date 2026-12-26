@@ -146,12 +146,31 @@ export interface Infra {
    * the background. Control calls it only for an app without an active deployment.
    */
   purge(tenantId: string, appId: string, resources: { type: "sql" | "kv" | "blob" | "queue"; binding: string }[]): Promise<void>;
+  /**
+   * Point-in-time bookmarks of an app's SQL databases and KV namespaces among the given resources
+   * (blob contents have no history, so blobs are left out): now, or at a past time.
+   */
+  bookmarks(tenantId: string, appId: string, resources: { type: "sql" | "kv" | "blob" | "queue"; binding: string }[], at?: number): Promise<RestorePoint[]>;
+  /**
+   * Bring each resource back to its bookmark. E_UNSUPPORTED where the platform cannot (workerd);
+   * a resource restored before a failure stays restored, so control restores before switching code.
+   */
+  restore(tenantId: string, appId: string, points: RestorePoint[]): Promise<void>;
   /** Delete a shared resource of a tenant (the tenant is being deleted). */
   purgeShared(tenantId: string, type: "kv" | "blob", name: string): Promise<void>;
   /** Deliver a purge-user event to an app. */
   purgeUser(tenantId: string, appId: string, userId: string): Promise<PlatformEventOutcome>;
   /** Handle the resource, secret, queue, usage and export parts of the admin API; undefined when the path is not infra's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
+}
+
+/** A resource's point-in-time bookmark. */
+export interface RestorePoint {
+  type: "sql" | "kv";
+  binding: string;
+  /** KV: the shard (shards.ts); absent for the namespace's base and for SQL. */
+  shard?: number;
+  bookmark: string;
 }
 
 /** What infra needs from the other modules. */

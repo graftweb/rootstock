@@ -395,6 +395,29 @@ describe("deployments", () => {
     const r = await t.call("conformance.nothing", "/", { as: "none" });
     expect(["E_NOT_FOUND", "E_NO_DEPLOYMENT"]).toContain(await errorCode(r));
   });
+
+  // Point-in-time recovery exists on Cloudflare only; workerd refuses the restore and changes nothing (docs/design §10.10).
+  it(remote ? "restores SQL and KV to before a deployment, with the code active then" : "refuses a point-in-time restore with E_UNSUPPORTED", { timeout: 120_000 }, async () => {
+    const app = "conformance.restore";
+    const first = await t.deploy("restore");
+    await t.grantAll(app);
+    const items = async (id?: string) => (await (await t.call(app, id ? "/?id=" + id : "/", id ? { method: "POST" } : {})).json()) as { rows: string[]; keys: string[] };
+    await items("before");
+    const second = await t.deploy("restore");
+    expect(await items("after")).toEqual({ rows: ["after", "before"], keys: ["after", "before"] });
+    if (!remote) {
+      await expect(t.admin.restore(app, { before: second.id })).rejects.toMatchObject({ code: "E_UNSUPPORTED" });
+      expect(await items()).toEqual({ rows: ["after", "before"], keys: ["after", "before"] });
+      const { active, deployments } = await t.admin.deployments(app);
+      expect(active).toBe(second.id);
+      expect(deployments.find((d) => d.restoredBefore === second.id)).toMatchObject({ status: "failed", error: { code: "E_UNSUPPORTED" } });
+      return;
+    }
+    const restored = await t.admin.restore(app, { before: second.id });
+    expect(restored).toMatchObject({ status: "active", digest: first.digest, restoredBefore: second.id });
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await items()).toEqual({ rows: ["before"], keys: ["before"] });
+  });
 });
 
 describe("deployment safety", () => {

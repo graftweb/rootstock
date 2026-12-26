@@ -36,6 +36,7 @@ const APP_RULES: Rule[] = [
   ["POST", /^\/deployments$/, "deployment.create", pick("id", "version", "digest")],
   ["POST", /^\/rollback$/, "deployment.rollback", pick("id", "version", "digest")],
   ["POST", /^\/promote$/, "deployment.promote", pick("id", "version", "digest")],
+  ["POST", /^\/restore$/, "deployment.restore", pick("id", "version", "digest", "restoredBefore")],
   ["DELETE", /^$/, "app.uninstall"],
   ["PUT", /^\/grant$/, "grant.put", pick("revision")],
   ["DELETE", /^\/grant$/, "grant.delete"],

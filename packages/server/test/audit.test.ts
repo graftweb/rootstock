@@ -18,6 +18,7 @@ describe("audit routes", () => {
       ["DELETE", "/v1/apps/com.acme.a/queues/JOBS/dead-letter", { action: "queue.purge", appId: "com.acme.a", target: "JOBS" }],
       ["GET", "/v1/apps/com.acme.a/export", { action: "data.export", appId: "com.acme.a" }],
       ["DELETE", "/v1/apps/com.acme.a/data", { action: "data.purge", appId: "com.acme.a" }],
+      ["POST", "/v1/apps/com.acme.a/restore", { action: "deployment.restore", appId: "com.acme.a" }],
       ["DELETE", "/v1/apps/com.acme.a/suspension", { action: "app.resume", appId: "com.acme.a" }],
       ["POST", "/v1/apps/com.acme.a/canary", { action: "canary.end", appId: "com.acme.a" }],
       ["PUT", "/v1/users/u%201/consents/com.acme.a", { action: "consent.put", appId: "com.acme.a", target: "u 1" }],

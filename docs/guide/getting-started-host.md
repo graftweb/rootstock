@@ -246,4 +246,13 @@ The log is append-only and keeps the last 100 000 entries of a tenant for at mos
 | a user's data in every app | `admin.purgeUser(userId)` — each installed app gets a `purgeUser` event and deletes what it keeps about the user; the result lists `purged`, `unsupported` (the app has no handler) or `failed` per app, so retry the failed ones. Rootstock only stores per-user data as consents: delete those with `deleteConsent`, or `revokeUser` |
 | a tenant | `createOperatorClient(…).deleteTenant(tenantId)` — every app is uninstalled at once; their data and the tenant's shared resources are deleted in the background, and deployments to the tenant id are refused until that is done |
 
+## 13. Back up and restore
+
+| Where | How |
+|---|---|
+| Cloudflare | Every deployment records where each SQL database and KV namespace of the app was before its migrations. `admin.restore(appId, { before: deploymentId })` brings them back to that point (up to 30 days) and redeploys the code that was active then, as a new deployment marked `restoredBefore`. Blobs, queues and secrets keep their current state. |
+| Self-hosted | `rootstock backup --data <dir> --out <new dir>` copies a data directory consistently while `serve` runs; `serve --backup-dir <dir>` does it every 24 hours (`--backup-every`, `--backup-keep`). To restore, stop `serve` and start it with the backup as `--data`. A backup holds the KEK: keep it as safe as the key itself. `admin.restore` answers `E_UNSUPPORTED` here. |
+
+`admin.export(appId)` is the portable copy of one app's data.
+
 Next: [Identity and authorization](auth.md) for the rules behind all this.
