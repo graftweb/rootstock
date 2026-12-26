@@ -43,8 +43,8 @@
     "@graftweb/rootstock-protocol": "^0.0.0"
   },
   "peerDependencies": {
-    "@graftweb/host": "^0.2.0",
-    "@graftweb/app": "^0.2.0"
+    "@graftweb/host": "^0.2.0 || ^0.3.0",
+    "@graftweb/app": "^0.2.0 || ^0.3.0"
   },
   "peerDependenciesMeta": {
     "@graftweb/host": {
@@ -55,8 +55,8 @@
     }
   },
   "devDependencies": {
-    "@graftweb/host": "^0.2.0",
-    "@graftweb/app": "^0.2.0",
+    "@graftweb/host": "^0.3.0",
+    "@graftweb/app": "^0.3.0",
     "esbuild": "^0.28.2"
   },
   "publishConfig": {

@@ -11,11 +11,11 @@
     "test:online": "playwright test -c playwright.online.config.ts"
   },
   "dependencies": {
-    "@graftweb/app": "^0.2.0",
-    "@graftweb/host": "^0.2.0",
-    "@graftweb/pack": "^0.2.0",
-    "@graftweb/protocol": "^0.2.0",
-    "@graftweb/runtime": "^0.2.0",
+    "@graftweb/app": "^0.3.0",
+    "@graftweb/host": "^0.3.0",
+    "@graftweb/pack": "^0.3.0",
+    "@graftweb/protocol": "^0.3.0",
+    "@graftweb/runtime": "^0.3.0",
     "@graftweb/rootstock": "^0.0.0",
     "@graftweb/rootstock-cli": "^0.0.0",
     "@graftweb/rootstock-graft": "^0.0.0",
