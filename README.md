@@ -2,7 +2,7 @@
 
 A lightweight, composable backend framework for self-improving web applications: each mini app's backend runs as a lightweight worker, published at runtime by the host app, with identity and authorization decided by the host and enforced by Rootstock. The server-side half of [Graft](https://github.com/graftweb/graft); the two integrate but do not depend on each other.
 
-Status: preparing 0.1.0 (not yet on npm). Guide: [docs/guide](docs/guide/README.md). Design (Chinese): [docs/design](docs/design/README.md). Feasibility study (Chinese): [docs/feasibility](docs/feasibility/README.md). API reference: `npm run docs:api` builds it into `dist/api`; every release publishes it on GitHub Pages.
+Status: preparing 0.1.0 (not yet on npm). Guide: [docs/guide](docs/guide/README.md). Design (Chinese): [docs/design](docs/design/README.md), with an [English translation](docs/design/en/README.md). Feasibility study (Chinese): [docs/feasibility](docs/feasibility/README.md). API reference: `npm run docs:api` builds it into `dist/api`; every release publishes it on GitHub Pages.
 
 | Package | |
 |---|---|

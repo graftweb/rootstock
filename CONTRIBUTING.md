@@ -21,7 +21,7 @@ npm run test:e2e    # the examples in Chromium (examples/e2e; first: npx playwri
 - Tests live in each package's `test/` directory, named `*.test.ts`.
 - Commit messages: `type(scope): summary` (`feat(server): …`, `fix(auth): …`, `docs(design): …`).
 - Code, comments and documents describe the code and its reasons; they do not refer to issue trackers, chat threads or people.
-- A change of behavior updates `docs/design` in the same pull request.
+- A change of behavior updates `docs/design` in the same pull request. The Chinese text is the source; [docs/design/en](docs/design/en/README.md) is its translation, section by section. Update the English sections whose source you changed, if you can, and record it with `node scripts/docs/translations.mjs --stamp <section>…`; CI lists the sections that are behind (as warnings), and a release brings them up to date.
 
 ## Releases
 
