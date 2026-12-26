@@ -21,15 +21,14 @@ import {
 import { compose } from "../compose.js";
 import { createLimiter } from "../ratelimit.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
-import type { ActiveApp, Control, Events, Runtime, RuntimeDeps } from "../internal.js";
+import { EVENT_WALL_MS, type ActiveApp, type Control, type Events, type Runtime, type RuntimeDeps } from "../internal.js";
 import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
 import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
 export const REQUEST_WALL_MS = 30_000;
-/** Wall-clock limit for a platform event. */
-export const EVENT_WALL_MS = 15 * 60_000;
+export { EVENT_WALL_MS } from "../internal.js";
 /**
  * Subrequests per invocation unless the manifest says otherwise. Binding calls count (on Cloudflare and in
  * the wrapper's own count), so this leaves room for a request that reads and writes a few hundred keys.
@@ -406,7 +405,7 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
     try {
       const m = compose(this.env, this.ctx);
       const app = await m.control.active(tenantId, appId);
-      if (!app) return { status: 0, error: "the app has no active deployment" };
+      if (!app) return { status: 0, error: "the app has no active deployment", code: "E_NO_DEPLOYMENT" };
       const principal = m.auth.appPrincipal(tenantId, appId, crypto.randomUUID());
       const started = Date.now();
       const entry: Extract<NewLogEntry, { type: "event" }> = { type: "event", at: started, requestId: principal.requestId, deployment: app.deployment.id, event: event.type, status: 0, wallMs: 0 };
@@ -441,7 +440,7 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
       } else await res.body?.cancel();
       return outcome;
     } catch (e) {
-      return { status: 0, error: e instanceof Error ? e.message : String(e) };
+      return { status: 0, error: e instanceof Error ? e.message : String(e), ...(e instanceof RootstockError ? { code: e.code } : {}) };
     }
   }
 }

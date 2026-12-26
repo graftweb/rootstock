@@ -62,4 +62,6 @@ export interface PlatformEventOutcome {
   /** The parsed JSON body of a queue delivery's response, when it had one. */
   result?: QueueEventResult;
   error?: string;
+  /** The platform's error code when the app did not run, such as E_APP_SUSPENDED or E_NO_DEPLOYMENT. */
+  code?: string;
 }

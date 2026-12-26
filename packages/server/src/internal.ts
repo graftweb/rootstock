@@ -203,6 +203,20 @@ export interface Events {
 
 export const EVENTS_ENTRYPOINT = "EventsEntrypoint";
 
+/** Wall-clock limit of a platform event in an app worker. */
+export const EVENT_WALL_MS = 10 * 60_000;
+/** How long a scheduler waits for a delivery: longer than the event may run, so the runtime's own limit ends it first. */
+export const DELIVERY_TIMEOUT_MS = EVENT_WALL_MS + 30_000;
+/**
+ * How long one alarm keeps starting deliveries; then it waits for those that run and leaves the rest to the
+ * next alarm. With DELIVERY_TIMEOUT_MS this keeps an alarm under Cloudflare's 15 minutes for alarm handlers.
+ */
+export const ALARM_START_MS = 3 * 60_000;
+/** Outcome codes of a delivery the app never received because it is offline: no attempt is counted. */
+export const OFFLINE_CODES: readonly string[] = ["E_APP_SUSPENDED", "E_NO_DEPLOYMENT"];
+/** How long deliveries to an offline app wait before they are tried again. */
+export const OFFLINE_RETRY_MS = 15_000;
+
 /** src/runtime */
 export interface Runtime {
   /**

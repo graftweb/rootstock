@@ -20,9 +20,10 @@ export default {
     const q = url.searchParams.get("q");
     const n = Number(url.searchParams.get("n") ?? 1);
     const delaySeconds = Number(url.searchParams.get("delay") ?? 0);
+    const from = Number(url.searchParams.get("from") ?? 1);
     switch (url.pathname) {
       case "/send":
-        await env[q].sendBatch(Array.from({ length: n }, (_, i) => ({ body: { n: i + 1 }, delaySeconds })));
+        await env[q].sendBatch(Array.from({ length: n }, (_, i) => ({ body: { n: from + i }, delaySeconds })));
         return json({ ok: true });
       case "/results": {
         const out = {};
@@ -148,6 +149,20 @@ describe("queue objects in workerd", () => {
     // Moved once: asking again finds nothing more to move.
     expect(((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "JOBS").deadLetter).toBe(1);
   });
+
+  it("keeps messages while the app is offline, without counting attempts", async () => {
+    expect((await post("/offline", {})).status).toBe(200);
+    expect((await wd.fetch(base + "/app/send?q=JOBS&n=1&from=100")).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 1000));
+    let jobs = ((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "JOBS");
+    expect(jobs).toMatchObject({ backlog: 1, deadLetter: 1 });
+    expect((await wd.fetch(base + "/offline?on=false", { method: "POST" })).status).toBe(200);
+    const done = await eventually(() => getJson("/app/results?prefix=job:"), (v) => v["job:100"] !== undefined, 30_000);
+    // Delivered once the app was back, as its first attempt.
+    expect(done["job:100"]).toEqual({ attempts: 1 });
+    jobs = ((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "JOBS");
+    expect(jobs).toMatchObject({ backlog: 0, deadLetter: 1 });
+  }, 40_000);
 
   it("stops a queue that leaves the manifest and keeps its messages", async () => {
     const { ALERT: _, ...rest } = manifest.resources;

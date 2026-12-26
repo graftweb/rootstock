@@ -84,6 +84,8 @@ interface Installed {
 }
 
 const installed = new Map<string, Installed>();
+/** Apps the test took offline: their deliveries answer as the runtime does for a suspended app. */
+const offline = new Set<string>();
 let generation = 0;
 
 async function load(env: PlatformEnv, ctx: ExecutionContext, tenantId: string, appId: string) {
@@ -107,6 +109,7 @@ async function load(env: PlatformEnv, ctx: ExecutionContext, tenantId: string, a
 export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> {
   async deliver(tenantId: string, appId: string, event: PlatformEvent): Promise<PlatformEventOutcome> {
     try {
+      if (offline.has(`${tenantId}/${appId}`)) throw new RootstockError("E_APP_SUSPENDED", "the app is suspended");
       const worker = await load(this.env, this.ctx, tenantId, appId);
       const response = await worker.getEntrypoint().fetch(`http://app/__rootstock/events/${event.type}`, {
         method: "POST",
@@ -121,7 +124,7 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> {
       }
       return { status: response.status, result };
     } catch (error) {
-      return { status: 0, error: String(error) };
+      return { status: 0, error: String(error), ...(error instanceof RootstockError ? { code: error.code } : {}) };
     }
   }
 }
@@ -156,6 +159,12 @@ export default {
       if (action === "legacy") {
         const body = (await request.json()) as { queue: string; messages: { id: string; body: string; attempts: number }[]; dead: { id: string; body: string; attempts: number }[] };
         await (appStateObject(env, tenantId, appId) as unknown as { seedLegacy(...args: unknown[]): Promise<void> }).seedLegacy(body.queue, body.messages, body.dead);
+        return Response.json({ ok: true });
+      }
+      if (action === "offline") {
+        const key = `${tenantId}/${appId}`;
+        if (url.searchParams.get("on") === "false") offline.delete(key);
+        else offline.add(key);
         return Response.json({ ok: true });
       }
       if (action === "uninstall") {
