@@ -93,6 +93,14 @@ await admin.putSecret("com.example.notes", "STRIPE_KEY", value);
 
 A permission is `{ resource, access }`: `app:<appId>` with scope names, `host:<scope>` with `["call"]`, `infra:<kv|blob>:<name>` with `["r"]` or `["r","w"]`, `net:<origin>` with `["fetch"]`, `public:<path prefix>` with `["anonymous"]`. `"*"` in `access`, `app:*` and `host:*` are wildcards for a host that trusts silently. Decisions apply to running deployments at once; a newer version's new requests stay off until you grant them.
 
+A shared resource (`infra:kv:<name>`, `infra:blob:<name>`) belongs to the tenant, not to an app. Its quota is its own, the same for every app that writes to it (100 MB by default):
+
+```ts
+await admin.sharedResources();                                             // those in grants: bytes, objects, quota, grantees
+await admin.putSharedResource("kv", "acme.crm/contacts", { quota: 1 << 30 }); // null returns to the default
+await admin.deleteSharedResource("kv", "acme.crm/contacts", { force: true }); // empties it; without force, E_CONFLICT while grants name it
+```
+
 ## 6. Tokens for users
 
 For each request a user's front end makes to a backend, your backend signs an assertion — who the user is, the most they may do, which app the request comes through — and exchanges it for a short Rootstock token.

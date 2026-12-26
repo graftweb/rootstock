@@ -21,6 +21,8 @@ describe("audit routes", () => {
       ["PUT", "/v1/users/u%201/consents/com.acme.a", { action: "consent.put", appId: "com.acme.a", target: "u 1" }],
       ["DELETE", "/v1/users/u1/consents/com.acme.a", { action: "consent.delete", appId: "com.acme.a", target: "u1" }],
       ["POST", "/v1/users/u1/revoke", { action: "user.revoke", target: "u1" }],
+      ["PUT", "/v1/shared/kv/acme.crm%2Fcontacts", { action: "shared.put", target: "kv/acme.crm/contacts" }],
+      ["DELETE", "/v1/shared/blob/acme.crm%2Ffiles", { action: "shared.delete", target: "blob/acme.crm/files" }],
       ["PUT", "/v1/host-scopes", { action: "host-scopes.put" }],
       ["PUT", "/v1/policy", { action: "policy.put" }],
       ["PUT", "/v1/tenants/acme", { action: "tenant.put" }],

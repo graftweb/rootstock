@@ -3,9 +3,10 @@ import { RootstockError, type BlobConditional, type BlobMeta, type SqlValue } fr
 import type { PlatformEnv } from "../env.js";
 import type { OutgoingMessage } from "./queue.js";
 import { contentStore, MAX_BLOB_BYTES, tooLarge } from "./content.js";
-import { conditionHolds, type KvObject } from "./kv.js";
+import { conditionHolds } from "./kv.js";
 import { resourceObjectName, sharedObjectName } from "./names.js";
-import { appStateObject, kvObject, queueObject, sqlObject } from "./objects.js";
+import { appStateObject, queueObject, sqlObject } from "./objects.js";
+import { Namespace } from "./shards.js";
 import { allowance, requireWrite, type BindingProps } from "./policy.js";
 import { capture, unwrap, type Result } from "./result.js";
 import type { SqlObject, SqlQuery } from "./sql.js";
@@ -56,8 +57,8 @@ export class SqlBinding extends Binding {
 }
 
 abstract class KvBacked extends Binding {
-  protected object(): DurableObjectStub<KvObject> {
-    return kvObject(this.env, this.objectName());
+  protected namespace(): Namespace {
+    return new Namespace(this.env, this.props.type as "kv" | "blob", this.objectName());
   }
 }
 
@@ -65,7 +66,7 @@ export class KvBinding extends KvBacked {
   get(key: string): Promise<Result<unknown>> {
     return capture(async () => {
       await this.allow();
-      return unwrap(await this.object().kvGet(key));
+      return this.namespace().kvGet(key);
     });
   }
 
@@ -73,21 +74,21 @@ export class KvBinding extends KvBacked {
     return capture(async () => {
       const allow = await this.allow();
       requireWrite(allow, this.props);
-      unwrap(await this.object().kvPut(key, value, { ttlSeconds: options.ttlSeconds, metadata: options.metadata }, allow.quota));
+      await this.namespace().kvPut(key, value, { ttlSeconds: options.ttlSeconds, metadata: options.metadata }, allow.quota);
     });
   }
 
   delete(key: string): Promise<Result<void>> {
     return capture(async () => {
       requireWrite(await this.allow(), this.props);
-      unwrap(await this.object().kvDelete(key));
+      await this.namespace().kvDelete(key);
     });
   }
 
   list(options: { prefix?: string; cursor?: string; limit?: number } = {}): Promise<Result<unknown>> {
     return capture(async () => {
       await this.allow();
-      return unwrap(await this.object().kvList({ prefix: options.prefix, cursor: options.cursor, limit: options.limit }));
+      return this.namespace().kvList({ prefix: options.prefix, cursor: options.cursor, limit: options.limit });
     });
   }
 }
@@ -96,7 +97,7 @@ export class BlobBinding extends KvBacked {
   head(key: string): Promise<Result<BlobMeta | null>> {
     return capture(async () => {
       await this.allow();
-      return unwrap(await this.object().blobHead(key))?.meta ?? null;
+      return (await this.namespace().blobHead(key))?.meta ?? null;
     });
   }
 
@@ -106,7 +107,7 @@ export class BlobBinding extends KvBacked {
   ): Promise<Result<{ meta: BlobMeta; body?: ReadableStream<Uint8Array> } | null>> {
     return capture(async () => {
       await this.allow();
-      const record = unwrap(await this.object().blobHead(key));
+      const record = await this.namespace().blobHead(key);
       if (!record) return null;
       if (!conditionHolds(options.onlyIf, record.meta)) return { meta: record.meta };
       const range = options.range ? checkRange(options.range, record.meta.size) : undefined;
@@ -129,37 +130,21 @@ export class BlobBinding extends KvBacked {
       }
       const known = body instanceof ArrayBuffer ? body.byteLength : options.size;
       if (known !== undefined && known > MAX_BLOB_BYTES) throw tooLarge();
-      const object = this.object();
-      // A condition that already fails needs no upload.
-      if (options.onlyIf && !conditionHolds(options.onlyIf, unwrap(await object.blobHead(key))?.meta)) {
-        if (body instanceof ReadableStream) await body.cancel();
-        return null;
-      }
-      const content = unwrap(await object.blobReserve(key, known ?? null, allow.quota));
-      let size: number;
-      try {
-        size = await contentStore(this.env).put(content, body, known);
-      } catch (error) {
-        await object.blobAbort(content);
-        throw error;
-      }
-      return unwrap(
-        await object.blobCommit(key, content, size, { contentType: options.contentType, meta: options.meta, onlyIf: options.onlyIf }, allow.quota),
-      );
+      return this.namespace().blobPut(key, body, known, { contentType: options.contentType, meta: options.meta, onlyIf: options.onlyIf }, allow.quota);
     });
   }
 
   delete(keys: string[]): Promise<Result<void>> {
     return capture(async () => {
       requireWrite(await this.allow(), this.props);
-      unwrap(await this.object().blobDelete(keys));
+      await this.namespace().blobDelete(keys);
     });
   }
 
   list(options: { prefix?: string; cursor?: string; limit?: number; delimiter?: string } = {}): Promise<Result<unknown>> {
     return capture(async () => {
       await this.allow();
-      return unwrap(await this.object().blobList({ prefix: options.prefix, cursor: options.cursor, limit: options.limit, delimiter: options.delimiter }));
+      return this.namespace().blobList({ prefix: options.prefix, cursor: options.cursor, limit: options.limit, delimiter: options.delimiter });
     });
   }
 }

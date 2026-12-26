@@ -15,6 +15,11 @@
       "type": "kv",
       "quota": 1024
     },
+    "SHARED": {
+      "type": "kv",
+      "shared": "conformance.main/shared",
+      "access": "rw"
+    },
     "FILES": {
       "type": "blob"
     },

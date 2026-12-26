@@ -55,6 +55,8 @@ const RULES: Rule[] = [
   ["POST", /^\/users\/([^/]+)\/revoke$/, "user.revoke", pick("before")],
   ["PUT", /^\/host-scopes$/, "host-scopes.put"],
   ["PUT", /^\/policy$/, "policy.put"],
+  ["PUT", /^\/shared\/((?:kv|blob)\/.+)$/, "shared.put", pick("quota")],
+  ["DELETE", /^\/shared\/((?:kv|blob)\/.+)$/, "shared.delete", pick("deleted")],
   ["PUT", /^\/tenants\/[^/]+$/, "tenant.put", pick("issuer")],
   ["DELETE", /^\/tenants\/[^/]+$/, "tenant.delete"],
   ["POST", /^\/tenants\/[^/]+\/apps\/([^/]+)\/strikes$/, "app.strike"],

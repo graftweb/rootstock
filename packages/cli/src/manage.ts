@@ -1,16 +1,16 @@
 /*
- * The admin commands: deployments, rollback, promote, describe, secrets and grant, on the admin API
+ * The admin commands: deployments, rollback, promote, describe, secrets, grant and shared, on the admin API
  * (docs/design §4). Each prints text, or with --json what the gateway answered.
  */
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
 import type { AdminClient } from "@graftweb/rootstock-host";
-import type { Deployment, DeploymentHistory, Permission } from "@graftweb/rootstock-protocol";
+import type { Deployment, DeploymentHistory, Permission, SharedResourceInfo } from "@graftweb/rootstock-protocol";
 import { admin, adminClient, adminTarget, ADMIN_OPTIONS } from "./admin.js";
 import { readManifest } from "./build.js";
 import { CliError } from "./report.js";
 
-export const MANAGE_COMMANDS = ["deployments", "rollback", "promote", "describe", "secrets", "grant"] as const;
+export const MANAGE_COMMANDS = ["deployments", "rollback", "promote", "describe", "secrets", "grant", "shared"] as const;
 export type ManageCommand = (typeof MANAGE_COMMANDS)[number];
 
 export const MANAGE_USAGE = `  deployments             List the app's deployments, newest first; * marks the active one
@@ -25,7 +25,30 @@ export const MANAGE_USAGE = `  deployments             List the app's deployment
                           Set a secret; without value, read it from stdin
   grant show              The app's grant, and what its active version asks for that the grant lacks
       These take --app <id> (default: the id in ./rootstock.json), and --url, --key, --tenant and
-      --private-key as deploy does.`;
+      --private-key as deploy does.
+  shared list             The tenant's shared resources (those in grants): usage, quota, grantees
+  shared show <kv|blob> <name>
+  shared quota <kv|blob> <name> <size|default>
+                          Set a shared resource's quota (bytes, or 200MB, 1GiB), for every app that writes
+  shared delete <kv|blob> <name> [--force]
+                          Delete everything in it; --force while apps still hold grants on it`;
+
+/** "1024", "200MB" (decimal), "64MiB" (binary): bytes. */
+export function parseSize(text: string): number {
+  const units: Record<string, number> = { "": 1, k: 1e3, m: 1e6, g: 1e9, t: 1e12, ki: 1024, mi: 1024 ** 2, gi: 1024 ** 3, ti: 1024 ** 4 };
+  const m = /^([0-9]+(?:\.[0-9]+)?)\s*([kmgt]i?)?b?$/i.exec(text.trim());
+  if (!m) throw new CliError("not a size: " + text, [], "Use bytes, or a number with KB, MB, GB, KiB, MiB, GiB.");
+  return Math.floor(Number(m[1]) * units[(m[2] ?? "").toLowerCase()]!);
+}
+
+export function formatShared(list: SharedResourceInfo[]): string {
+  if (!list.length) return "no shared resources in grants";
+  const rows = [["RESOURCE", "BYTES", "OBJECTS", "QUOTA", "GRANTEES"]];
+  for (const r of list) {
+    rows.push([r.resource, String(r.bytes), String(r.objects), r.quota + (r.quotaSet ? "" : " (default)"), r.grantees.map((g) => g.appId + " [" + g.access.join(",") + "]").join(", ") || "-"]);
+  }
+  return table(rows);
+}
 
 const time = (ms: number | undefined) => (ms === undefined ? "-" : new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z"));
 
@@ -69,6 +92,7 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
       limit: { type: "string" },
       to: { type: "string" },
       "allow-schema-mismatch": { type: "boolean" },
+      force: { type: "boolean" },
       json: { type: "boolean" },
     },
   });
@@ -76,8 +100,8 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
   const print = (value: unknown, text: () => string) => console.log(json ? JSON.stringify(value) : text());
   let args = positionals;
   let sub: string | undefined;
-  if (cmd === "secrets" || cmd === "grant") {
-    const allowed = cmd === "secrets" ? ["list", "set"] : ["show"];
+  if (cmd === "secrets" || cmd === "grant" || cmd === "shared") {
+    const allowed = cmd === "secrets" ? ["list", "set"] : cmd === "grant" ? ["show"] : ["list", "show", "quota", "delete"];
     sub = args[0];
     if (!sub || !allowed.includes(sub)) throw new CliError(cmd + " needs a subcommand: " + allowed.join(" or "), [], "Run rootstock help.");
     args = args.slice(1);
@@ -91,6 +115,28 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
     if (!draft) throw new CliError("promote needs the draft's app id", [], "rootstock promote <id>--draft-<n>");
     const d = await call("promote", client.promote(draft));
     print(d, () => "promoted " + draft + " to " + d.appId + "@" + d.version + " as " + d.id + " (schema " + d.schemaVersion + ")");
+    return 0;
+  }
+
+  if (cmd === "shared") {
+    if (sub === "list") {
+      const list = await call("shared", client.sharedResources());
+      print(list, () => formatShared(list));
+      return 0;
+    }
+    const [type, name, size] = args;
+    if ((type !== "kv" && type !== "blob") || !name) throw new CliError("shared " + sub + " needs a type (kv or blob) and a name", [], "rootstock shared " + sub + " <kv|blob> <name>");
+    if (sub === "show") {
+      const r = await call("shared " + name, client.sharedResource(type, name));
+      print(r, () => formatShared([r]));
+    } else if (sub === "quota") {
+      if (size === undefined) throw new CliError("shared quota needs a size, or default", [], "rootstock shared quota <kv|blob> <name> <size|default>");
+      const r = await call("shared " + name, client.putSharedResource(type, name, { quota: size === "default" ? null : parseSize(size) }));
+      print(r, () => "quota of " + r.resource + " is " + r.quota + " bytes" + (r.quotaSet ? "" : " (default)"));
+    } else {
+      const r = await call("shared " + name, client.deleteSharedResource(type, name, { force: v.force ?? false }));
+      print(r, () => "deleted " + r.deleted + " " + (type === "kv" ? "keys" : "objects") + " from infra:" + type + ":" + name);
+    }
     return 0;
   }
 

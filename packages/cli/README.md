@@ -12,10 +12,11 @@ rootstock deploy --url https://rs.example.com --key $ROOTSTOCK_ADMIN_KEY
 rootstock deployments | rollback [--to <id>] | promote <draft> | describe
 rootstock secrets list | secrets set <NAME> [value]
 rootstock grant show
+rootstock shared list | show <kv|blob> <name> | quota <kv|blob> <name> <size|default> | delete <kv|blob> <name> [--force]
 rootstock logs [--follow] [--type request|event|console|exception|alert] [--request <id>]
 ```
 
-The admin commands take `--url` and `--key` (or `--tenant` and `--private-key`), or `ROOTSTOCK_URL`, `ROOTSTOCK_ADMIN_KEY`, `ROOTSTOCK_TENANT` and `ROOTSTOCK_PRIVATE_KEY`; `--app <id>` defaults to the id in `./rootstock.json`. `rootstock help` lists every option.
+The admin commands take `--url` and `--key` (or `--tenant` and `--private-key`), or `ROOTSTOCK_URL`, `ROOTSTOCK_ADMIN_KEY`, `ROOTSTOCK_TENANT` and `ROOTSTOCK_PRIVATE_KEY`; `--app <id>` defaults to the id in `./rootstock.json` (`shared` is the tenant's, without `--app`). `rootstock help` lists every option.
 
 A project has `rootstock.json`, a worker entry (`server/index.ts` by default) and, for each SQL resource, a migrations directory of `NNNN_<name>.sql` files. See [docs/design](../../docs/design/README.md) §4–§5.
 
