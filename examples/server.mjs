@@ -52,6 +52,9 @@ async function proxy(req, res, path) {
   const headers = { ...req.headers };
   delete headers.host;
   delete headers.connection;
+  // fetch decodes only the encodings it asks for itself, and the response goes on without content-encoding: an
+  // encoding the browser offered (zstd, which Cloudflare then uses) would reach the page still compressed.
+  delete headers["accept-encoding"];
   const body = req.method === "GET" || req.method === "HEAD" ? undefined : req;
   const r = await fetch(gateway + path, { method: req.method, headers, body, duplex: "half" });
   const out = {};

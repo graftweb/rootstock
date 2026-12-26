@@ -539,7 +539,9 @@ export function startLocalHost(o: {
         const sub = user === "" ? undefined : typeof user === "string" ? user : o.user;
         const t = await o.tokens.exchange({ app: appId, scope: o.scope, ...(sub ? { userId: sub } : {}), via: "direct" });
         const headers = new Headers();
-        for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !["host", "connection", "authorization", "x-dev-user", "content-length"].includes(k)) headers.set(k, v);
+        // Not accept-encoding: fetch decodes only what it asks for itself, and the response goes on without its
+        // content-encoding, so an encoding the client offered (zstd) would arrive still compressed.
+        for (const [k, v] of Object.entries(req.headers)) if (typeof v === "string" && !["host", "connection", "authorization", "x-dev-user", "content-length", "accept-encoding"].includes(k)) headers.set(k, v);
         headers.set("authorization", "Bearer " + t.access_token);
         const body = req.method === "GET" || req.method === "HEAD" ? undefined : new Uint8Array(await readBody(req));
         const r = await fetch(appUrl(o.gateway, o.tenant, appId, (m[2] ?? "/") + u.search), { method: req.method!, headers, ...(body ? { body } : {}) });

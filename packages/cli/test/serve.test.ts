@@ -32,6 +32,11 @@ async function fakeGateway() {
     const d = { id: "dep1", appId: "com.example.notes", digest: "x", version: "0.1.0", schemaVersion: 1, createdAt: 1 };
     if (req.method === "POST" && req.url!.endsWith("/deployments")) return json(202, { ...d, status: "migrating" });
     if (req.method === "GET" && req.url!.endsWith("/deployments")) return json(200, { active: polls > 0 ? d.id : null, deployments: [{ ...d, status: ++polls > 1 ? "active" : "activating" }] });
+    // Like Cloudflare: zstd when the request offers it.
+    if (req.url === "/dev/com.example.notes/encoded") {
+      if (/zstd/.test(req.headers["accept-encoding"] ?? "")) return res.writeHead(200, { "content-type": "application/json", "content-encoding": "zstd" }).end(Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0]));
+      return json(200, { encoding: req.headers["accept-encoding"] ?? null });
+    }
     if (req.url!.startsWith("/dev/com.example.notes/")) return json(200, { path: req.url, auth: req.headers.authorization, user: req.headers["x-dev-user"] ?? null, body: b.toString() });
     json(404, { error: { code: "E_NOT_FOUND", message: req.url } });
   });
@@ -100,5 +105,17 @@ describe("local host", () => {
     expect(r).toEqual({ path: "/dev/com.example.notes/notes?x=1", auth: "Bearer tok-bob", user: null, body: "hello" });
     const anon = await (await fetch(local.url + "/apps/com.example.notes/", { headers: { "x-dev-user": "" } })).json();
     expect(anon.auth).toBe("Bearer tok-anon");
+  });
+
+  it("does not pass the client's accept-encoding on: the gateway's answer arrives decoded", async () => {
+    const gw = await fakeGateway();
+    closers.push(gw.close);
+    const tokens = { exchange: async () => ({ access_token: "t", issued_token_type: "urn:ietf:params:oauth:token-type:access_token" as const, token_type: "Bearer" as const, expires_in: 300, scope: "", expiresAt: 0 }), clear: () => {} };
+    const local = await startLocalHost({ port: 0, gateway: gw.url, tenant: "dev", issuer: "http://localhost", tokens, user: "alice", scope: "*" });
+    closers.push(local.close);
+    const res = await fetch(local.url + "/apps/com.example.notes/encoded", { headers: { "accept-encoding": "gzip, deflate, br, zstd" } });
+    expect(res.headers.get("content-encoding")).toBeNull();
+    const r = (await res.json()) as { encoding: string | null };
+    expect(r.encoding ?? "").not.toContain("zstd");
   });
 });
