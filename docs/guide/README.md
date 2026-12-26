@@ -15,6 +15,7 @@ Rootstock and [Graft](https://github.com/graftweb/graft) work together without d
 | [Error codes](errors.md) | look up an error code: what raises it, what to do |
 | [Upgrading](upgrading.md) | move a deployment to a newer version: what moves, what behaves differently |
 | [Operations](operations.md) | run a deployment in production: topology, proxy and TLS, keys, backups, monitoring, the circuit breaker, upgrades, limits, incidents |
+| [Compatibility](compatibility.md) | know what stays compatible across releases, what is breaking, and how deprecation works |
 
 ## The pieces
 

@@ -19,7 +19,9 @@
     "test:watch": "vitest",
     "test:e2e": "npm run test:e2e -w examples",
     "conformance": "npm run conformance -w packages/conformance",
-    "docs:api": "typedoc"
+    "docs:api": "typedoc",
+    "api:check": "node scripts/api/surface.mjs --check",
+    "api:update": "node scripts/api/surface.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

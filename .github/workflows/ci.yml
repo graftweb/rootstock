@@ -24,6 +24,8 @@ jobs:
       - run: npm run typecheck
       # The API reference builds, and every type the public API refers to is exported.
       - run: npm run docs:api -- --treatWarningsAsErrors
+      # The public API matches the snapshot in api/ (npm run api:update after an intended change).
+      - run: npm run api:check
       # Sections of the design document's translation that are behind the source, as warnings.
       - run: node scripts/docs/translations.mjs
       # Unit tests, and the server's tests in a real workerd process.
