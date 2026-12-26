@@ -247,6 +247,8 @@ export declare class RegistryObject extends DurableObject<PlatformEnv> {
     abortPackage(upload: string): void;
     packageFiles(digest: string, prefixes?: string[]): Record<string, Uint8Array>;
     active(appId: string): Pointer | null;
+    rateLimitSettings(appId: string): StoredAppRateLimits | null;
+    setRateLimitSettings(appId: string, part: keyof StoredAppRateLimits, value: AppLimitSettings | null): StoredAppRateLimits | null;
     appIds(): string[];
     known(appId: string): boolean;
     deployment(appId: string, id: string): Deployment | null;

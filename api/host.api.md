@@ -140,6 +140,9 @@ export declare function createAdminClient(options: AdminClientOptions): {
     describe: (appId: string) => Promise<AppDescription>;
     suspension: (appId: string) => Promise<AppSuspension>;
     resume: (appId: string) => Promise<void>;
+    getRateLimits: (appId: string) => Promise<AppRateLimits>;
+    putRateLimits: (appId: string, settings: AppRateLimitSettings) => Promise<AppRateLimits>;
+    deleteRateLimits: (appId: string) => Promise<AppRateLimits>;
     authRequests: (appId: string) => Promise<AuthRequests>;
     getGrant(appId: string): Promise<AppGrant | undefined>;
     putGrant: (appId: string, grant: AppGrantInput, options?: {
@@ -242,6 +245,8 @@ export declare function createOperatorClient(options: {
     getTenant: (tenantId: string) => Promise<Tenant>;
     deleteTenant: (tenantId: string) => Promise<void>;
     strike: (tenantId: string, appId: string, request: StrikeRequest) => Promise<AppSuspension>;
+    putRateLimitCeiling: (tenantId: string, appId: string, ceiling: AppRateLimitSettings) => Promise<AppRateLimits>;
+    deleteRateLimitCeiling: (tenantId: string, appId: string) => Promise<AppRateLimits>;
 };
 
 export declare function createTokenClient(options: TokenClientOptions): TokenClient;
