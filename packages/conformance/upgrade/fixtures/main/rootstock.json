@@ -1,0 +1,60 @@
+{
+  "rootstock": 1,
+  "id": "drill.main",
+  "version": "1.0.0",
+  "compatibilityDate": "2026-12-01",
+  "resources": {
+    "DB": {
+      "type": "sql",
+      "migrations": "migrations/"
+    },
+    "CACHE": {
+      "type": "kv"
+    },
+    "FILES": {
+      "type": "blob"
+    },
+    "JOBS": {
+      "type": "queue",
+      "maxRetries": 1,
+      "deadLetter": true
+    },
+    "SHARED": {
+      "type": "kv",
+      "shared": "drill/shared",
+      "access": "rw"
+    }
+  },
+  "schedules": [
+    {
+      "name": "tick",
+      "cron": "* * * * *"
+    }
+  ],
+  "secrets": [
+    {
+      "name": "API_KEY",
+      "required": true
+    }
+  ],
+  "limits": {
+    "subrequests": 100
+  },
+  "auth": {
+    "scopes": {
+      "drill.use": {
+        "principals": [
+          "user"
+        ]
+      }
+    },
+    "requests": {
+      "delegate": [
+        "app:drill.peer:peer.read"
+      ],
+      "app": [
+        "infra:kv:drill/shared#rw"
+      ]
+    }
+  }
+}

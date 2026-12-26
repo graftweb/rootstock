@@ -30,6 +30,8 @@ jobs:
       - run: npm test
       # The conformance suite against a fresh workerd process.
       - run: npm run conformance
+      # Data written by the last release, read back after upgrading to this commit (workerd).
+      - run: npm run upgrade -w packages/conformance
 
   # The benchmark against a fresh workerd process, checked against bench/baseline.json with loose bounds.
   bench:

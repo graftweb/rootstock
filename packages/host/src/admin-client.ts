@@ -187,8 +187,9 @@ export function createAdminClient(options: AdminClientOptions) {
       json<{ deleted: number }>(call({ method: "DELETE", path: "/v1/shared/" + type + "/" + seg(name) + (options.force ? "?force=true" : "") })),
     // queues, schedules, operations
     queues: (appId: string) => json<QueueInfo[]>(call({ method: "GET", path: app(appId) + "/queues" })),
+    /** A page of the queue's dead letters, oldest first; cursor is absent on the last page. */
     deadLetters: (appId: string, binding: string, options: { limit?: number; cursor?: string } = {}) =>
-      json<DeadLetter[]>(call({ method: "GET", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter" + query(options) })),
+      json<{ items: DeadLetter[]; cursor?: string }>(call({ method: "GET", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter" + query(options) })),
     replayDeadLetters: (appId: string, binding: string, ids?: string[]) =>
       json<{ replayed: number }>(call({ method: "POST", path: app(appId) + "/queues/" + seg(binding) + "/dead-letter/replay", json: ids ? { ids } : {} })),
     deleteDeadLetters: (appId: string, binding: string, ids?: string[]) =>

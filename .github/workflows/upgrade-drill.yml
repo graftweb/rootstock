@@ -1,0 +1,134 @@
+name: Upgrade drill (Cloudflare)
+# The upgrade drill of packages/conformance/upgrade on Cloudflare: deploys a released version (input "from") as its
+# own worker with its own R2 bucket, seeds it through that version's client, deploys this commit to the same worker,
+# and checks the data and behaviour. Uses the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID
+# (Workers Scripts and R2 edit). The worker, its Durable Objects and the bucket's contents are deleted afterwards,
+# also when the run fails.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: "Released version to upgrade from"
+        type: string
+        default: "0.1.0"
+      slow:
+        description: "Also wait for a cron tick after the upgrade"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-upgrade-drill
+  cancel-in-progress: false
+
+env:
+  DRILL_NAME: rootstock-upgrade-drill
+  DRILL_BUCKET: rootstock-upgrade-drill-blobs
+  UPGRADE_FROM: ${{ inputs.from }}
+
+jobs:
+  drill:
+    if: github.repository == 'graftweb/rootstock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The release is checked out from its tag; git describe in the version message needs the tags too.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      - name: URL and keys
+        run: |
+          case "$UPGRADE_FROM" in *[!0-9A-Za-z.-]*|"") echo "not a version: $UPGRADE_FROM"; exit 1;; esac
+          subdomain=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -er .result.subdomain)
+          rand() { openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n'; }
+          operator="rso_$(rand)"; admin="ak_$(rand)"
+          echo "::add-mask::$operator"; echo "::add-mask::$admin"
+          {
+            echo "DRILL_URL=https://$DRILL_NAME.$subdomain.workers.dev"
+            echo "OPERATOR_KEY=$operator"
+            echo "ADMIN_KEY=$admin"
+            echo "TENANT=upgrade-$(openssl rand -hex 4)"
+            echo "STATE=$RUNNER_TEMP/drill-state.json"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy the release
+        run: |
+          git worktree add "$RUNNER_TEMP/release" "v$UPGRADE_FROM"
+          cd "$RUNNER_TEMP/release"
+          npm ci
+          npm run build
+          # Older deploy scripts have no --bucket: point the release's wrangler.jsonc at the drill's own bucket.
+          node -e 'const fs = require("fs"); const f = "packages/server/wrangler.jsonc"; fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/("bucket_name"\s*:\s*")[^"]+"/, "$1" + process.env.DRILL_BUCKET + "\""))'
+          grep -q "\"$DRILL_BUCKET\"" packages/server/wrangler.jsonc
+          node packages/server/scripts/deploy-cloudflare.mjs --no-build --url "$DRILL_URL" --name "$DRILL_NAME"
+          # Objects left behind by a failed cleanup expire after a day.
+          npx wrangler r2 bucket lifecycle add "$DRILL_BUCKET" expire-all --expire-days 1 --force || true
+          printf '%s' "$OPERATOR_KEY" | npx wrangler secret put ROOTSTOCK_OPERATOR_KEY --name "$DRILL_NAME"
+          printf '%s' "$TENANT:$ADMIN_KEY" | npx wrangler secret put ROOTSTOCK_ADMIN_KEYS --name "$DRILL_NAME"
+          # The generated KEK stays with the worker; the drill's data is disposable.
+          rm -rf .rootstock
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OPERATOR_KEY" "$DRILL_URL/v1/tenants/upgrade-probe-none")
+            [ "$code" = 404 ] && exit 0
+            sleep 2
+          done
+          echo "the release does not accept the operator key (last status $code)"; exit 1
+
+      - name: Seed through the release's client
+        env:
+          UPGRADE_URL: ${{ env.DRILL_URL }}
+          UPGRADE_OPERATOR_KEY: ${{ env.OPERATOR_KEY }}
+          UPGRADE_TENANT: ${{ env.TENANT }}
+          UPGRADE_ADMIN_KEY: ${{ env.ADMIN_KEY }}
+        run: npm run upgrade -w packages/conformance -- --phase seed --state "$STATE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy this commit
+        run: |
+          ROOTSTOCK_OPERATOR_KEY="$OPERATOR_KEY" node packages/server/scripts/deploy-cloudflare.mjs --no-build \
+            --url "$DRILL_URL" --name "$DRILL_NAME" --bucket "$DRILL_BUCKET"
+          rm -rf .rootstock
+          # Until the new version answers: GET /v1/shared is new since 0.1.0.
+          for i in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $ADMIN_KEY" "$DRILL_URL/v1/shared")
+            [ "$code" = 200 ] && exit 0
+            sleep 2
+          done
+          echo "the new version does not answer (last status $code)"; exit 1
+
+      - name: Verify
+        env:
+          UPGRADE_URL: ${{ env.DRILL_URL }}
+          UPGRADE_SLOW: ${{ inputs.slow && '1' || '' }}
+        run: npm run upgrade -w packages/conformance -- --phase verify --state "$STATE" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the worker and the bucket
+        if: always() && env.DRILL_URL != ''
+        run: |
+          rm -f "$STATE"
+          curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $OPERATOR_KEY" "$DRILL_URL/v1/tenants/$TENANT" || true
+          npx wrangler delete "$DRILL_NAME" --force || true
+          # Empty the bucket through the R2 API, then delete it.
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/r2/buckets/$DRILL_BUCKET/objects"
+          for round in $(seq 1 50); do
+            keys=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api?per_page=1000" | jq -r '.result[]?.key') || break
+            [ -n "$keys" ] || break
+            while IFS= read -r key; do
+              enc=$(jq -rn --arg k "$key" '$k|@uri')
+              curl -fsS -o /dev/null -X DELETE -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/$enc" || true
+            done <<< "$keys"
+          done
+          npx wrangler r2 bucket delete "$DRILL_BUCKET" || echo "the bucket is not empty yet; its lifecycle rule expires the rest within a day"

@@ -1,0 +1,28 @@
+{
+  "rootstock": 1,
+  "id": "drill.peer",
+  "version": "1.0.0",
+  "compatibilityDate": "2026-12-01",
+  "resources": {
+    "SHARED": {
+      "type": "kv",
+      "shared": "drill/shared",
+      "access": "r"
+    }
+  },
+  "auth": {
+    "scopes": {
+      "peer.read": {
+        "principals": [
+          "user",
+          "app"
+        ]
+      }
+    },
+    "requests": {
+      "app": [
+        "infra:kv:drill/shared#r"
+      ]
+    }
+  }
+}

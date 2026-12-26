@@ -1,0 +1,33 @@
+# Upgrading
+
+Rootstock keeps its data across versions: a newer server reads what an older one wrote, and moves it to a newer layout itself, as it is used. There is nothing to migrate by hand. A downgrade is not supported: once a newer version has moved data, an older one no longer finds it, so keep a copy of the data from before (on workerd, of the data directory) if you may need to go back.
+
+Rehearse an upgrade with the drill in `packages/conformance/upgrade`: it writes data with a released version and checks it after upgrading to the checkout (see [the conformance README](../../packages/conformance/README.md#upgrade-drill)).
+
+## From 0.1.0
+
+### Self-hosted
+
+1. Stop `rootstock serve`.
+2. Upgrade `@graftweb/rootstock-cli`, `@graftweb/rootstock-server` and `workerd` (the version the server's peer range asks for).
+3. Start `rootstock serve` again with the same `--data`, `--url` and environment (`ROOTSTOCK_KEK`, `ROOTSTOCK_OPERATOR_KEY` and `ROOTSTOCK_ADMIN_KEYS`, if you set them; otherwise the KEK and operator key come from the data directory, as before).
+
+What moves, and when:
+
+- **KV and blob metadata.** A namespace's rows move from its one Durable Object to 16 shards, starting with its first use, in the background. Until that is done, a key is moved before it is read or written, and lists include the rows not moved yet.
+- **Queues.** Messages (with their delays and attempts) and dead letters move from the app's state object to one object per queue, at the first of: a send, an admin call on the app's queues, a deployment, or the state object's next alarm (a due delivery or schedule).
+- **New objects** (the app log, global rate limits, queues) start empty.
+
+The moves are safe to interrupt: a crash or restart in the middle resumes where it stopped, without losing or repeating data. The drill checks this by killing the server while the move runs.
+
+### Cloudflare
+
+Deploy the new version with `npm run deploy:cloudflare -w packages/server` from its tag, with the same `--url`, `--name` and bucket. 0.1.0's script had no `--bucket`: it used `bucket_name` from `wrangler.jsonc` (`rootstock-blobs` unless you changed it), so pass that name. The deploy adds the Durable Object classes `LogObject`, `RateLimitObject` and `QueueObject` (migrations `v2`–`v4`) and keeps the worker's secrets. The data moves as on workerd.
+
+### What behaves differently
+
+- **Static admin keys open `/v1` only.** 0.1.0 also accepted a key from `ROOTSTOCK_ADMIN_KEYS` on an app's paths (`<gateway>/<tenant>/<appId>/…`); now that is `401 E_UNAUTHENTICATED`: call an app with an access token or an admin JWT. A key may carry an expiry (`tenant:key:2027-01-01`); a 0.1.0 key whose text happens to end in `:` and an ISO date is now read that way. See [Key rotation and revocation](keys.md).
+- **Tokens from before the upgrade stay valid** until they expire: the issuer (`ROOTSTOCK_URL`) and the signing keys do not change. Changing `--url` would invalidate them.
+- **New limits apply**: global rate limits per app and per tenant, the circuit breaker (an app that keeps hitting its limits is suspended), and the subrequest limit is counted on workerd too (default 1000 per request).
+- **`@graftweb/rootstock-host`**: `deployments()` resolves to `{ active, deployments }`, `logs()` to a parsed page and `deadLetters()` to `{ items, cursor }` — what the gateway answered already; 0.1.0's types said a list or a raw response. Upgrade the host library with the server.
+- **`rootstock deploy` of 0.1.0** fails while it waits for a deployment that is not active at once (it read the deployment list wrongly). Use the new CLI.
