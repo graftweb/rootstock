@@ -7,6 +7,7 @@ import { APP_VERSION_HEADER, RESERVED_HEADER_PREFIX, isAppId, type AppDescriptio
 import { FETCH_METHOD, TOKEN_METHOD, type DirectToken, type FetchRequest, type FetchResponse, type TokenRequest, type WireBody } from "./wire.js";
 
 export * from "./wire.js";
+export * from "./install.js";
 
 /** What rootstockProxy needs of a Graft host. */
 export interface ProxyHost {

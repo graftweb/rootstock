@@ -8,12 +8,18 @@
 </style>
 <h1>Notes</h1>
 <form id="add"><input id="text" placeholder="A note, stored by the backend" size="40"> <button>Add</button></form>
+<p>
+  <button id="export">Export</button> <label>every <input id="pace" type="number" min="0" max="1000" value="0" size="4"> ms</label>
+  <label>Import <input id="import" type="file" accept=".ndjson,.jsonl,application/x-ndjson"></label>
+  <span id="transfer"></span>
+</p>
+<pre id="exported"></pre>
 <p id="error"></p>
 <ul id="list"></ul>
 <script type="module">
   import { connect } from "/__graft/sdk/app.js";
-  // The host adds @graftweb/rootstock-graft's app module to the package as /rootstock-graft/app.js (see host/main.js).
-  import { backend } from "/rootstock-graft/app.js";
+  // @graftweb/rootstock-graft/app.bundle.js, in the package as /rootstock-graft.js (see host/main.js).
+  import { backend } from "/rootstock-graft.js";
 
   const app = await connect();
   const api = backend(app);
@@ -57,6 +63,45 @@
       $("text").value = "";
       await refresh();
     } catch (e) {
+      show(e);
+    }
+  };
+
+  // Export streams: the lines show as the backend writes them, and #transfer says when each chunk came.
+  $("export").onclick = async () => {
+    $("exported").textContent = "";
+    $("transfer").textContent = "exporting…";
+    try {
+      const started = performance.now();
+      const res = await api.fetch("/notes/export?pace=" + ($("pace").value || 0));
+      if (!res.ok) throw new Error(res.status + " " + (await res.text()));
+      const decoder = new TextDecoder();
+      const at = [];
+      for await (const chunk of res.body) {
+        at.push(Math.round(performance.now() - started));
+        $("exported").textContent += decoder.decode(chunk, { stream: true });
+      }
+      const lines = $("exported").textContent.split("\n").filter(Boolean).length;
+      $("transfer").textContent = "exported " + lines + " notes in " + at.length + " chunks";
+      $("transfer").dataset.chunks = JSON.stringify(at);
+    } catch (e) {
+      $("transfer").textContent = "";
+      show(e);
+    }
+  };
+
+  // Import sends the file as a stream: Graft carries it to the host, which forwards it to the backend.
+  $("import").onchange = async () => {
+    const file = $("import").files[0];
+    if (!file) return;
+    $("transfer").textContent = "importing " + file.size + " bytes…";
+    try {
+      const r = await call("/notes/import", { method: "POST", headers: { "content-type": "application/x-ndjson" }, body: file.stream() });
+      $("transfer").textContent = "imported " + r.imported + " notes, " + r.bytes + " bytes";
+      $("import").value = "";
+      await refresh();
+    } catch (e) {
+      $("transfer").textContent = "";
       show(e);
     }
   };

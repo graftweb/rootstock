@@ -23,6 +23,20 @@ A project has `rootstock.json`, a worker entry (`server/index.ts` by default) an
 
 `rootstock dev` prints the local host's address. `POST /token` with `{ "app": "<appId>", "azp"?: "<source app>", "sub"?: "<user>" }` returns an access token; `/apps/<appId>/<path>` forwards a request as the default user (`--user`, or the `x-dev-user` header; an empty header means anonymous). `rootstock dev` prints the app's log as it happens: one line per request (`12:00:01.234 GET /notes 200 3ms client  #1a2b3c4d`), per event, and per `console.*` call or exception of the worker. `rootstock dev --reset` deletes the local data first, for when an applied migration was edited (`E_MIGRATION_CHANGED`). `--app-origin "http://{key}.localhost:8787"` (`serve` and `dev`, or `ROOTSTOCK_APP_ORIGIN`) also serves each app on its own origin; see [App origins](../../docs/guide/app-origins.md).
 
+## Vite
+
+With Graft's Vite plugin, one `vite build` gives both packages, side by side next to `dist/`:
+
+```ts
+// vite.config.ts
+import graft from "@graftweb/vite-plugin";
+import rootstock from "@graftweb/rootstock-cli/vite";
+
+export default { plugins: [graft(), rootstock()] };
+```
+
+`rootstock({ dir, entry, out, minify, sourcemap })`: `dir` is where `rootstock.json` is (default: the Vite root), `out` a path relative to the root or `false`. It warns when `graft.json` and `rootstock.json` have different ids or versions, and a backend that does not build fails the build. During development, run `vite` and `rootstock dev` side by side.
+
 ## Watchdog
 
 `rootstock serve` and `rootstock dev` run workerd under a watchdog. workerd enforces no CPU limit, so an app's endless loop, or an unbounded SQL query, holds up the whole process; the watchdog notices and restarts it.

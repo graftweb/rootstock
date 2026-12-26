@@ -93,6 +93,8 @@ await admin.putResources("com.example.notes", [{ binding: "DB", granted: true }]
 await admin.putSecret("com.example.notes", "STRIPE_KEY", value);
 ```
 
+To show a person one list for a Graft app — what its front end asks of Graft and its backend of Rootstock — use `describeInstall({ graft: manifest, rootstock: req, graftGrant })` from `@graftweb/rootstock-graft/host`: items marked `granted: false` are new, `warnings` flag a front end and backend that do not fit, and `markdown` renders it. It decides nothing.
+
 A permission is `{ resource, access }`: `app:<appId>` with scope names, `host:<scope>` with `["call"]`, `infra:<kv|blob>:<name>` with `["r"]` or `["r","w"]`, `net:<origin>` with `["fetch"]`, `public:<path prefix>` with `["anonymous"]`. `"*"` in `access`, `app:*` and `host:*` are wildcards for a host that trusts silently. Decisions apply to running deployments at once; a newer version's new requests stay off until you grant them.
 
 A shared resource (`infra:kv:<name>`, `infra:blob:<name>`) belongs to the tenant, not to an app. Its quota is its own, the same for every app that writes to it (100 MB by default):

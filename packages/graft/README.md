@@ -26,4 +26,24 @@ import { backend } from "@graftweb/rootstock-graft/app";
 const res = await backend(app).fetch("/notes", { method: "POST", body: JSON.stringify({ text }) });
 ```
 
+An app without a build step ships `dist/app.bundle.js` (`@graftweb/rootstock-graft/app.bundle.js`): the app side in one self-contained ES module, to copy into the package and import by path. Request and response bodies may be streams; Graft carries them between frames as PortStreams, in every browser.
+
+Install:
+
+```ts
+import { describeInstall } from "@graftweb/rootstock-graft/host";
+
+const d = describeInstall({
+  graft: manifest,                                        // graft.json, or Graft's resolved manifest
+  rootstock: await admin.authRequests(manifest.id),       // absent when the app has no backend
+  graftGrant: previous?.grant,                            // to mark what is new
+  backends: [await admin.describe("com.example.contacts")], // scope descriptions of other backends it asks for
+});
+// d.items: one list, front end and backend, each { source, kind, label, detail?, granted? }
+// d.warnings: a front end that calls a backend it does not have, ids that differ, …
+// d.markdown: the same for an install dialog
+```
+
+It only describes: the host still decides the Graft grant (the registry's `decide`) and the Rootstock grant (`admin.putGrant`).
+
 `describeForAI(host, { forApp, describe })` adds the backends' scopes and API to `host.describeForAI()`. See [docs/design](../../docs/design/README.md) §6.

@@ -222,6 +222,8 @@ const app = await connect();
 const res = await backend(app).fetch("/notes", { method: "POST", body: JSON.stringify({ text }), headers: { "content-type": "application/json" } });
 ```
 
+Bodies may be streams both ways (`body: file.stream()`, `res.body`); Graft carries them between frames as PortStreams. An app without a build step copies `@graftweb/rootstock-graft/app.bundle.js`, one self-contained module, into its package and imports it by path.
+
 In `graft.json`, list `rootstock.fetch` in `uses.methods`. The host side is in [Getting started: host](getting-started-host.md#6-tokens-for-users). Without Graft, a front end calls `<gateway>/<tenant>/<appId>/<path>` with a token its host backend gives it.
 
 ## 9. Deploy
@@ -230,6 +232,8 @@ In `graft.json`, list `rootstock.fetch` in `uses.methods`. The host side is in [
 npx rootstock build notes     # .rootstock/com.example.notes-0.1.0.rootstock, and its digest
 npx rootstock deploy notes --url https://rs.example.com --key "$ROOTSTOCK_ADMIN_KEY"
 ```
+
+With Vite, `plugins: [graft(), rootstock()]` (`@graftweb/rootstock-cli/vite`) makes `vite build` write the `.rootstock` next to the `.graft`.
 
 Or the host publishes it from its backend (`admin.putPackage`, `admin.deploy`). Until the host grants what `rootstock.json` asks for, those parts stay off: `GET /v1/apps/{id}/auth-requests` lists what is missing.
 
