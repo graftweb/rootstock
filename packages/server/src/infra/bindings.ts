@@ -1,11 +1,11 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { RootstockError, type BlobConditional, type BlobMeta, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import type { OutgoingMessage } from "./appstate.js";
+import type { OutgoingMessage } from "./queue.js";
 import { contentStore, MAX_BLOB_BYTES, tooLarge } from "./content.js";
 import { conditionHolds, type KvObject } from "./kv.js";
 import { resourceObjectName, sharedObjectName } from "./names.js";
-import { appStateObject, kvObject, sqlObject } from "./objects.js";
+import { appStateObject, kvObject, queueObject, sqlObject } from "./objects.js";
 import { allowance, requireWrite, type BindingProps } from "./policy.js";
 import { capture, unwrap, type Result } from "./result.js";
 import type { SqlObject, SqlQuery } from "./sql.js";
@@ -168,7 +168,16 @@ export class QueueBinding extends Binding {
   send(messages: OutgoingMessage[]): Promise<Result<void>> {
     return capture(async () => {
       await this.allow();
-      unwrap(await appStateObject(this.env, this.props.tenantId, this.props.appId).send(this.props.binding, messages));
+      const { tenantId, appId, binding } = this.props;
+      const queue = queueObject(this.env, tenantId, appId, binding);
+      // The RPC type drops the error variant (its detail is unknown): the result is a Result all the same.
+      let sent = (await queue.send(messages)) as Result<void>;
+      if (!sent.ok && sent.error.code === "E_NOT_FOUND") {
+        // Not configured yet: an app activated before queues had their own objects.
+        unwrap(await appStateObject(this.env, tenantId, appId).moveQueues());
+        sent = (await queue.send(messages)) as Result<void>;
+      }
+      unwrap(sent);
     });
   }
 }

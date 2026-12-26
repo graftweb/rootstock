@@ -54,7 +54,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 |---|---|---|
 | `@graftweb/rootstock-protocol` | `packages/protocol` | 清单、Principal、Grant/Consent、断言与令牌、绑定接口、管理 API 形状、错误码、名字。无运行时依赖 |
 | `@graftweb/rootstock` | `packages/worker` | App 作者用的 Worker SDK：`defineWorker`（`ctx.principal`、scheduled/queue 映射）、`requireScope`、类型 |
-| `@graftweb/rootstock-server` | `packages/server` | 平台 Worker：`src/gateway`（入口、路由、principal 注入）、`src/ratelimit.ts` 与 `RateLimitObject`（限流，网关、auth 与 App→App 调用共用）、`src/control`（包、部署、迁移编排、回滚、promote、注册表）、`src/auth`（租户、JWKS、令牌交换、Grant/Consent、有效权力）、`src/infra`（SQL/KV/Blob/Secrets/Queue/Cron 的入口与 DO）、`src/runtime`（`RuntimeAdapter`：Worker Loader、egress） |
+| `@graftweb/rootstock-server` | `packages/server` | 平台 Worker：`src/gateway`（入口、路由、principal 注入）、`src/ratelimit.ts` 与 `RateLimitObject`（限流，网关、auth 与 App→App 调用共用）、`src/control`（包、部署、迁移编排、回滚、promote、注册表）、`src/auth`（租户、JWKS、令牌交换、Grant/Consent、有效权力）、`src/infra`（SQL/KV/Blob/Secrets/Queue/Cron 的入口与 DO，每队列一个 `QueueObject`）、`src/runtime`（`RuntimeAdapter`：Worker Loader、egress） |
 | `@graftweb/rootstock-host` | `packages/host` | Host 后端用：签用户断言、令牌交换客户端、管理 API 客户端（Node / Workers / Deno 通用，只用 WebCrypto 与 fetch） |
 | `@graftweb/rootstock-graft` | `packages/graft` | Graft 集成：Host 侧代理（azp 取自 `ctx.caller`）、App 侧 `backend(app).fetch`、describe 合并 |
 | `@graftweb/rootstock-cli` | `packages/cli` | `rootstock` 命令：`build`（.rootstock 包）、`check`、`dev`、`serve`（生成 workerd 配置并启动）、`deploy` |
@@ -181,7 +181,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.6 观测（`src/observe`）
 
-- 日志条目（`LogEntry`，`@graftweb/rootstock-protocol`）四类：`request`（网关和 `env.RS.app` 的每个请求：方法、App 自己的路径（不含查询串，查询串里常有令牌）、状态、到响应头为止的墙钟、平台错误码 `code`、主体类型 `principal`，App→App 时 `via` 为调用方）、`event`（每次 cron/队列投递：事件类型、状态，未答复为 0，抛出时 `error`）、`console`、`exception`。都带 `at`、`deployment`、`requestId`（与 `Rootstock-Request-Id` 相同；事件为投递时生成的 id）。认证失败、限流等平台答复也记入（App 存在时）；不存在的 App 不建日志。
+- 日志条目（`LogEntry`，`@graftweb/rootstock-protocol`）五类：`request`（网关和 `env.RS.app` 的每个请求：方法、App 自己的路径（不含查询串，查询串里常有令牌）、状态、到响应头为止的墙钟、平台错误码 `code`、主体类型 `principal`，App→App 时 `via` 为调用方）、`event`（每次 cron/队列投递：事件类型、状态，未答复为 0，抛出时 `error`）、`console`、`exception`、`alert`（平台告警，目前只有队列积压达到 `backlogAlert`：`resource`、`backlog`、`threshold`、`message`）。都带 `at`、`deployment`、`requestId`（与 `Rootstock-Request-Id` 相同；事件为投递时生成的 id）。认证失败、限流等平台答复也记入（App 存在时）；不存在的 App 不建日志。
 - console：包装模块在 isolate 加载时接管 `console.debug/info/log/warn/error/trace`，参数按字符串、`Error.stack`、JSON 依次格式化，单条 ≤ 4096 字符；清单 `secrets` 中长度 ≥ 6 的值替换为 `***`（尽力而为：拆开或编码过的值不在此列）。未捕获的异常记为 `exception`（含队列 handler 抛出的）。isolate 内同时只有一个请求在途时条目带该请求的 `requestId`。每次请求/事件结束、返回响应之前，包装模块用 `rs.log(entries)`（`PlatformEntrypoint.log`）一次送出本次积累的条目，至多 99 条，超出部分记一条"已丢弃 N 行"；响应之后（流式响应体、`waitUntil`）打印的随下一次请求送出。`PlatformEntrypoint.log` 以 props 中的租户、App、部署归属，只接受 `console`/`exception` 且重新校验级别、长度与时间，所以 App 只能写自己的日志。
 - 存储：`LogObject`（绑定 `LOGS`）每 (租户, App) 一个 SQLite DO（名 `logs:<tenant>:<app>`），环形缓冲：保留最近 5000 条且 ≤ 7 天，每次追加时修剪。写入在 isolate 内按 App 合批：某 App 的第一条条目安排 250 ms 后的一次写（挂在该请求的 `waitUntil` 上），其间到来的条目一起写入；每 App 积压 ≤ 1000 条。日志是尽力而为：isolate 被回收时未写入的条目丢失。CF 上新增 DO 类需要迁移标签（wrangler 的 `v2`）。
 - 同时，每条条目以一行 JSON 打到平台的 console：`{"rootstock":"log","tenantId","appId",...条目}`。workerd 打到 stdout，CF 上进入 Workers Logs（`observability`），所以运维可以直接收集，不必轮询 API。
@@ -201,7 +201,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
-- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）。
+- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、批量（`maxWaitMs` 后投递不满的批、攒满即投）与积压告警（`alerting`、usage、`alert` 日志）、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
 - **Cloudflare staging**（`.github/workflows/cloudflare-conformance.yml`，每晚与手动触发）：用仓库 secrets `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 把当前提交部署为 `rootstock-staging`，每次运行换一个新的 operator key（`ROOTSTOCK_OPERATOR_KEY` 环境变量交给部署脚本），以 `CONFORMANCE_SLOW=1` 跑远端 suite。suite 把登记的租户 id 追加到 `CONFORMANCE_TENANT_LOG`，最后一步无论成败都按该文件删除这些租户。staging 地址默认是 `https://rootstock-staging.<账户子域>.workers.dev`，可用仓库变量 `ROOTSTOCK_STAGING_URL` 覆盖。
 - **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 40/s 节流以避开网关的每调用方限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：
@@ -232,11 +232,12 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 绑定 shim | `BINDINGS_SHIM_SOURCE`（模块 `__rootstock/bindings.js`，无依赖）。RPC stub 给不出 D1 那种同步 `prepare()`、按 type 重载的 `get()` 或带 body 的对象，所以入口只暴露简单方法，由 runtime 的包装模块在调用 App 前 `wrapEnv(env)`，按 `env.__rootstock_bindings` 把 stub 包成 `@graftweb/rootstock-protocol` 的接口。`wrapEnv` 幂等、不动未知键。包装模块在 `__rootstock/main.js` 时应 `import "./bindings.js"`：Worker Loader 的模块名按导入方路径相对解析 |
 | `SqlObject` | 每 (租户, App, 绑定) 一个 SQLite DO，即 App 的数据库 |
 | `KvObject` | 每个 KV 绑定或共享 KV 一个；每个 blob 绑定或共享 blob 的元数据也各一个（同一个类，实例只用其一） |
-| `AppStateObject` | 每 (租户, App) 一个：资源裁决、secrets（密文）、活动清单的队列与调度设置、队列消息、调度状态；alarm 驱动投递 |
+| `AppStateObject` | 每 (租户, App) 一个：资源裁决、secrets（密文）、活动清单的队列设置（配置给各 `QueueObject`）与调度、调度状态；alarm 驱动调度投递 |
+| `QueueObject` | 每 (租户, App, 队列绑定) 一个（绑定 `QUEUES`）：该队列的消息、去重键、死信与投递，alarm 驱动；CF 上为迁移标签 `v4` |
 | `LogObject` | 不属于 infra，见 §8.6：每 (租户, App) 一个，App 的日志 |
 | BLOBS | blob 内容按随机内容 id 存为 `c/<hh>/<id>`（CF 上 R2，workerd 上可写 disk 服务），与 App 的键无关，键到不了别的数据或存储之外的路径 |
 
-DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
+DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`；队列为 `app:<tenant>:<app>:queue:<binding>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
 
 ### 10.2 授权、配额与生效时间
 
@@ -263,10 +264,14 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.6 队列与调度
 
-- `send`/`sendBatch` 写入 `AppStateObject`：消息 ≤ 128 KiB（JSON）、每批 ≤ 100 条且 ≤ 256 KiB、`delaySeconds` ≤ 12 h、每 App 积压 ≤ 10 万条；`dedupKey` 10 分钟内去重。消息体必须可 JSON 序列化。
-- alarm 按队列每批 ≤ 10 条投递，经 runtime 的 `EventsEntrypoint.deliver`（`POST /__rootstock/events/queue`，格式见 `protocol/src/events.ts`）。投递时 attempts+1 并加租约（10 分钟 + 1 分钟），平台崩溃后租约到期即重投——至少一次。未列入 `retry` 的消息视为 ack；非 2xx 视为全部重试（显式 ack 的除外）。重试延迟为 App 指定值或 10 s × 2^(n-1)（上限 15 分钟）；投递次数超过 `maxRetries`+1 后进入死信（`deadLetter` 默认 true），否则丢弃。管理 API 可列出、重放、删除死信。
+- 每个队列一个 `QueueObject`，一个忙碌的队列不拖慢同一 App 的其他队列与调度。`activate` 把清单的队列设置配置给各对象（`configure`），队列离开清单或 `uninstall` 时停止投递，消息保留到再次配置。
+- `send`/`sendBatch` 写入该队列的对象：消息 ≤ 128 KiB（JSON）、每批 ≤ 100 条且 ≤ 256 KiB、`delaySeconds` ≤ 12 h、每队列积压 ≤ 10 万条（`E_QUOTA`）；`dedupKey` 10 分钟内去重。消息体必须可 JSON 序列化。
+- 批量与并发按 Cloudflare Queues 的语义：清单 `maxBatchSize`（1–100，默认 10）为每批上限，攒满即投；不满的批在其中最早的可投消息等了 `maxWaitMs`（0–60000，默认 0，即立即投递；CF 默认 5 s）后投递；`maxConcurrency`（1–10，默认 1）为同时在投的批数。不保证顺序。
+- alarm 经 runtime 的 `EventsEntrypoint.deliver`（`POST /__rootstock/events/queue`，格式见 `protocol/src/events.ts`）投递。投递时 attempts+1 并加租约（10 分钟 + 1 分钟），平台崩溃后租约到期即重投——至少一次。未列入 `retry` 的消息视为 ack；非 2xx 视为全部重试（显式 ack 的除外）。重试延迟为 App 指定值或 10 s × 2^(n-1)（上限 15 分钟）；投递次数超过 `maxRetries`+1 后进入死信（`deadLetter` 默认 true），否则丢弃。管理 API 可列出、重放、删除死信。
+- 计量与告警：`QueueInfo`（`GET /v1/apps/{id}/queues`）与 usage 给出积压、在投数、死信数、最早消息的等待时间 `oldestAgeMs` 与生效的批量设置。清单 `backlogAlert` 设了时，积压达到阈值即告警一次（`alerting` 变为 true），回落到阈值以下后复位：平台 console 打一行 `{"rootstock":"alert",...}`，App 日志记一条 `alert` 条目（§8.6）。
+- 升级：此前队列消息存在 `AppStateObject` 中。旧表的消息、死信与去重键由 `AppStateObject` 分块（≤ 4 MB）移交给各 `QueueObject`（`adopt`，幂等）后删除；移交在它的下一次 alarm、第一次队列管理请求或第一次 `send` 时进行，期间消息不丢，可能重投一次。
 - 调度：`activate` 同步清单的 `schedules`；下一次运行时间按五字段 cron 与 IANA 时区计算（不存在的本地时间跳过，重复的本地时间只运行一次）。到期时投递 `scheduled`；上一次仍在运行则本次跳过（`lastStatus: "skipped"`），从不重叠；停机期间错过的多次只补最近一次；失败在 1、2 分钟后重试，共 3 次。
-- 同一 alarm 内各队列与各调度并发投递；长时间运行的调度不阻塞队列（队列在此期间每秒轮询）。投递超时 10 分钟。
+- 同一 alarm 内各调度并发投递，从不重叠。投递超时 10 分钟。
 - `uninstall` 停止调度与投递，数据保留。
 
 ### 10.7 Secrets
@@ -279,5 +284,5 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.9 测试
 
-`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
+`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
 

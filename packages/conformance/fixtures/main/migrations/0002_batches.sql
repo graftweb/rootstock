@@ -1,0 +1,1 @@
+CREATE TABLE batches (queue TEXT NOT NULL, size INTEGER NOT NULL, waited INTEGER NOT NULL);

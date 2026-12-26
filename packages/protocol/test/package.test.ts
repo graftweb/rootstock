@@ -14,7 +14,7 @@ const good = {
     DB: { type: "sql", migrations: "migrations/", quota: "1GB" },
     FILES: { type: "blob", quota: "5GB" },
     CACHE: { type: "kv" },
-    JOBS: { type: "queue", maxRetries: 5, deadLetter: true },
+    JOBS: { type: "queue", maxRetries: 5, deadLetter: true, maxBatchSize: 50, maxWaitMs: 5000, maxConcurrency: 4, backlogAlert: 1000 },
     CONTACTS: { type: "kv", shared: "acme.crm/contacts", access: "r", reason: "read contacts" },
   },
   schedules: [{ name: "nightly-report", cron: "0 2 * * *", timezone: "Asia/Shanghai" }],
@@ -58,6 +58,11 @@ describe("manifest validation", () => {
     expect(paths).toEqual(
       expect.arrayContaining(["/version", "/resources/db", "/resources/Q/quota", "/resources/S/access", "/schedules/0/cron", "/schedules/1/cron", "/vars/RS", "/extra"]),
     );
+  });
+
+  it("bounds queue batching and concurrency", () => {
+    const r = validateManifest({ ...good, resources: { Q: { type: "queue", maxBatchSize: 101, maxWaitMs: 60_001, maxConcurrency: 0, backlogAlert: 0 } } });
+    expect(r.issues.map((i) => i.path).sort()).toEqual(["/resources/Q/backlogAlert", "/resources/Q/maxBatchSize", "/resources/Q/maxConcurrency", "/resources/Q/maxWaitMs"]);
   });
 
   it("requires the core fields", () => {

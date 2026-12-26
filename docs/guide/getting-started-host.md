@@ -167,7 +167,7 @@ The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.rea
 
 ## 10. Logs
 
-Each app has a log: every request (method, path without the query, status, wall time, error code, kind of caller), every scheduled or queue event, and what the app's worker printed with `console.*` or threw. Values of the app's secrets are masked. The log keeps the last 5000 entries, for at most seven days.
+Each app has a log: every request (method, path without the query, status, wall time, error code, kind of caller), every scheduled or queue event, what the app's worker printed with `console.*` or threw, and platform alerts (`type: "alert"`: a queue's backlog reached the manifest's `backlogAlert`; `admin.queues(appId)` and `admin.usage(appId)` show `alerting` until it falls below). Values of the app's secrets are masked. The log keeps the last 5000 entries, for at most seven days.
 
 ```ts
 const page = await admin.logs("com.acme.notes", { limit: 50 }); // the newest 50, oldest first

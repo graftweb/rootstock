@@ -13,8 +13,10 @@ export interface PlatformEnv {
   SQL: DurableObjectNamespace;
   /** Per (tenant, app, binding) or per shared name: key-value, and the metadata of blob bindings (infra). */
   KV: DurableObjectNamespace;
-  /** Per (tenant, app): queues, schedules and their alarms; secrets (infra). */
+  /** Per (tenant, app): resource decisions, secrets, schedules and their alarm (infra). */
   APPSTATE: DurableObjectNamespace;
+  /** Per (tenant, app, queue binding): a queue's messages, dead letters and delivery (infra). */
+  QUEUES: DurableObjectNamespace;
   /** Per (tenant, app): the app's log of requests, events and console output (observe). */
   LOGS: DurableObjectNamespace;
   /** Per app and per tenant: the global rate-limit buckets (src/ratelimit.ts). Without it every limit counts per isolate. */
@@ -74,9 +76,10 @@ export const DURABLE_OBJECT_CLASSES = {
   APPSTATE: "AppStateObject",
   LOGS: "LogObject",
   RATELIMIT: "RateLimitObject",
+  QUEUES: "QueueObject",
 } as const satisfies Record<DurableObjectBinding, string>;
 
-export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE" | "LOGS" | "RATELIMIT";
+export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE" | "LOGS" | "RATELIMIT" | "QUEUES";
 
 /** The subset of the Worker Loader binding Rootstock uses (workerd `workerLoader`, Cloudflare Dynamic Worker Loader). */
 export interface WorkerLoader {

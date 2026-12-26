@@ -2,6 +2,7 @@ import {
   isAppId,
   RootstockError,
   type AppUsage,
+  type QueueInfo,
   type ResourceDecision,
   type ResourceRequest,
   type ResourceState,
@@ -10,12 +11,12 @@ import {
 import type { PlatformEnv } from "../env.js";
 import type { Infra, InfraDeps } from "../internal.js";
 import type { ActiveConfig } from "./appstate.js";
-import { QUEUE_LIMITS } from "./appstate.js";
+import { queueSettings } from "./queue.js";
 import { checkTimeZone, parseCron } from "./cron.js";
 import { fingerprint, openSecret, sealSecret } from "./crypto.js";
 import { exportApp } from "./export.js";
 import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, type ResourceType } from "./names.js";
-import { ownKv, ownSql } from "./objects.js";
+import { ownKv, ownSql, queueObject } from "./objects.js";
 import { appState, cached, decisionFor, invalidate, permissions, quotaFor, sharedAccess, type BindingProps } from "./policy.js";
 import { unwrap } from "./result.js";
 import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
@@ -23,6 +24,7 @@ import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
 export { SqlObject } from "./sql.js";
 export { KvObject } from "./kv.js";
 export { AppStateObject } from "./appstate.js";
+export { QueueObject } from "./queue.js";
 export { SqlBinding, KvBinding, BlobBinding, QueueBinding } from "./bindings.js";
 export { BINDINGS_SHIM_MODULE, BINDINGS_SHIM_SOURCE, BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
 
@@ -102,7 +104,7 @@ function activeConfig(manifest: RootstockManifest): ActiveConfig {
       .filter((r) => r.request.type === "queue")
       .map((r) => {
         const q = r.request as Extract<ResourceRequest, { type: "queue" }>;
-        return { binding: r.binding, maxRetries: q.maxRetries ?? QUEUE_LIMITS.defaultMaxRetries, deadLetter: q.deadLetter ?? true };
+        return { binding: r.binding, ...queueSettings(q) };
       }),
     schedules: (manifest.schedules ?? []).map((s) => ({ name: s.name, cron: s.cron, timezone: s.timezone ?? "UTC" })),
   };
@@ -247,16 +249,20 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       }
 
       if (section === "queues") {
-        if (rest.length === 0 && method === "GET") return Response.json(unwrap(await stub.queues()));
+        // Messages an earlier version kept in the app's state object show up here too.
+        unwrap(await stub.moveQueues());
+        if (rest.length === 0 && method === "GET") return Response.json(await queueInfos(tenantId, appId));
         if (rest.length >= 2 && rest[1] === "dead-letter") {
           const binding = rest[0]!;
+          if (!BINDING_PATTERN.test(binding)) throw new RootstockError("E_NOT_FOUND", `no queue ${binding}`);
+          const queue = queueObject(env, tenantId, appId, binding);
           if (rest.length === 2 && method === "GET") {
             const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 100) || 100, 1), 1000);
-            return Response.json(unwrap(await stub.deadLetters(binding, limit, url.searchParams.get("cursor") ?? undefined)));
+            return Response.json(unwrap(await queue.deadLetters(limit, url.searchParams.get("cursor") ?? undefined)));
           }
           const ids = await optionalIds(request);
-          if (rest.length === 3 && rest[2] === "replay" && method === "POST") return Response.json({ replayed: unwrap(await stub.replay(binding, ids)) });
-          if (rest.length === 2 && method === "DELETE") return Response.json({ deleted: unwrap(await stub.purge(binding, ids)) });
+          if (rest.length === 3 && rest[2] === "replay" && method === "POST") return Response.json({ replayed: unwrap(await queue.replay(ids)) });
+          if (rest.length === 2 && method === "DELETE") return Response.json({ deleted: unwrap(await queue.purge(ids)) });
         }
         throw notFound();
       }
@@ -303,10 +309,17 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
     return states;
   }
 
+  /** The active manifest's queues, as their objects see them. */
+  async function queueInfos(tenantId: string, appId: string): Promise<QueueInfo[]> {
+    const state = unwrap(await appState(env, tenantId, appId).snapshot());
+    return Promise.all((state.active?.queues ?? []).map(async ({ binding, ...settings }) => unwrap(await queueObject(env, tenantId, appId, binding).info(binding, settings))));
+  }
+
   async function usage(tenantId: string, appId: string): Promise<AppUsage> {
     const stub = appState(env, tenantId, appId);
+    unwrap(await stub.moveQueues());
     const state = unwrap(await stub.snapshot());
-    const queues = unwrap(await stub.queues());
+    const queues = await queueInfos(tenantId, appId);
     const out: AppUsage = { appId, resources: {} };
     await Promise.all(
       (state.active?.resources ?? [])
@@ -323,7 +336,13 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
             const u = unwrap(await kvObject(tenantId, appId, "blob", r.binding).blobUsage());
             out.resources[r.binding] = { type: "blob", bytes: u.bytes, quota, objects: u.objects };
           } else {
-            out.resources[r.binding] = { type: "queue", backlog: queues.find((q) => q.binding === r.binding)?.backlog ?? 0 };
+            const q = queues.find((q) => q.binding === r.binding);
+            out.resources[r.binding] = {
+              type: "queue",
+              backlog: q?.backlog ?? 0,
+              ...(q?.oldestAgeMs !== undefined ? { oldestAgeMs: q.oldestAgeMs } : {}),
+              ...(q?.backlogAlert !== undefined ? { backlogAlert: q.backlogAlert, alerting: q.alerting } : {}),
+            };
           }
         }),
     );

@@ -327,7 +327,7 @@ describe("infra in workerd", () => {
     expect(results.queue).toEqual(["q:1", "q:2", "q:3"]);
     expect(results.attempts).toEqual([1, 2]);
     const queues = await eventually(() => getJson("/admin/queues"), (v) => v[0]?.deadLetter === 1);
-    expect(queues).toEqual([{ binding: "JOBS", backlog: 0, inFlight: 0, deadLetter: 1, maxRetries: 1, deadLetterEnabled: true }]);
+    expect(queues).toEqual([{ binding: "JOBS", backlog: 0, inFlight: 0, deadLetter: 1, maxRetries: 1, deadLetterEnabled: true, maxBatchSize: 10, maxWaitMs: 0, maxConcurrency: 1, alerting: false }]);
     const dead = await getJson("/admin/queues/JOBS/dead-letter");
     expect(dead.items).toHaveLength(1);
     expect(dead.items[0]).toMatchObject({ body: { fail: true }, attempts: 2, error: "retried by the app" });

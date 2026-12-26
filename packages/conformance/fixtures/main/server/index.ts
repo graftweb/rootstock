@@ -8,6 +8,7 @@ interface Env {
   SMALL: KvStore;
   FILES: BlobStore;
   JOBS: Queue;
+  SLOW: Queue;
   GREETING: string;
   RS: RootstockPlatform;
 }
@@ -43,6 +44,11 @@ export default {
     if (path === EVENTS_PATH + "queue" && method === "POST") {
       const p = principalOf(request);
       const event = (await request.json()) as QueueEvent;
+      if (event.queue === "SLOW") {
+        const waited = Date.now() - Math.min(...event.messages.map((m) => m.timestamp));
+        await env.DB.prepare("INSERT INTO batches (queue, size, waited) VALUES (?, ?, ?)").bind(event.queue, event.messages.length, waited).run();
+        return json({});
+      }
       const result: QueueEventResult = { retry: [] };
       for (const m of event.messages) {
         await env.DB.prepare("INSERT INTO received (id, body, attempts, kind) VALUES (?, ?, ?, ?)").bind(m.id, JSON.stringify(m.body), m.attempts, p.kind).run();
@@ -133,6 +139,8 @@ export default {
 
     // Queue and schedules
     if (path === "/queue" && method === "POST") return attempt(async () => env.JOBS.send(await request.json()));
+    if (path === "/slow" && method === "POST") return attempt(async () => env.SLOW.sendBatch(await request.json()));
+    if (path === "/slow/batches") return attempt(async () => (await env.DB.prepare("SELECT size, waited FROM batches ORDER BY rowid").all()).results);
     if (path === "/queue/received") return attempt(async () => (await env.DB.prepare("SELECT id, body, attempts, kind FROM received ORDER BY rowid").all()).results);
     if (path === "/ticks") return attempt(async () => (await env.DB.prepare("SELECT name, at, kind FROM ticks ORDER BY at").all()).results);
 

@@ -11,7 +11,7 @@ rootstock deploy --url https://rs.example.com --key $ROOTSTOCK_ADMIN_KEY
 rootstock deployments | rollback [--to <id>] | promote <draft> | describe
 rootstock secrets list | secrets set <NAME> [value]
 rootstock grant show
-rootstock logs [--follow] [--type request|event|console|exception] [--request <id>]
+rootstock logs [--follow] [--type request|event|console|exception|alert] [--request <id>]
 ```
 
 The admin commands take `--url` and `--key` (or `--tenant` and `--private-key`), or `ROOTSTOCK_URL`, `ROOTSTOCK_ADMIN_KEY`, `ROOTSTOCK_TENANT` and `ROOTSTOCK_PRIVATE_KEY`; `--app <id>` defaults to the id in `./rootstock.json`. `rootstock help` lists every option.
