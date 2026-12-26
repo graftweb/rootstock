@@ -1,6 +1,7 @@
 /*
  * The control plane: package upload, deployments (migrate, then switch the active pointer),
- * rollback with a schema guard, draft promotion, uninstall, history and describe.
+ * rollback with a schema guard, draft promotion, uninstall, history and describe, and the circuit
+ * breaker that suspends an app after repeated timeouts, limit errors or restarts.
  */
 import {
   DEFAULT_MAIN,
@@ -8,6 +9,7 @@ import {
   DIGEST_PATTERN,
   MANIFEST_FILE,
   RootstockError,
+  TENANT_ID_PATTERN,
   draftBase,
   isAppId,
   listMigrations,
@@ -15,18 +17,24 @@ import {
   schemaVersion,
   validateManifest,
   type AppDescription,
+  type AppSuspension,
   type Deployment,
   type DeployRequest,
   type RollbackRequest,
   type RootstockManifest,
+  type StrikeKind,
+  type StrikeRequest,
+  type Suspension,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import type { ActiveApp, Control, ControlDeps } from "../internal.js";
+import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
 import { readZip } from "./zip.js";
 
 export { RegistryObject } from "./registry.js";
+export { BREAKER, breakerPolicy } from "./breaker.js";
 
 /** Upload limits. */
 export const PACKAGE_LIMITS = { maxUploadBytes: 10 << 20, maxEntries: 1000, maxBytes: 50 << 20 };
@@ -43,7 +51,7 @@ type Registry = DurableObjectStub<RegistryObject>;
 
 interface PointerEntry {
   at: number;
-  value: { deployment: Deployment; manifest: RootstockManifest } | null;
+  value: { deployment: Deployment; manifest: RootstockManifest; suspended?: Suspension } | null;
 }
 
 // Isolate caches. Pointers expire quickly; package content never changes for a digest.
@@ -55,10 +63,25 @@ const MAX_CONTENTS = 64;
 export interface PlatformControl extends Control {
   /** Whether the app was ever deployed: tells "no such app" (404) from "no active deployment" (503). */
   exists(tenantId: string, appId: string): Promise<boolean>;
+  /** The operator's part of control (POST /v1/tenants/{t}/apps/{a}/strikes); the caller has checked the operator key. */
+  handleOperator(request: Request, url: URL): Promise<Response | undefined>;
 }
 
 export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformControl {
   const registry = (tenantId: string): Registry => env.REGISTRY.get(env.REGISTRY.idFromName(tenantId)) as unknown as Registry;
+  let policy: BreakerPolicy | undefined;
+  const breaker = () => {
+    if (!policy) {
+      try {
+        policy = breakerPolicy(env.ROOTSTOCK_BREAKER);
+      } catch (e) {
+        // A typo must not switch the breaker off: keep the defaults, and say so.
+        console.error("rootstock: " + (e as Error).message + "; using the default circuit breaker policy");
+        policy = BREAKER;
+      }
+    }
+    return policy;
+  };
 
   async function pointer(tenantId: string, appId: string, fresh = false) {
     const key = tenantId + "/" + appId;
@@ -85,7 +108,43 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const p = await pointer(tenantId, appId);
     if (!p) return undefined;
     const { modules, mainModule } = await content(tenantId, p.deployment.digest, p.manifest);
-    return { deployment: p.deployment, manifest: p.manifest, modules, mainModule };
+    const app: ActiveApp = { deployment: p.deployment, manifest: p.manifest, modules, mainModule };
+    if (p.suspended) app.suspended = p.suspended;
+    return app;
+  }
+
+  async function strike(tenantId: string, appId: string, input: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<void> {
+    try {
+      await record(tenantId, appId, input);
+    } catch {
+      // The breaker is a safety net: failing to count must not change the answer the caller gets.
+    }
+  }
+
+  async function record(tenantId: string, appId: string, input: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<AppSuspension | null> {
+    const state = (await registry(tenantId).strike(appId, input, breaker())) as AppSuspension | null;
+    // This isolate sees a suspension at once; others within the pointer's TTL.
+    if (state?.suspended) pointers.delete(tenantId + "/" + appId);
+    return state;
+  }
+
+  async function handleOperator(request: Request, url: URL): Promise<Response | undefined> {
+    const m = /^\/v1\/tenants\/([^/]+)\/apps\/([^/]+)\/strikes$/.exec(url.pathname);
+    if (!m) return undefined;
+    if (request.method !== "POST") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "POST" } });
+    const tenantId = safeDecode(m[1]!) ?? "";
+    const appId = safeDecode(m[2]!) ?? "";
+    if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid tenant or app id");
+    const body = await json<StrikeRequest>(request);
+    if (!STRIKE_KINDS.includes(body?.kind)) throw new RootstockError("E_INVALID_REQUEST", "a strike needs { kind: " + STRIKE_KINDS.map((k) => JSON.stringify(k)).join(" | ") + " }");
+    for (const key of ["deployment", "requestId", "cause"] as const) {
+      if (body[key] !== undefined && typeof body[key] !== "string") throw new RootstockError("E_INVALID_REQUEST", key + " must be a string");
+    }
+    const deployment = body.deployment ?? (await pointer(tenantId, appId, true))?.deployment.id;
+    if (!deployment) throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
+    const state = await record(tenantId, appId, { kind: body.kind, deployment, ...(body.requestId ? { requestId: body.requestId } : {}), ...(body.cause ? { cause: body.cause } : {}) });
+    if (!state) throw new RootstockError("E_CONFLICT", "the deployment is not the active one", { deployment });
+    return Response.json(state);
   }
 
   async function upload(request: Request, tenantId: string, appId: string, digest: string): Promise<Response> {
@@ -226,7 +285,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
-    const known = rest === "" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest.startsWith("/packages/");
+    const known = rest === "" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest.startsWith("/packages/");
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
@@ -243,6 +302,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (route("/rollback", "POST")) return Response.json(await rollback(tenantId, appId, await json<RollbackRequest>(request)), { status: 201 });
     if (route("/promote", "POST")) return Response.json(await promote(tenantId, appId, await json<{ expectedActive?: string | null }>(request, true)), { status: 201 });
     if (route("/describe", "GET")) return Response.json(await describe(tenantId, appId));
+    if (route("/suspension", "GET")) return Response.json((await registry(tenantId).suspension(appId, breaker())) as AppSuspension);
+    if (route("/suspension", "DELETE")) {
+      await registry(tenantId).resume(appId);
+      pointers.delete(tenantId + "/" + appId);
+      return new Response(null, { status: 204 });
+    }
     if (route("", "DELETE")) {
       const known = (await registry(tenantId).uninstall(appId)) as boolean;
       pointers.delete(tenantId + "/" + appId);
@@ -258,13 +323,14 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return (await registry(tenantId).known(appId)) as boolean;
   }
 
-  return { active, handle, exists };
+  return { active, strike, handle, handleOperator, exists };
 }
 
 function allowFor(rest: string): string {
   if (rest.startsWith("/packages/")) return "PUT";
   if (rest === "/deployments") return "GET, POST";
   if (rest === "/describe") return "GET";
+  if (rest === "/suspension") return "GET, DELETE";
   return "POST";
 }
 

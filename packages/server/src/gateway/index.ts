@@ -111,6 +111,13 @@ async function dispatch(
       await auditRequest(env, request, url, own, requestId, () => m.auth.admin(request));
       return platform(own);
     }
+    if (url.pathname.startsWith("/v1/tenants/")) {
+      m.auth.operator(request);
+      const res = await m.control.handleOperator(request, url);
+      if (!res) throw new RootstockError("E_NOT_FOUND", "no such operator endpoint: " + request.method + " " + url.pathname);
+      await auditRequest(env, request, url, res, requestId, () => m.auth.admin(request));
+      return platform(res);
+    }
     const identity = await m.auth.admin(request);
     const { tenantId } = identity;
     const res = (await m.control.handle(request, url, tenantId)) ?? (await m.infra.handle(request, url, tenantId)) ?? (await m.observe.handle(request, url, tenantId)) ?? (await handleAudit(env, request, url, tenantId));

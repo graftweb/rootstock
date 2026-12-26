@@ -24,7 +24,7 @@ import type { PlatformEnv, WorkerCode } from "../env.js";
 import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
 import { consoleEntries, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
-import { IDENTITY_SHIM, LIMIT_ERROR, META_KEY, SHIM_MODULE, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
+import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
 export const REQUEST_WALL_MS = 30_000;
@@ -32,6 +32,8 @@ export const REQUEST_WALL_MS = 30_000;
 export const EVENT_WALL_MS = 15 * 60_000;
 /** Subrequests per invocation unless the manifest asks for fewer. */
 export const DEFAULT_SUBREQUESTS = 50;
+/** The source field of the lines ROOTSTOCK_INFLIGHT_LOG writes (the watchdog of rootstock serve reads them). */
+export const INFLIGHT_SOURCE = "rootstock-inflight";
 /** How long the egress entrypoint trusts a copy of an app's permissions. */
 const PERMISSIONS_TTL_MS = 5_000;
 
@@ -101,6 +103,13 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
 
   async function start(app: ActiveApp, principal: Principal, wallMs: number): Promise<{ entry: Entry; rs: Fetcher }> {
     const tenantId = principal.tenantId;
+    if (app.suspended) {
+      throw new RootstockError("E_APP_SUSPENDED", "the app is suspended after repeated failures; redeploy or resume it", {
+        appId: app.deployment.appId,
+        since: app.suspended.since,
+        reason: app.suspended.reason,
+      });
+    }
     const revision = await deps.infra.envRevision(tenantId, app.deployment.appId);
     const worker = load(tenantId, app, revision);
     const props: PlatformProps = {
@@ -114,14 +123,40 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     return { entry: worker.getEntrypoint(WRAPPER_ENTRYPOINT) as unknown as Entry, rs: exports.PlatformEntrypoint!({ props }) };
   }
 
-  async function run(call: Promise<Response>, wallMs: number): Promise<Response> {
+  /**
+   * One invocation of an app worker, bounded by the wall clock. Timeouts and platform limits count
+   * against the app's circuit breaker; with ROOTSTOCK_INFLIGHT_LOG its start and end are logged.
+   */
+  async function run(app: ActiveApp, principal: Principal, kind: string, call: () => Promise<Response>, wallMs: number): Promise<Response> {
+    const tenantId = principal.tenantId;
+    const appId = app.deployment.appId;
+    const strike = (k: "timeout" | "limit", cause: string) =>
+      deps.control.strike(tenantId, appId, { kind: k, deployment: app.deployment.id, requestId: principal.requestId, cause });
+    const done = env.ROOTSTOCK_INFLIGHT_LOG === "stdout" ? inflight(tenantId, appId, app.deployment.id, principal.requestId, kind) : undefined;
     try {
-      return await withTimeout(call, wallMs);
+      const res = await withTimeout(call(), wallMs);
+      // The wrapper caught a limit error the app's code saw.
+      if (res.headers.has(LIMIT_HEADER)) {
+        const out = new Response(res.body, res);
+        out.headers.delete(LIMIT_HEADER);
+        await strike("limit", res.headers.get(LIMIT_HEADER) ?? "");
+        return out;
+      }
+      return res;
     } catch (e) {
+      if (e instanceof RootstockError && e.code === "E_LIMIT_EXCEEDED") {
+        await strike("timeout", e.message);
+        throw e;
+      }
       // The isolate itself was stopped (CPU, memory, concurrency): the app gets the limit error.
       const message = e instanceof Error ? e.message : String(e);
-      if (!(e instanceof RootstockError) && LIMIT_ERROR.test(message)) throw new RootstockError("E_LIMIT_EXCEEDED", "the app's worker exceeded a platform limit", { cause: message });
+      if (!(e instanceof RootstockError) && LIMIT_ERROR.test(message)) {
+        await strike("limit", message);
+        throw new RootstockError("E_LIMIT_EXCEEDED", "the app's worker exceeded a platform limit", { cause: message });
+      }
       throw e;
+    } finally {
+      done?.();
     }
   }
 
@@ -130,15 +165,31 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     const headers = new Headers(request.headers);
     headers.set(PRINCIPAL_HEADER, encodePrincipal(principal));
     headers.set(REQUEST_ID_HEADER, principal.requestId);
-    return run(entry.handle(new Request(request, { headers }), rs), REQUEST_WALL_MS);
+    return run(app, principal, "request", () => entry.handle(new Request(request, { headers }), rs), REQUEST_WALL_MS);
   }
 
   async function deliver(app: ActiveApp, event: PlatformEvent, principal: Principal): Promise<Response> {
     const { entry, rs } = await start(app, principal, EVENT_WALL_MS);
-    return run(entry.event(event.type, event.event, principal, rs), EVENT_WALL_MS);
+    return run(app, principal, event.type, () => entry.event(event.type, event.event, principal, rs), EVENT_WALL_MS);
   }
 
   return { invoke, deliver };
+}
+
+// Invocations of this isolate, numbered: request ids repeat along App → App calls. (No random values at global scope.)
+let isolateId: string | undefined;
+let invocations = 0;
+
+/**
+ * Log the start of an invocation on stdout; the returned function logs its end. A busy loop or an
+ * endless query holds up a workerd process before the end line, so the last invocations without
+ * one tell the watchdog which app to blame for the restart.
+ */
+function inflight(tenantId: string, appId: string, deployment: string, requestId: string, kind: string): () => void {
+  isolateId ??= crypto.randomUUID().slice(0, 8);
+  const id = isolateId + "-" + ++invocations;
+  console.log(JSON.stringify({ source: INFLIGHT_SOURCE, phase: "start", id, tenantId, appId, deployment, requestId, kind }));
+  return () => console.log(JSON.stringify({ source: INFLIGHT_SOURCE, phase: "end", id }));
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {

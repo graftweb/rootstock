@@ -3,6 +3,7 @@ import type {
   AppDescription,
   AppGrant,
   AppGrantInput,
+  AppSuspension,
   AppUsage,
   AuditPage,
   AuthRequests,
@@ -16,6 +17,7 @@ import type {
   QueueInfo,
   ResourceDecision,
   ResourceState,
+  StrikeRequest,
   RollbackRequest,
   ScheduleInfo,
   SecretInfo,
@@ -117,6 +119,10 @@ export function createAdminClient(options: AdminClientOptions) {
     promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
     uninstall: (appId: string) => none(call({ method: "DELETE", path: app(appId) })),
     describe: (appId: string) => json<AppDescription>(call({ method: "GET", path: app(appId) + "/describe" })),
+    /** Whether the circuit breaker took the app offline, and its recent strikes. */
+    suspension: (appId: string) => json<AppSuspension>(call({ method: "GET", path: app(appId) + "/suspension" })),
+    /** Bring a suspended app back online (and forget its strikes) without redeploying it. */
+    resume: (appId: string) => none(call({ method: "DELETE", path: app(appId) + "/suspension" })),
     // authorization
     authRequests: (appId: string) => json<AuthRequests>(call({ method: "GET", path: app(appId) + "/auth-requests" })),
     /** The grant, or undefined when there is none. */
@@ -177,6 +183,8 @@ export function createOperatorClient(options: { url: string; operatorKey: string
     putTenant: (tenantId: string, registration: TenantRegistration) => json<Tenant>(call({ method: "PUT", path: path(tenantId), json: registration })),
     getTenant: (tenantId: string) => json<Tenant>(call({ method: "GET", path: path(tenantId) })),
     deleteTenant: (tenantId: string) => none(call({ method: "DELETE", path: path(tenantId) })),
+    /** Count a strike against an app's circuit breaker (the watchdog of rootstock serve reports restarts this way). */
+    strike: (tenantId: string, appId: string, request: StrikeRequest) => json<AppSuspension>(call({ method: "POST", path: path(tenantId) + "/apps/" + seg(appId) + "/strikes", json: request })),
   };
 }
 

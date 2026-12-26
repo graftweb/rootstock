@@ -39,6 +39,10 @@ export interface WorkerdConfigOptions {
   clientIpHeader?: string;
   /** Overrides of the rate limits, JSON (ROOTSTOCK_RATE_LIMITS). */
   rateLimits?: string;
+  /** Log the start and end of every app invocation on stdout, for a watchdog (ROOTSTOCK_INFLIGHT_LOG). Default false. */
+  inflightLog?: boolean;
+  /** ROOTSTOCK_BREAKER: overrides of the circuit breaker's policy (JSON). */
+  breaker?: string;
 }
 
 /** Directories the config refers to; workerd does not start until they exist. */
@@ -74,6 +78,8 @@ export function workerdConfig(o: WorkerdConfigOptions): string {
     ...text("ROOTSTOCK_OPERATOR_KEY", o.operatorKey),
     ...text("ROOTSTOCK_CLIENT_IP_HEADER", o.clientIpHeader),
     ...text("ROOTSTOCK_RATE_LIMITS", o.rateLimits),
+    ...text("ROOTSTOCK_INFLIGHT_LOG", o.inflightLog ? "stdout" : undefined),
+    ...text("ROOTSTOCK_BREAKER", o.breaker),
   ];
   const namespaces = objects.map(
     (b) => `(className = ${str(DURABLE_OBJECT_CLASSES[b])}, uniqueKey = ${str("rootstock-" + b.toLowerCase())}, enableSql = true)`,

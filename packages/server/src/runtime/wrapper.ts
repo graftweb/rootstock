@@ -25,6 +25,9 @@ export const META_KEY = "__rootstock_meta";
 /** Messages of the platform's own limit errors (subrequests, CPU, memory), on workerd and Cloudflare. */
 export const LIMIT_ERROR = /too many subrequests|exceeded (?:its )?cpu|cpu time limit|memory limit|exceeded memory|concurrency limit exceeded/i;
 
+/** Response header by which the wrapper tells the runtime that the app's code hit a platform limit (it never leaves the runtime). */
+export const LIMIT_HEADER = "Rootstock-Limit-Exceeded";
+
 /** A shim for when infra provides none: env as it is. */
 export const IDENTITY_SHIM = "export function wrapEnv(env) { return env; }\n";
 
@@ -45,6 +48,7 @@ const REQUEST_ID = ${JSON.stringify(REQUEST_ID_HEADER)};
 const META = ${JSON.stringify(META_KEY)};
 const BASE = "http://rootstock.invalid";
 const LIMIT = ${LIMIT_ERROR.toString()};
+const LIMIT_HEADER = ${JSON.stringify(LIMIT_HEADER)};
 const MAX_LOGS = ${MAX_CONSOLE_BATCH - 1};
 const MAX_MESSAGE = ${MAX_MESSAGE};
 
@@ -151,7 +155,11 @@ function errorResponse(code, status, message, requestId, detail) {
 function failure(e, requestId) {
   if (e && typeof e.toResponse === "function") return e.toResponse(requestId);
   const message = e instanceof Error ? e.message : String(e);
-  if (LIMIT.test(message)) return errorResponse("E_LIMIT_EXCEEDED", 503, "the app's worker exceeded a platform limit", requestId, { cause: message });
+  if (LIMIT.test(message)) {
+    const res = errorResponse("E_LIMIT_EXCEEDED", 503, "the app's worker exceeded a platform limit", requestId, { cause: message });
+    res.headers.set(LIMIT_HEADER, message.slice(0, 200).replace(/[^\x20-\x7e]/g, "?"));
+    return res;
+  }
   return errorResponse("E_INTERNAL", 500, "the app's worker threw an exception", requestId, { cause: message });
 }
 

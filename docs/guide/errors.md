@@ -26,6 +26,7 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 |---|---|---|---|
 | `E_NOT_FOUND` | 404 | No such tenant, app, path, grant, consent or secret; the tenant has no `hostUrl` for `env.RS.host()`. | Check the ids; register `hostUrl` with the tenant. |
 | `E_NO_DEPLOYMENT` | 503 | The app has no active deployment (requests, token exchange, auth-requests). | Deploy a package. |
+| `E_APP_SUSPENDED` | 503 | The circuit breaker took the app offline: too many wall-clock timeouts or limit errors within a window, or repeated restarts of a self-hosted process attributed to it. `detail` has `since` and `reason`; `GET /v1/apps/{id}/suspension` lists the strikes. Requests, App → App calls and platform events are refused. | Fix the app and deploy again (any new deployment or rollback clears the record), or resume it as it is with `DELETE /v1/apps/{id}/suspension`. |
 | `E_CONFLICT` | 409 | A write with a stale `If-Match` revision (grants) or `expectedActive` (deployments); an issuer another tenant registered. | Read again and retry with the current revision. |
 | `E_UPGRADE_REQUIRED` | 426 | The backend no longer supports the front end's version. | The host updates the app's front end. |
 

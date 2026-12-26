@@ -4,8 +4,9 @@
  * the compare-and-swap the deployment state machine relies on.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { AuditEntry, AuditPage, Deployment, DeploymentStatus, ErrorCode, RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { AppSuspension, AuditEntry, AuditPage, Deployment, DeploymentStatus, ErrorCode, RootstockManifest, Strike, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import type { BreakerPolicy } from "./breaker.js";
 
 /** Audit entries kept per tenant, and for how long. */
 export const AUDIT_MAX_ENTRIES = 100_000;
@@ -42,6 +43,14 @@ export interface BeginDeployment {
   expectedActive?: string | null;
 }
 
+export interface StrikeInput {
+  kind: StrikeKind;
+  /** The deployment that was active; a strike against another one is ignored. */
+  deployment: string;
+  requestId?: string;
+  cause?: string;
+}
+
 type Row = Record<string, SqlStorageValue>;
 
 /**
@@ -71,6 +80,9 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE INDEX IF NOT EXISTS deployments_app ON deployments (app_id, created_at);
       CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, app_id TEXT, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS audit_app ON audit (app_id, seq) WHERE app_id IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS strikes (app_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, deployment TEXT NOT NULL, request_id TEXT, cause TEXT);
+      CREATE INDEX IF NOT EXISTS strikes_app ON strikes (app_id, at);
+      CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
     `);
   }
 
@@ -140,12 +152,16 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
 
   // ---- deployments ----
 
-  /** The active deployment of an app and its manifest. */
-  active(appId: string): { deployment: Deployment; manifest: RootstockManifest } | null {
+  /** The active deployment of an app, its manifest, and its suspension if the circuit breaker took it offline. */
+  active(appId: string): { deployment: Deployment; manifest: RootstockManifest; suspended?: Suspension } | null {
     const row = this.sql
       .exec<Row>("SELECT d.*, p.manifest FROM apps a JOIN deployments d ON d.id = a.active JOIN packages p ON p.digest = d.digest WHERE a.app_id = ?", appId)
       .toArray()[0];
-    return row ? { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest } : null;
+    if (!row) return null;
+    const out: { deployment: Deployment; manifest: RootstockManifest; suspended?: Suspension } = { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest };
+    const suspended = this.suspended(appId);
+    if (suspended) out.suspended = suspended;
+    return out;
   }
 
   /** Whether the app was ever deployed in this tenant. */
@@ -213,6 +229,8 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
       this.sql.exec("UPDATE deployments SET status = 'active', activated_at = ? WHERE id = ?", now, id);
       this.sql.exec("UPDATE apps SET active = ? WHERE app_id = ?", id, appId);
+      // A new deployment, or a rollback, starts with a clean record.
+      this.clearBreaker(appId);
       return ok(this.deployment(appId, id)!);
     });
   }
@@ -228,8 +246,73 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
       const known = this.sql.exec<Row>("SELECT app_id FROM apps WHERE app_id = ?", appId).toArray().length > 0;
       this.sql.exec("UPDATE apps SET active = NULL WHERE app_id = ?", appId);
+      this.clearBreaker(appId);
       return known;
     });
+  }
+
+  // ---- circuit breaker ----
+
+  /**
+   * Record a strike against the active deployment and suspend the app when its group reaches the
+   * policy's threshold. Resolves to the app's state afterwards; null when the strike was ignored
+   * (no active deployment, or another one is active now).
+   */
+  strike(appId: string, input: StrikeInput, policy: BreakerPolicy, now = Date.now()): AppSuspension | null {
+    return this.ctx.storage.transactionSync((): AppSuspension | null => {
+      if (this.activeId(appId) !== input.deployment) return null;
+      this.sql.exec(
+        "INSERT INTO strikes (app_id, at, kind, deployment, request_id, cause) VALUES (?, ?, ?, ?, ?, ?)",
+        appId, now, input.kind, input.deployment, input.requestId ?? null, input.cause?.slice(0, 500) ?? null,
+      );
+      const restart = input.kind === "restart";
+      const threshold = restart ? policy.restarts : policy.strikes;
+      const windowMs = restart ? policy.restartWindowMs : policy.windowMs;
+      this.sql.exec("DELETE FROM strikes WHERE app_id = ? AND at <= ?", appId, now - Math.max(policy.windowMs, policy.restartWindowMs));
+      if (threshold > 0 && !this.suspended(appId)) {
+        const count = this.sql
+          .exec<Row>(`SELECT COUNT(*) AS n FROM strikes WHERE app_id = ? AND at > ? AND kind ${restart ? "=" : "<>"} 'restart'`, appId, now - windowMs)
+          .one().n as number;
+        if (count >= threshold) {
+          const reason = { kind: input.kind, strikes: count, windowMs };
+          this.sql.exec("INSERT INTO suspensions (app_id, deployment, since, reason) VALUES (?, ?, ?, ?)", appId, input.deployment, now, JSON.stringify(reason));
+          const entry: NewAuditEntry = { at: now, action: "app.suspend", actor: { kind: "platform" }, appId, detail: { deployment: input.deployment, ...reason } };
+          if (input.requestId) entry.requestId = input.requestId;
+          this.appendAudit(entry);
+        }
+      }
+      return this.suspension(appId, policy, now);
+    });
+  }
+
+  /** The breaker's state of an app: its suspension, and the strikes inside the policy's windows. */
+  suspension(appId: string, policy: BreakerPolicy, now = Date.now()): AppSuspension {
+    const since = now - Math.max(policy.windowMs, policy.restartWindowMs);
+    const strikes = this.sql
+      .exec<Row>("SELECT * FROM strikes WHERE app_id = ? AND at > ? ORDER BY at, rowid", appId, since)
+      .toArray()
+      .map(toStrike);
+    return { appId, suspended: this.suspended(appId) ?? null, strikes };
+  }
+
+  /** Resume a suspended app and forget its strikes. Resolves to whether it was suspended. */
+  resume(appId: string): boolean {
+    return this.ctx.storage.transactionSync(() => {
+      const was = this.suspended(appId) !== undefined;
+      this.clearBreaker(appId);
+      return was;
+    });
+  }
+
+  private suspended(appId: string): Suspension | undefined {
+    const row = this.sql.exec<Row>("SELECT * FROM suspensions WHERE app_id = ?", appId).toArray()[0];
+    if (!row) return undefined;
+    return { since: row.since as number, deployment: row.deployment as string, reason: JSON.parse(row.reason as string) as Suspension["reason"] };
+  }
+
+  private clearBreaker(appId: string): void {
+    this.sql.exec("DELETE FROM suspensions WHERE app_id = ?", appId);
+    this.sql.exec("DELETE FROM strikes WHERE app_id = ?", appId);
   }
 
   private activeId(appId: string): string | null {
@@ -239,6 +322,13 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
 
 function toPackage(row: Row): StoredPackage {
   return { digest: row.digest as string, manifest: JSON.parse(row.manifest as string) as RootstockManifest, size: row.size as number, createdAt: row.created_at as number };
+}
+
+function toStrike(row: Row): Strike {
+  const s: Strike = { kind: row.kind as StrikeKind, at: row.at as number, deployment: row.deployment as string };
+  if (row.request_id != null) s.requestId = row.request_id as string;
+  if (row.cause != null) s.cause = row.cause as string;
+  return s;
 }
 
 function toDeployment(row: Row): Deployment {

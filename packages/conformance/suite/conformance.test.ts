@@ -8,6 +8,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { base64urlEncode, signJwt, type Principal } from "@graftweb/rootstock-protocol";
+import { createOperatorClient } from "@graftweb/rootstock-host";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
 
@@ -324,4 +325,36 @@ describe("limits", () => {
     expect(r.status).toBe(503);
     expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
   }, 60_000);
+
+  // The default policy: 10 timeouts or limit errors within 5 minutes. The requests wait on a timer,
+  // so they miss the 30 s wall clock together and the check takes about 30 s on both targets.
+  it("suspends an app after repeated wall-clock timeouts until it is resumed or redeployed", async () => {
+    const STALL = "conformance.stall";
+    await t.deploy("stall");
+    await t.grantAll(STALL);
+    expect((await t.call(STALL, "/")).status).toBe(200);
+    const stalled = await Promise.all(Array.from({ length: 10 }, () => t.call(STALL, "/stall")));
+    for (const r of stalled) {
+      expect(r.status).toBe(503);
+      expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
+    }
+    const state = await t.admin.suspension(STALL);
+    expect(state.suspended).toMatchObject({ reason: { kind: "timeout", strikes: 10 } });
+    expect(state.strikes.filter((s) => s.kind === "timeout")).toHaveLength(10);
+    // Other isolates see the suspension within the active pointer's TTL (about a second).
+    const refused = await eventually(() => t.call(STALL, "/"), (r) => r.status === 503);
+    expect(await errorCode(refused)).toBe("E_APP_SUSPENDED");
+
+    await t.admin.resume(STALL);
+    expect((await t.admin.suspension(STALL)).suspended).toBeNull();
+    expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
+
+    // A redeployment also clears the record (operator strikes stand in for more timeouts).
+    const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
+    await operator.strike(t.tenantId, STALL, { kind: "restart" });
+    expect((await operator.strike(t.tenantId, STALL, { kind: "restart" })).suspended).toMatchObject({ reason: { kind: "restart", strikes: 2 } });
+    await t.deploy("stall");
+    expect(await t.admin.suspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
+    expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
+  }, 120_000);
 });

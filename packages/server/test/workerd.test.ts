@@ -13,6 +13,7 @@ import { workerdConfig, workerdDirectories } from "../src/workerd.js";
 import { storedZip } from "./helpers/zip.js";
 
 const ADMIN = "test-admin-key";
+const OPERATOR = "test-operator-key";
 let dir: string;
 let child: ChildProcess;
 let base: string;
@@ -41,6 +42,8 @@ export default {
         return env.RS.app(url.searchParams.get("app")).fetch(url.searchParams.get("path") ?? "/whoami?from=call", url.searchParams.get("path") ? { method: "POST", body: JSON.stringify({ queue: "JOBS", messages: [] }) } : undefined);
       case "/throw":
         throw new Error("boom");
+      case "/limit":
+        throw new Error("Too many subrequests.");
       case "/public/ping":
         return new Response("pong", { headers: { "Set-Cookie": "a=b" } });
       case "/__rootstock/events/scheduled":
@@ -98,11 +101,13 @@ beforeAll(async () => {
     url: base,
     kek: btoa("k".repeat(32)),
     adminKeys: "acme:" + ADMIN,
+    operatorKey: OPERATOR,
     workerScript: script,
     configDir: dir,
     // Only requests that send this header have an address; the other tests send none.
     clientIpHeader: "x-test-client",
     rateLimits: JSON.stringify({ failure: { rate: 0.1, burst: 3 } }),
+    breaker: JSON.stringify({ strikes: 2, restarts: 2 }),
   });
   // A test-only front door to the events entrypoint, as infra's schedulers would call it.
   config = config.replace(
@@ -344,6 +349,59 @@ describe("gateway, control and runtime on workerd", () => {
     expect(dep.status, await dep.clone().text()).toBe(201);
     expect(((await dep.json()) as { schemaVersion: number }).schemaVersion).toBe(1);
     expect(await (await fetch(base + "/acme/com.acme.secret/", { headers: { authorization: "Bearer " + ADMIN } })).text()).toBe("k");
+  });
+
+  it("suspends an app after repeated limit errors or restarts, until it is resumed or redeployed", async () => {
+    const auth = { headers: { authorization: "Bearer " + ADMIN } };
+    const state = async () => (await (await admin("/v1/apps/com.acme.hello/suspension")).json()) as Record<string, any>;
+    expect(await state()).toEqual({ appId: "com.acme.hello", suspended: null, strikes: [] });
+
+    const limit = await fetch(base + "/acme/com.acme.hello/limit", auth);
+    expect(limit.status).toBe(503);
+    expect(((await limit.json()) as { error: { code: string } }).error.code).toBe("E_LIMIT_EXCEEDED");
+    expect(limit.headers.has("rootstock-limit-exceeded")).toBe(false);
+    const one = await state();
+    expect(one.suspended).toBeNull();
+    expect(one.strikes).toMatchObject([{ kind: "limit", cause: "Too many subrequests.", requestId: limit.headers.get("rootstock-request-id") }]);
+
+    // The second strike within the window reaches the threshold (2 in this config).
+    await (await fetch(base + "/acme/com.acme.hello/limit", auth)).body?.cancel();
+    const two = await state();
+    expect(two.suspended).toMatchObject({ reason: { kind: "limit", strikes: 2, windowMs: 300_000 } });
+    const audit = (await (await admin("/v1/audit?action=app.suspend")).json()) as { items: Record<string, unknown>[] };
+    expect(audit.items).toMatchObject([{ action: "app.suspend", actor: { kind: "platform" }, appId: "com.acme.hello", detail: { deployment: two.suspended.deployment, kind: "limit", strikes: 2 } }]);
+    const refused = await fetch(base + "/acme/com.acme.hello/x", auth);
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: { code: string; detail: Record<string, unknown> } }).error).toMatchObject({ code: "E_APP_SUSPENDED", detail: { appId: "com.acme.hello" } });
+    // App → App calls and platform events are refused too.
+    const call = await fetch(base + "/acme/com.acme.hello/call?app=com.acme.hello", auth);
+    expect(call.status).toBe(503);
+    const event = await fetch(events, { method: "POST", body: JSON.stringify({ tenantId: "acme", appId: "com.acme.hello", event: { type: "scheduled", event: { name: "ok", cron: "* * * * *", scheduledTime: 0, attempt: 1 } } }) });
+    expect(await event.json()).toMatchObject({ status: 0 });
+
+    expect((await admin("/v1/apps/com.acme.hello/suspension", { method: "DELETE" })).status).toBe(204);
+    expect(await state()).toEqual({ appId: "com.acme.hello", suspended: null, strikes: [] });
+    expect((await fetch(base + "/acme/com.acme.hello/x", auth)).status).toBe(200);
+
+    // Restarts the watchdog attributes come through the operator API and count on their own.
+    const strike = (body: unknown, key = OPERATOR) =>
+      fetch(base + "/v1/tenants/acme/apps/com.acme.hello/strikes", { method: "POST", body: JSON.stringify(body), headers: { authorization: "Bearer " + key, "content-type": "application/json" } });
+    expect((await strike({ kind: "restart" }, ADMIN)).status).toBe(401);
+    expect((await strike({ kind: "nope" })).status).toBe(400);
+    expect((await strike({ kind: "restart", deployment: "dnope" })).status).toBe(409);
+    await (await fetch(base + "/acme/com.acme.hello/limit", auth)).body?.cancel();
+    const r1 = (await (await strike({ kind: "restart", cause: "workerd stopped answering" })).json()) as Record<string, any>;
+    expect(r1.suspended).toBeNull();
+    expect(r1.strikes.map((s: { kind: string }) => s.kind)).toEqual(["limit", "restart"]);
+    const r2 = (await (await strike({ kind: "restart" })).json()) as Record<string, any>;
+    expect(r2.suspended).toMatchObject({ reason: { kind: "restart", strikes: 2, windowMs: 3_600_000 } });
+    expect((await fetch(base + "/acme/com.acme.hello/x", auth)).status).toBe(503);
+
+    // A new deployment (here a rollback to the active package) starts with a clean record.
+    const active = ((await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string }).active;
+    expect((await admin("/v1/apps/com.acme.hello/rollback", { method: "POST", body: JSON.stringify({ to: active }) })).status).toBe(201);
+    expect(await state()).toEqual({ appId: "com.acme.hello", suspended: null, strikes: [] });
+    expect((await fetch(base + "/acme/com.acme.hello/x", auth)).status).toBe(200);
   });
 
   it("uninstalls", async () => {

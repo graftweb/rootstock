@@ -2,7 +2,8 @@
  * The watchdog of rootstock serve and dev: it keeps a workerd process answering. workerd does not
  * enforce CPU limits, so an endless loop in an app (or an unbounded SQL query) can hold up the
  * process for every tenant; the watchdog probes it and restarts it when it stops answering, and
- * restarts it with a backoff when it exits on its own.
+ * restarts it with a backoff when it exits on its own. Hooks let the caller look at a process before
+ * it is replaced (serve.ts blames the app that held it up) and act once the next one is up.
  */
 import type { ChildProcess } from "node:child_process";
 
@@ -38,12 +39,22 @@ export type WatchdogEvent =
   | { event: "restarting"; reason: "unresponsive" | "exited" | "start-failed"; delayMs: number; restarts: number }
   | { event: "start-failed"; error: string; attempt: number }
   | { event: "gave-up"; error: string }
-  | { event: "stopped" };
+  | { event: "stopped" }
+  | { event: "attributed"; pid: number; tenantId: string; appId: string; deployment: string; requestId: string; kind: string; runningMs: number; inflight: number }
+  | { event: "suspended"; tenantId: string; appId: string; deployment: string; restarts: number }
+  | { event: "strike-failed"; tenantId: string; appId: string; error: string };
 
 export interface Probe {
   name: string;
   /** Resolves when the process answered as it should; rejects otherwise. */
   run(signal: AbortSignal): Promise<void>;
+}
+
+export interface WatchdogHooks {
+  /** A process is being replaced: it stopped answering (about to be killed) or exited on its own. */
+  retiring?(proc: ChildProcess, why: { reason: "unresponsive" } | { reason: "exited"; code: number | null; signal: string | null }): void;
+  /** A process started and answers (the first one, and each one after a restart). */
+  started?(proc: ChildProcess): void;
 }
 
 export interface Supervised {
@@ -84,6 +95,7 @@ export async function supervise(o: {
   probes: Probe[];
   options?: Partial<WatchdogOptions>;
   log?: (event: WatchdogEvent) => void;
+  hooks?: WatchdogHooks;
 }): Promise<Supervised> {
   const opts: WatchdogOptions = { ...DEFAULT_WATCHDOG, ...o.options, backoff: { ...DEFAULT_WATCHDOG.backoff, ...o.options?.backoff } };
   const log = o.log ?? logWatchdog;
@@ -95,6 +107,7 @@ export async function supervise(o: {
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((r) => (resolveDone = r));
   log({ event: "started", pid: child.pid ?? 0, restarts });
+  o.hooks?.started?.(child);
 
   async function restart(reason: "unresponsive" | "exited"): Promise<void> {
     if (Date.now() - startedAt >= opts.backoff.resetAfterMs) delay = opts.backoff.initialMs;
@@ -117,6 +130,7 @@ export async function supervise(o: {
         startedAt = Date.now();
         watchExit(child);
         log({ event: "started", pid: child.pid ?? 0, restarts });
+        o.hooks?.started?.(child);
         return;
       } catch (error) {
         attempt++;
@@ -139,6 +153,7 @@ export async function supervise(o: {
     proc.once("exit", (code, signal) => {
       if (stopping || retired.has(proc)) return;
       log({ event: "exited", pid: proc.pid ?? 0, code, signal });
+      o.hooks?.retiring?.(proc, { reason: "exited", code, signal });
       restarting ??= restart("exited").finally(() => (restarting = undefined));
     });
   }
@@ -184,6 +199,7 @@ export async function supervise(o: {
       failed = 0;
       log({ event: "unresponsive", pid: proc.pid ?? 0, failures: opts.failures });
       retired.add(proc);
+      o.hooks?.retiring?.(proc, { reason: "unresponsive" });
       restarting = (async () => {
         await kill(proc, opts.killGraceMs);
         await restart("unresponsive");

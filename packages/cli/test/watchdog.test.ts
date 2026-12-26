@@ -57,13 +57,19 @@ async function setup(options: { failStarts?: number } = {}) {
       },
     },
   ];
+  // What the hooks saw: "started <pid>", "retiring <pid> <reason> <code>".
+  const hooks: string[] = [];
   const sup = await supervise({
     start,
     probes,
     log: (e) => events.push(e),
+    hooks: {
+      started: (p) => void hooks.push("started " + p.pid),
+      retiring: (p, why) => void hooks.push("retiring " + p.pid + " " + why.reason + (why.reason === "exited" ? " " + why.code : "")),
+    },
     options: { intervalMs: 100, timeoutMs: 300, failures: 2, killGraceMs: 200, backoff: { initialMs: 50, maxMs: 200, resetAfterMs: 10_000 }, maxStartFailures: 3 },
   });
-  return { sup, events, url };
+  return { sup, events, url, hooks };
 }
 
 async function until(fn: () => boolean, ms = 10_000): Promise<void> {
@@ -78,11 +84,13 @@ const kinds = (events: WatchdogEvent[]) => events.map((e) => e.event);
 
 describe("watchdog", () => {
   it("restarts a process that stops answering", async () => {
-    const { sup, events, url } = await setup();
+    const { sup, events, url, hooks } = await setup();
     const first = sup.child.pid;
     await fetch(url + "/hang");
     await until(() => sup.restarts === 1 && kinds(events).filter((k) => k === "started").length === 2);
     expect(sup.child.pid).not.toBe(first);
+    // The hooks see the old process before it is killed, then the new one once it answers.
+    expect(hooks).toEqual(["started " + first, "retiring " + first + " unresponsive", "started " + sup.child.pid]);
     expect(kinds(events)).toEqual(expect.arrayContaining(["probe-failed", "unresponsive", "restarting"]));
     const restarting = events.find((e) => e.event === "restarting");
     expect(restarting).toMatchObject({ reason: "unresponsive", delayMs: 0 });
@@ -92,10 +100,12 @@ describe("watchdog", () => {
   }, 20_000);
 
   it("restarts a process that exits, with a backoff", async () => {
-    const { sup, events, url } = await setup();
+    const { sup, events, url, hooks } = await setup();
+    const first = sup.child.pid;
     await fetch(url + "/exit");
     await until(() => sup.restarts === 1 && kinds(events).filter((k) => k === "started").length === 2);
     expect(events.find((e) => e.event === "exited")).toMatchObject({ code: 3 });
+    expect(hooks).toEqual(["started " + first, "retiring " + first + " exited 3", "started " + sup.child.pid]);
     expect(events.find((e) => e.event === "restarting")).toMatchObject({ reason: "exited", delayMs: 50 });
     await fetch(url + "/exit");
     await until(() => sup.restarts === 2 && kinds(events).filter((k) => k === "started").length === 3);

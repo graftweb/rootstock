@@ -15,7 +15,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
@@ -24,8 +23,9 @@ import { readManifest } from "./build.js";
 import { admin, adminClient } from "./admin.js";
 import { deploy } from "./deploy.js";
 import { formatLogLine } from "./logs.js";
+import { trackInflight, type InflightTracker } from "./inflight.js";
 import { CliError, formatIssues } from "./report.js";
-import { supervise, type Probe, type WatchdogOptions } from "./watchdog.js";
+import { logWatchdog, supervise, type Probe, type WatchdogEvent, type WatchdogHooks, type WatchdogOptions } from "./watchdog.js";
 
 /** @graftweb/rootstock-server/workerd */
 interface WorkerdOptions {
@@ -42,6 +42,8 @@ interface WorkerdOptions {
   workerScript: string;
   clientIpHeader?: string;
   rateLimits?: string;
+  inflightLog?: boolean;
+  breaker?: string;
 }
 interface ServerWorkerd {
   workerdConfig(opts: WorkerdOptions): string;
@@ -76,7 +78,7 @@ export interface ServeOptions {
   operatorKey?: string;
   /** Inherit workerd's output (default) or keep it quiet. */
   quiet?: boolean;
-  /** Each line workerd writes to stdout goes here instead (dev formats the log lines). */
+  /** Each line workerd writes to stdout, except the platform's in-flight lines. Default: write it to stdout (unless quiet). */
   onLine?: (line: string) => void;
 }
 
@@ -93,9 +95,11 @@ interface Prepared {
   operatorKey: string;
   /** Where the platform answers locally (the readiness and watchdog probes). */
   local: string;
+  /** The platform logs app invocations on stdout (for the watchdog). */
+  inflight: boolean;
 }
 
-async function prepare(o: ServeOptions): Promise<Prepared> {
+async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
   const server = await importOptional<ServerWorkerd>("@graftweb/rootstock-server/workerd", "rootstock serve");
   // createRequire rather than import.meta.resolve, which test runners that transform modules lack.
   const workerScript = createRequire(import.meta.url).resolve("@graftweb/rootstock-server/worker.js");
@@ -106,21 +110,41 @@ async function prepare(o: ServeOptions): Promise<Prepared> {
   const kek = process.env.ROOTSTOCK_KEK ?? (await persisted(join(o.dataDir, "kek"), () => randomBytes(32).toString("base64")));
   const operatorKey = o.operatorKey ?? process.env.ROOTSTOCK_OPERATOR_KEY ?? (await persisted(join(o.dataDir, "operator-key"), () => "op_" + randomBytes(24).toString("base64url")));
   const dataDir = resolve(o.dataDir);
-  const opts: WorkerdOptions = { port: o.port, host: o.host, dataDir, configDir: dataDir, url: o.url, kek, operatorKey, workerScript, ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}) };
+  const opts: WorkerdOptions = {
+    port: o.port,
+    host: o.host,
+    dataDir,
+    configDir: dataDir,
+    url: o.url,
+    kek,
+    operatorKey,
+    workerScript,
+    ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}),
+    ...(inflight ? { inflightLog: true } : {}),
+  };
   // Behind a reverse proxy: the header it sets to the client's address, and limit overrides.
   if (process.env.ROOTSTOCK_CLIENT_IP_HEADER) opts.clientIpHeader = process.env.ROOTSTOCK_CLIENT_IP_HEADER;
   if (process.env.ROOTSTOCK_RATE_LIMITS) opts.rateLimits = process.env.ROOTSTOCK_RATE_LIMITS;
+  if (process.env.ROOTSTOCK_BREAKER) opts.breaker = process.env.ROOTSTOCK_BREAKER;
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const configFile = join(dataDir, "workerd.capnp");
   await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
   const h = o.host === "0.0.0.0" || o.host === "::" ? "127.0.0.1" : o.host.includes(":") ? "[" + o.host + "]" : o.host;
-  return { bin: workerdBin, configFile, operatorKey, local: "http://" + h + ":" + o.port };
+  return { bin: workerdBin, configFile, operatorKey, local: "http://" + h + ":" + o.port, inflight };
 }
+
+/** What each workerd process had in flight, by process. */
+const trackers = new WeakMap<ChildProcess, InflightTracker>();
 
 /** Spawn workerd and wait until GET / answers { rootstock: 1 }. */
 async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): Promise<ChildProcess> {
-  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: o.quiet ? "ignore" : ["ignore", o.onLine ? "pipe" : "inherit", "inherit"] });
-  if (o.onLine && child.stdout) createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", o.onLine);
+  // With the in-flight log or onLine, stdout is read here: the platform's in-flight lines are kept, the rest passed on.
+  const read = p.inflight || o.onLine !== undefined;
+  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: ["ignore", read ? "pipe" : o.quiet ? "ignore" : "inherit", o.quiet ? "ignore" : "inherit"] });
+  if (read) {
+    const tracker = trackInflight(child, o.onLine ?? (o.quiet ? undefined : (line) => process.stdout.write(line + "\n")));
+    if (p.inflight) trackers.set(child, tracker);
+  }
   const exited = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 1)));
   const until = Date.now() + 15_000;
   for (;;) {
@@ -173,15 +197,56 @@ export interface SupervisedWorkerd {
   stop(): Promise<number>;
 }
 
+/** Exits that are a crash rather than someone stopping workerd. */
+function crashed(code: number | null, signal: string | null): boolean {
+  if (signal) return !["SIGTERM", "SIGINT", "SIGHUP"].includes(signal);
+  return code !== null && code !== 0;
+}
+
+/**
+ * The watchdog's attribution: when workerd is replaced after it stopped answering or crashed, the
+ * most recent app invocation that never ended is blamed. Once the next process answers, the
+ * restart is reported to the platform as a strike against that app (operator API), whose circuit
+ * breaker takes the app offline when it keeps causing restarts.
+ */
+function attribution(local: string, operatorKey: string, log: (event: WatchdogEvent) => void): WatchdogHooks {
+  let pending: { pid: number; tracker: InflightTracker; reason: string; at: number } | undefined;
+  const operator = createOperatorClient({ url: local, operatorKey });
+  return {
+    retiring(proc, why) {
+      const tracker = trackers.get(proc);
+      if (!tracker || (why.reason === "exited" && !crashed(why.code, why.signal))) return;
+      pending = { pid: proc.pid ?? 0, tracker, reason: why.reason === "unresponsive" ? "workerd stopped answering" : "workerd crashed (" + (why.signal ?? "exit " + why.code) + ")", at: Date.now() };
+    },
+    started() {
+      const p = pending;
+      pending = undefined;
+      // Read now, not at the exit: by now the dead process's output has been read to its end.
+      const suspect = p?.tracker.suspect();
+      if (!p || !suspect) return;
+      const runningMs = p.at - suspect.startedAt;
+      log({ event: "attributed", pid: p.pid, tenantId: suspect.tenantId, appId: suspect.appId, deployment: suspect.deployment, requestId: suspect.requestId, kind: suspect.kind, runningMs, inflight: p.tracker.inflight().length });
+      const cause = p.reason + " while " + (suspect.kind === "request" ? "a request" : "a " + suspect.kind + " event") + " had been running for " + Math.round(runningMs / 1000) + " s";
+      operator.strike(suspect.tenantId, suspect.appId, { kind: "restart", deployment: suspect.deployment, ...(suspect.requestId ? { requestId: suspect.requestId } : {}), cause }).then(
+        (state) => {
+          if (state.suspended) log({ event: "suspended", tenantId: suspect.tenantId, appId: suspect.appId, deployment: state.suspended.deployment, restarts: state.strikes.filter((s) => s.kind === "restart").length });
+        },
+        (e: unknown) => log({ event: "strike-failed", tenantId: suspect.tenantId, appId: suspect.appId, error: e instanceof Error ? e.message : String(e) }),
+      );
+    },
+  };
+}
+
 /** workerd under the watchdog (rootstock serve and dev). `watchdog: false` only restarts nothing. */
-export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<WatchdogOptions> | false }): Promise<SupervisedWorkerd> {
-  const p = await prepare(o);
+export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<WatchdogOptions> | false; log?: (event: WatchdogEvent) => void }): Promise<SupervisedWorkerd> {
+  const p = await prepare(o, o.watchdog !== false);
   if (o.watchdog === false) {
     const child = await launch(p, o);
     const done = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 0)));
     return { url: o.url, operatorKey: p.operatorKey, done, stop: async () => (child.kill(), done) };
   }
-  const sup = await supervise({ start: () => launch(p, o), probes: workerdProbes(p.local), options: o.watchdog ?? {} });
+  const log = o.log ?? logWatchdog;
+  const sup = await supervise({ start: () => launch(p, o), probes: workerdProbes(p.local), options: o.watchdog ?? {}, log, hooks: attribution(p.local, p.operatorKey, log) });
   return { url: o.url, operatorKey: p.operatorKey, done: sup.done, stop: () => sup.stop() };
 }
 
