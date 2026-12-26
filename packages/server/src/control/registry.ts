@@ -552,6 +552,8 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       this.wakeAt(Date.now() + PURGE_RETRY_MS);
       return;
     }
+    // The tenant's audit log goes with the rest of its data; this line on the platform's console is the operator's record.
+    console.log(JSON.stringify({ rootstock: "tenant-deleted", tenantId, since, at: Date.now() }));
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
     this.schema();

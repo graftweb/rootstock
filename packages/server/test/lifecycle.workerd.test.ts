@@ -266,6 +266,10 @@ describe("data lifecycle on workerd", () => {
     expect((await files(join(server.dir, "blobs", "c", "beta"))).length).toBe(2);
 
     expect((await op("/v1/tenants/beta", { method: "DELETE" })).status).toBe(204);
+    // The apps stop at once: no request reaches them, and the registry has no active deployment.
+    const after = await fetch(server.base + "/beta/com.beta.app/read", { headers: { authorization: "Bearer " + (await signAdminJwt(beta.key, { tenantId: "beta", url: server.base })) } });
+    expect(after.status).not.toBe(200);
+    expect(((await (await c.admin("/v1/apps/com.beta.app/data")).json()) as { installed?: boolean }).installed).not.toBe(true);
     await eventually(
       async () => ((await (await c.admin("/v1/apps/com.beta.app/deployments")).json()) as { deployments: unknown[] }).deployments.length,
       (n) => n === 0,
