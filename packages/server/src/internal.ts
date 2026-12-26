@@ -77,10 +77,18 @@ export interface Control {
   canaryOutcome(tenantId: string, appId: string, deployment: string, failed: boolean): Promise<void>;
   /**
    * The circuit breaker: count a timeout, a limit error or an attributed restart against the
-   * deployment that was active. Enough of them within the policy's window suspend the app until it
-   * is redeployed or resumed. Never throws: a strike that cannot be recorded is dropped.
+   * deployment that was active (caller: who made the request, for the per-caller cap). Enough of
+   * them within the policy's window suspend the app; a strike in a probe suspends it again. Never
+   * throws: a strike that cannot be recorded is dropped.
    */
-  strike(tenantId: string, appId: string, strike: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<void>;
+  strike(tenantId: string, appId: string, strike: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string; caller?: string }): Promise<void>;
+  /**
+   * May an invocation of a suspended app run now, as a probe? Yes after its cooldown, for up to the
+   * policy's probes; the place is held until probeDone or leaseMs.
+   */
+  probe(tenantId: string, appId: string, deployment: string, requestId: string, leaseMs: number): Promise<{ allowed: boolean; probe?: boolean; suspension?: Suspension }>;
+  /** A probe ended; passed: without a strike. Enough passed probes resume the app. Never throws. */
+  probeDone(tenantId: string, appId: string, requestId: string, passed: boolean): Promise<void>;
   /** Handle the deployment part of the admin API; undefined when the path is not control's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
 }
@@ -227,9 +235,10 @@ export interface Runtime {
   /**
    * Run a request on an app's active deployment with the given principal. The runtime loads the
    * worker on first use (and asks infra for its env then, not per request), strips nothing and
-   * adds the principal and request id headers.
+   * adds the principal and request id headers. wallMs: its wall clock (default the request's; an
+   * App → App call gets what is left of its caller's).
    */
-  invoke(app: ActiveApp, request: Request, principal: Principal): Promise<Response>;
+  invoke(app: ActiveApp, request: Request, principal: Principal, wallMs?: number): Promise<Response>;
 }
 
 /**

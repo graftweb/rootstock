@@ -79,7 +79,7 @@ Before the switch the new deployment is loaded and gets the platform event `heal
 
 `admin.deployments(appId)` (`{ active, deployments }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
 
-An app that keeps missing its wall clock or hitting platform limits (10 times within 5 minutes), or that a self-hosted server's watchdog blames for repeated restarts, is suspended: it answers 503 `E_APP_SUSPENDED` until the next deployment or rollback, or until `admin.resume(appId)`. `admin.suspension(appId)` shows whether it is suspended and the strikes that count.
+An app that keeps missing its wall clock or hitting platform limits (10 times within 5 minutes), or that a self-hosted server's watchdog blames for repeated restarts, is suspended: it answers 503 `E_APP_SUSPENDED`. After a cooldown of 5 minutes (15, then 60, when it is suspended again) a few invocations run as probes; when they pass it is resumed on its own, when one fails it is suspended again. The next deployment or rollback, or `admin.resume(appId)`, resumes it at once. `admin.suspension(appId)` shows whether it is suspended, until when, and the strikes that count. Your webhook (§11) hears of each suspension and resumption.
 
 ## 5. Decide
 
@@ -237,7 +237,7 @@ import { verifyWebhook } from "@graftweb/rootstock-host";
 const event = await verifyWebhook(secret, request); // throws unless signed with the secret in the last 5 minutes
 ```
 
-Each rule calls the webhook once per window and app when the threshold is reached, with `{ type: "usage.threshold", appId, rule, windowStart, windowEnd, value }`. Any 2xx answer acknowledges it; otherwise it is retried for about a day with the same `Rootstock-Webhook-Id`, so handle each id once. New rules apply within 30 seconds.
+Each rule calls the webhook once per window and app when the threshold is reached, with `{ type: "usage.threshold", appId, rule, windowStart, windowEnd, value }`. The circuit breaker calls it too, rules or not: `{ type: "app.suspended", appId, deployment, suspension }` when it takes an app offline, and `{ type: "app.resumed", appId, deployment }` when the app's probes pass. Any 2xx answer acknowledges it; otherwise it is retried for about a day with the same `Rootstock-Webhook-Id`, so handle each id once. New rules apply within 30 seconds.
 
 ## 12. Audit
 

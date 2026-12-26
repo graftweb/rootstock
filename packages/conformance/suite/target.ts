@@ -69,6 +69,7 @@ interface WorkerdOptions {
   operatorKey: string;
   workerScript: string;
   appOrigin?: string;
+  breaker?: string;
 }
 
 const load = (specifier: string): Promise<unknown> => import(specifier);
@@ -131,7 +132,9 @@ async function startWorkerd(): Promise<Target> {
   const operatorKey = "op_" + randomBytes(24).toString("base64url");
   // App origins on *.localhost; the suite sends their requests to 127.0.0.1 with the Host header.
   const appOrigin = `http://{key}.localhost:${port}`;
-  const opts: WorkerdOptions = { port, host: "127.0.0.1", dataDir, configDir: dataDir, url, kek: randomBytes(32).toString("base64"), operatorKey, workerScript, appOrigin };
+  // The default circuit breaker, with cooldowns short enough to see the probes.
+  const breaker = JSON.stringify({ cooldownSeconds: [2, 4] });
+  const opts: WorkerdOptions = { port, host: "127.0.0.1", dataDir, configDir: dataDir, url, kek: randomBytes(32).toString("base64"), operatorKey, workerScript, appOrigin, breaker };
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const children: ChildProcess[] = [];
   let proxy: Server | undefined;

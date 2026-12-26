@@ -24,7 +24,7 @@ import type { PlatformEnv, WorkerCode } from "../env.js";
 import { EVENT_WALL_MS, type ActiveApp, type Control, type Events, type Runtime, type RuntimeDeps } from "../internal.js";
 import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
-import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
+import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, PLATFORM_WAIT_HEADER, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
 export const REQUEST_WALL_MS = 30_000;
@@ -57,9 +57,36 @@ export interface EgressProps {
 
 type Exports = Record<string, (options: { props: unknown }) => Fetcher>;
 type Entry = {
-  handle(request: Request, rs: Fetcher): Promise<Response>;
-  event(type: PlatformEvent["type"], body: unknown, principal: Principal, rs: Fetcher): Promise<Response>;
+  ready(): Promise<boolean>;
+  handle(request: Request, rs: Fetcher, budgetMs: number): Promise<Response>;
+  event(type: PlatformEvent["type"], body: unknown, principal: Principal, rs: Fetcher, budgetMs: number): Promise<Response>;
 };
+
+/** An invocation's worker: name is its loader name; probe: it runs as a probe of a suspended app. */
+interface Started {
+  entry: Entry;
+  rs: Fetcher;
+  name: string;
+  probe: boolean;
+}
+
+/** An App → App call answers this long before its caller's wall clock ends, so that the slow one is the one that times out. */
+export const CALLEE_MARGIN_MS = 1000;
+/** A wall clock shorter than this (a callee's, cut short by its caller's) counts no timeout strike. */
+export const MIN_COUNTED_WALL_MS = 10_000;
+/** How much longer than its wall clock a probe holds its place, if it never reports. */
+const PROBE_LEASE_MARGIN_MS = 30_000;
+/** Workers this isolate has loaded (by loader name): their loading is behind them. */
+const warmed = new Set<string>();
+const MAX_WARMED = 1000;
+
+/** Who made a request, for the circuit breaker's cap per caller. */
+export function callerOf(p: Principal): string {
+  if (p.kind === "anonymous") return "anonymous";
+  if (p.userId) return "user:" + p.userId;
+  if (p.appId) return "app:" + p.appId;
+  return p.kind;
+}
 
 /** The runtime with what only the platform's own entrypoints use. */
 export interface PlatformRuntime extends Runtime {
@@ -107,16 +134,27 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     });
   }
 
-  async function start(app: ActiveApp, principal: Principal, wallMs: number): Promise<{ entry: Entry; rs: Fetcher }> {
+  /** The worker of an invocation; a suspended app runs only as a probe, once its cooldown is over. */
+  async function start(app: ActiveApp, principal: Principal, wallMs: number): Promise<Started> {
     const tenantId = principal.tenantId;
-    if (app.suspended) {
-      throw new RootstockError("E_APP_SUSPENDED", "the app is suspended after repeated failures; redeploy or resume it", {
-        appId: app.deployment.appId,
-        since: app.suspended.since,
-        reason: app.suspended.reason,
-      });
+    let probe = false;
+    const s = app.suspended;
+    if (s) {
+      const ticket = s.retryAt !== null && Date.now() >= s.retryAt ? await deps.control.probe(tenantId, app.deployment.appId, app.deployment.id, principal.requestId, wallMs + PROBE_LEASE_MARGIN_MS) : { allowed: false, suspension: s };
+      if (!ticket.allowed) {
+        const now = ticket.suspension ?? s;
+        throw new RootstockError("E_APP_SUSPENDED", "the app is suspended after repeated failures; redeploy or resume it" + (now.retryAt !== null ? ", or wait for its probes" : ""), {
+          appId: app.deployment.appId,
+          since: now.since,
+          reason: now.reason,
+          level: now.level,
+          retryAt: now.retryAt,
+        });
+      }
+      probe = ticket.probe === true;
     }
     const revision = await deps.infra.envRevision(tenantId, app.deployment.appId);
+    const name = [tenantId, app.deployment.appId, app.deployment.id, revision].join("/");
     const worker = load(tenantId, app, revision);
     const props: PlatformProps = {
       tenantId,
@@ -126,21 +164,43 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
       // The stub dies with the request's time budget: kept beyond it, it cannot act for the caller.
       exp: Date.now() + wallMs,
     };
-    return { entry: worker.getEntrypoint(WRAPPER_ENTRYPOINT) as unknown as Entry, rs: exports.PlatformEntrypoint!({ props }) };
+    return { entry: worker.getEntrypoint(WRAPPER_ENTRYPOINT) as unknown as Entry, rs: exports.PlatformEntrypoint!({ props }), name, probe };
   }
 
   /**
-   * One invocation of an app worker, bounded by the wall clock. Timeouts and platform limits count
-   * against the app's circuit breaker; with ROOTSTOCK_INFLIGHT_LOG its start and end are logged.
+   * One invocation of an app worker, bounded by the wall clock. Timeouts and platform limits of the
+   * app's own making count against its circuit breaker; loading the worker, waiting on the platform
+   * (the wrapper says so) and limit errors of platform calls do not. A probe of a suspended app
+   * reports whether it passed. With ROOTSTOCK_INFLIGHT_LOG its start and end are logged.
    */
-  async function run(app: ActiveApp, principal: Principal, kind: string, call: () => Promise<Response>, wallMs: number): Promise<Response> {
+  async function run(app: ActiveApp, principal: Principal, kind: string, started: Started, call: (budgetMs: number) => Promise<Response>, wallMs: number): Promise<Response> {
     const tenantId = principal.tenantId;
     const appId = app.deployment.appId;
-    const strike = (k: "timeout" | "limit", cause: string) =>
-      deps.control.strike(tenantId, appId, { kind: k, deployment: app.deployment.id, requestId: principal.requestId, cause });
+    // Requests count at most perCaller strikes per caller; events are the app's own.
+    const caller = kind === "request" ? callerOf(principal) : undefined;
+    let struck = false;
+    let counted = true;
+    const strike = (k: "timeout" | "limit", cause: string) => {
+      struck = true;
+      return deps.control.strike(tenantId, appId, { kind: k, deployment: app.deployment.id, requestId: principal.requestId, cause, ...(caller ? { caller } : {}) });
+    };
     const done = env.ROOTSTOCK_INFLIGHT_LOG === "stdout" ? inflight(tenantId, appId, app.deployment.id, principal.requestId, kind) : undefined;
     try {
-      const res = await withTimeout(call(), wallMs);
+      if (!warmed.has(started.name)) {
+        // Loading is not the wall clock's business: a cold start under load is no fault of the app.
+        counted = false;
+        await withTimeout(started.entry.ready(), wallMs, "the app's worker did not load within " + wallMs + " ms");
+        if (warmed.size >= MAX_WARMED) warmed.clear();
+        warmed.add(started.name);
+        counted = true;
+      }
+      const res = await withTimeout(call(wallMs), wallMs);
+      if (res.headers.has(PLATFORM_WAIT_HEADER)) {
+        // The wall clock ran out while the app waited on the platform.
+        await res.body?.cancel();
+        counted = false;
+        throw new RootstockError("E_LIMIT_EXCEEDED", "the app's worker did not answer within " + wallMs + " ms");
+      }
       // The wrapper caught a limit error the app's code saw.
       if (res.headers.has(LIMIT_HEADER)) {
         const out = new Response(res.body, res);
@@ -150,8 +210,11 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
       }
       return res;
     } catch (e) {
+      if (!counted) throw e;
       if (e instanceof RootstockError && e.code === "E_LIMIT_EXCEEDED") {
-        await strike("timeout", e.message);
+        // A wall clock cut short by a caller's own (App → App) is the caller's business.
+        if (wallMs >= MIN_COUNTED_WALL_MS) await strike("timeout", e.message);
+        else counted = false;
         throw e;
       }
       // The isolate itself was stopped (CPU, memory, concurrency): the app gets the limit error.
@@ -163,15 +226,17 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
       throw e;
     } finally {
       done?.();
+      // A probe passes without a strike; one stopped before the app's own work neither passes nor fails.
+      if (started.probe) await deps.control.probeDone(tenantId, appId, principal.requestId, counted && !struck);
     }
   }
 
-  async function invoke(app: ActiveApp, request: Request, principal: Principal): Promise<Response> {
-    const { entry, rs } = await start(app, principal, REQUEST_WALL_MS);
+  async function invoke(app: ActiveApp, request: Request, principal: Principal, wallMs = REQUEST_WALL_MS): Promise<Response> {
+    const started = await start(app, principal, wallMs);
     const headers = new Headers(request.headers);
     headers.set(PRINCIPAL_HEADER, encodePrincipal(principal));
     headers.set(REQUEST_ID_HEADER, principal.requestId);
-    return run(app, principal, "request", () => entry.handle(new Request(request, { headers }), rs), REQUEST_WALL_MS);
+    return run(app, principal, "request", started, (budgetMs) => started.entry.handle(new Request(request, { headers }), started.rs, budgetMs), wallMs);
   }
 
   async function deliver(app: ActiveApp, event: PlatformEvent, principal: Principal): Promise<Response> {
@@ -179,8 +244,8 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     // Loading counts towards the smoke check's time: a module that hangs at its top level fails it.
     return withTimeout(
       (async () => {
-        const { entry, rs } = await start(app, principal, wallMs);
-        return run(app, principal, event.type, () => entry.event(event.type, event.event, principal, rs), wallMs);
+        const started = await start(app, principal, wallMs);
+        return run(app, principal, event.type, started, (budgetMs) => started.entry.event(event.type, event.event, principal, started.rs, budgetMs), wallMs);
       })(),
       wallMs,
     );
@@ -225,10 +290,10 @@ export async function invokeCounted(
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, message = "the app's worker did not answer within " + ms + " ms"): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new RootstockError("E_LIMIT_EXCEEDED", "the app's worker did not answer within " + ms + " ms")), ms);
+    timer = setTimeout(() => reject(new RootstockError("E_LIMIT_EXCEEDED", message)), ms);
   });
   return Promise.race([promise, timeout]).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
@@ -303,7 +368,10 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
         headers: cleanHeaders(request.headers),
         body: request.body,
       });
-      response = await invokeCounted(this.ctx, m.control, props.tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, requestId }));
+      // Within what is left of the caller's wall clock.
+      const wallMs = Math.min(REQUEST_WALL_MS, props.exp - Date.now() - CALLEE_MARGIN_MS);
+      if (wallMs <= 0) throw new RootstockError("E_LIMIT_EXCEEDED", "the caller's wall clock leaves no time for " + appId);
+      response = await invokeCounted(this.ctx, m.control, props.tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, requestId }, wallMs));
     } catch (e) {
       if (served && e instanceof RootstockError) served.entry.code = e.code;
       response = errorResponse(e, requestId);

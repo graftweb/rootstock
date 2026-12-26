@@ -161,7 +161,7 @@ describe("metering on workerd", () => {
     for (let i = 0; i < 4; i++) await (await call("/work")).arrayBuffer();
     await eventually(async () => received.length, (n) => n >= 1);
     const first = received[0]!;
-    const event: UsageAlertEvent = await verifyWebhook(secret, { body: first.body, signature: first.signature });
+    const event = (await verifyWebhook(secret, { body: first.body, signature: first.signature })) as UsageAlertEvent;
     expect(event).toMatchObject({ type: "usage.threshold", tenantId: "acme", appId: "com.acme.meter", rule: { id: "busy" } });
     expect(event.value).toBeGreaterThanOrEqual(7);
     expect(event.windowEnd - event.windowStart).toBe(3_600_000);

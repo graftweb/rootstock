@@ -9,7 +9,7 @@ export const ERRORS = {
   E_CHAIN_TOO_LONG: { status: 508, hint: "App-to-app calls are limited to 4 hops." },
   E_NOT_FOUND: { status: 404, hint: "No such tenant, app or path." },
   E_NO_DEPLOYMENT: { status: 503, hint: "The app has no active deployment; deploy a package first." },
-  E_APP_SUSPENDED: { status: 503, hint: "The app was taken offline after repeated timeouts, limit errors or restarts it caused; fix and redeploy it, or resume it with DELETE /v1/apps/{id}/suspension." },
+  E_APP_SUSPENDED: { status: 503, hint: "The app was taken offline after repeated timeouts, limit errors or restarts it caused; it is retried after a cooldown (see retryAt), or fix and redeploy it, or resume it with DELETE /v1/apps/{id}/suspension." },
   E_CONFLICT: { status: 409, hint: "The resource changed since you read it: re-read and retry with the new revision or expected deployment." },
   E_MANIFEST_INVALID: { status: 422, hint: "Fix rootstock.json; the response lists each issue with its path." },
   E_PACKAGE_INVALID: { status: 422, hint: "The package digest does not match its content, or a required file is missing." },

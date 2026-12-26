@@ -430,14 +430,19 @@ export interface ConsoleLogEntry extends LogEntryBase {
   message: string;
 }
 
-/** The platform noticed something about one of the app's resources: a queue's backlog reached its alert threshold. */
+/**
+ * The platform noticed something about the app: a queue's backlog reached its alert threshold, or the circuit breaker
+ * suspended or resumed it.
+ */
 export interface AlertLogEntry extends LogEntryBase {
   type: "alert";
-  /** The binding. */
+  /** The binding; "breaker" for the circuit breaker. */
   resource: string;
   message: string;
   backlog?: number;
   threshold?: number;
+  /** The circuit breaker's suspension, when it suspended the app. */
+  suspension?: Suspension;
 }
 
 export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry | AlertLogEntry;
@@ -548,11 +553,7 @@ export interface UsageAlerts {
   secret?: string;
 }
 
-/**
- * The body of a webhook call. Headers: Rootstock-Webhook-Id (the id; the same on retries) and
- * Rootstock-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with the secret>.
- * Any 2xx answer acknowledges it; otherwise it is retried with backoff for about a day.
- */
+/** A usage alert: an app's metric reached a rule's threshold in the current window. */
 export interface UsageAlertEvent {
   id: string;
   type: "usage.threshold";
@@ -565,6 +566,26 @@ export interface UsageAlertEvent {
   value: number;
   at: number;
 }
+
+/** The circuit breaker suspended or resumed an app. Sent whether or not the tenant has usage alert rules. */
+export interface BreakerAlertEvent {
+  id: string;
+  /** app.suspended: the circuit breaker took the app offline (again, after a failed probe); app.resumed: its probes passed. */
+  type: "app.suspended" | "app.resumed";
+  tenantId: string;
+  appId: string;
+  deployment: string;
+  /** With app.suspended. */
+  suspension?: Suspension;
+  at: number;
+}
+
+/**
+ * The body of a webhook call. Headers: Rootstock-Webhook-Id (the id; the same on retries) and
+ * Rootstock-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>" with the secret>.
+ * Any 2xx answer acknowledges it; otherwise it is retried with backoff for about a day.
+ */
+export type WebhookEvent = UsageAlertEvent | BreakerAlertEvent;
 
 export interface AuditPage {
   items: AuditEntry[];
@@ -586,16 +607,31 @@ export interface Strike {
   deployment: string;
   requestId?: string;
   cause?: string;
+  /** Who made the request: "user:<id>", "app:<id>", "host" or "anonymous". Absent for events and restarts, which are the app's own. */
+  caller?: string;
 }
 
-/** An app the circuit breaker took offline: answered with E_APP_SUSPENDED until it is redeployed or resumed. */
+/**
+ * An app the circuit breaker took offline: answered with E_APP_SUSPENDED until it is redeployed or resumed, or until
+ * its probes pass. After a cooldown (retryAt) it is half open: the next invocations, up to the policy's probes, run as
+ * probes. A strike in one suspends it again with a longer cooldown; when they all pass it is resumed.
+ */
 export interface Suspension {
-  /** Epoch milliseconds. */
+  /** Epoch milliseconds: when it was suspended, or suspended again after a failed probe. */
   since: number;
   /** The deployment that was suspended; a new deployment (or a rollback) ends the suspension. */
   deployment: string;
-  /** The threshold that was reached: this many strikes of this kind within windowMs. */
-  reason: { kind: StrikeKind; strikes: number; windowMs: number };
+  /**
+   * What suspended it: this many strikes of this kind within windowMs (counted with at most the policy's perCaller
+   * strikes of each caller), or a probe that failed (probe: true).
+   */
+  reason: { kind: StrikeKind; strikes: number; windowMs: number; probe?: boolean };
+  /** Suspensions in a row: 1 the first time, one more for each failed probe. The cooldown grows with it. */
+  level: number;
+  /** When probes may start (epoch milliseconds); null when the policy has no automatic recovery. */
+  retryAt: number | null;
+  /** Probes that passed since the cooldown ended, probes running now, and how many must pass. */
+  probes: { passed: number; running: number; needed: number };
 }
 
 /** GET /v1/apps/{appId}/suspension. */
