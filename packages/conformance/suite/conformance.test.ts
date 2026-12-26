@@ -186,10 +186,12 @@ describe("kv", () => {
     expect(await outcome(t.call(MAIN, "/small/big", { method: "PUT", body: "x".repeat(4096) }))).toMatchObject({ ok: false, code: "E_QUOTA" });
   });
   it("lists many keys in order across pages", async () => {
-    await value(t.call(MAIN, "/kv-fill?prefix=many%2F&n=30", { method: "POST" }));
-    const expected = [...Array(30).keys()].map((i) => "many/" + String(i).padStart(3, "0"));
+    // Two requests: binding calls count against the fixture's subrequest limit.
+    await value(t.call(MAIN, "/kv-fill?prefix=many%2F0&n=15", { method: "POST" }));
+    await value(t.call(MAIN, "/kv-fill?prefix=many%2F1&n=15", { method: "POST" }));
+    const expected = ["0", "1"].flatMap((p) => [...Array(15).keys()].map((i) => "many/" + p + String(i).padStart(3, "0")));
     expect(await value(t.call(MAIN, "/kv-all?prefix=many%2F&limit=7"))).toEqual(expected);
-    expect(await value(t.call(MAIN, "/kv-all?prefix=many%2F01"))).toEqual(expected.slice(10, 20));
+    expect(await value(t.call(MAIN, "/kv-all?prefix=many%2F1"))).toEqual(expected.slice(15));
   }, 60_000);
 });
 
