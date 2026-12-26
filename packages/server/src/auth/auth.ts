@@ -16,7 +16,7 @@ import {
 } from "@graftweb/rootstock-protocol";
 import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import type { Auth, AuthDeps, Target } from "../internal.js";
+import type { AdminIdentity, Auth, AuthDeps, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
 import { handleApi } from "./api.js";
 import { TenantKeys } from "./jwks.js";
@@ -170,10 +170,10 @@ export class AuthImpl implements Auth {
     return undefined;
   }
 
-  private readonly admins = new WeakMap<Request, Promise<{ tenantId: string }>>();
+  private readonly admins = new WeakMap<Request, Promise<AdminIdentity>>();
 
-  /** The tenant of admin credentials. Verified once per request: an admin JWT's jti is single use. */
-  admin(request: Request): Promise<{ tenantId: string }> {
+  /** The tenant and credential of an admin request. Verified once per request: an admin JWT's jti is single use. */
+  admin(request: Request): Promise<AdminIdentity> {
     let verified = this.admins.get(request);
     if (!verified) {
       verified = this.verifyAdmin(request);
@@ -182,13 +182,13 @@ export class AuthImpl implements Auth {
     return verified;
   }
 
-  private async verifyAdmin(request: Request): Promise<{ tenantId: string }> {
+  private async verifyAdmin(request: Request): Promise<AdminIdentity> {
     const token = bearer(request);
     if (!token) throw new RootstockError("E_UNAUTHENTICATED", "admin credentials are required");
     if (!isJwt(token)) {
       const tenantId = this.staticAdminTenant(token);
       if (!tenantId) throw new RootstockError("E_UNAUTHENTICATED", "unknown admin key");
-      return { tenantId };
+      return { tenantId, actor: { kind: "admin-key" } };
     }
     let jwt: DecodedJwt;
     try {
@@ -203,7 +203,8 @@ export class AuthImpl implements Auth {
     const tenant = await state.getTenant();
     if (!tenant) throw new RootstockError("E_UNAUTHENTICATED", "unknown tenant");
     await this.verifyHostJwt(jwt, tenant, state, "E_UNAUTHENTICATED");
-    return { tenantId };
+    const kid = str(jwt.header.kid);
+    return { tenantId, actor: kid ? { kind: "tenant-key", kid } : { kind: "tenant-key" } };
   }
 
   operator(request: Request): void {

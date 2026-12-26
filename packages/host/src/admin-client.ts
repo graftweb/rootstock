@@ -4,6 +4,7 @@ import type {
   AppGrant,
   AppGrantInput,
   AppUsage,
+  AuditPage,
   AuthRequests,
   DeadLetter,
   Deployment,
@@ -38,6 +39,19 @@ export type LogQuery = {
   before?: string;
   type?: LogEntryType;
   requestId?: string;
+};
+
+/** GET /v1/audit parameters. */
+export type AuditQuery = {
+  /** At most this many entries (1–1000, default 100). */
+  limit?: number;
+  /** Entries after this id (a page's cursor). */
+  after?: string;
+  /** Entries before this id: the page before. */
+  before?: string;
+  appId?: string;
+  /** Only this action, such as "secret.put". */
+  action?: string;
 };
 
 type Credentials = { key: SigningKey; apiKey?: undefined } | { apiKey: string; key?: undefined };
@@ -146,6 +160,8 @@ export function createAdminClient(options: AdminClientOptions) {
     usage: (appId: string) => json<AppUsage>(call({ method: "GET", path: app(appId) + "/usage" })),
     /** The app's log, oldest first: the newest entries, or those after (or before) an entry id. */
     logs: (appId: string, params: LogQuery = {}) => json<LogPage>(call({ method: "GET", path: app(appId) + "/logs" + query(params) })),
+    /** The tenant's audit log, oldest first: the newest entries, or those after (or before) an entry id. */
+    audit: (params: AuditQuery = {}) => json<AuditPage>(call({ method: "GET", path: "/v1/audit" + query(params) })),
     /** A ZIP of the app's data, as a response to stream. */
     export: (appId: string) => call({ method: "GET", path: app(appId) + "/export" }),
   };

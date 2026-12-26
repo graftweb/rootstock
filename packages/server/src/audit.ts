@@ -1,0 +1,180 @@
+/*
+ * The audit log of a tenant: every admin API change that succeeded, appended to the tenant's
+ * RegistryObject. The gateway records them all in one place (auditRequest), by route, so a new
+ * admin endpoint is audited without its module doing anything; recordAudit is for changes the
+ * platform makes on its own. GET /v1/audit reads the log.
+ */
+import { RootstockError, isAppId, type AuditActor, type AuditPage } from "@graftweb/rootstock-protocol";
+import type { PlatformEnv } from "./env.js";
+import type { AuditQuery, NewAuditEntry, RegistryObject } from "./control/registry.js";
+import { safeDecode } from "./http.js";
+
+export type { NewAuditEntry } from "./control/registry.js";
+
+/** Most entries one page returns. */
+export const MAX_AUDIT_PAGE = 1000;
+
+/** What a successful admin request was, for the audit log. */
+export interface AuditRoute {
+  action: string;
+  appId?: string;
+  target?: string;
+  /** Facts to keep from the JSON answer. */
+  detail?: (body: Record<string, unknown>) => Record<string, unknown>;
+}
+
+const pick =
+  (...keys: string[]) =>
+  (body: Record<string, unknown>) =>
+    Object.fromEntries(keys.filter((k) => body[k] !== undefined).map((k) => [k === "id" ? "deployment" : k, body[k]]));
+
+type Rule = [method: string, pattern: RegExp, action: string, detail?: AuditRoute["detail"]];
+
+// Paths after /v1/apps/{appId}; group 1 of each pattern, if any, is the target.
+const APP_RULES: Rule[] = [
+  ["PUT", /^\/packages\/([^/]+)$/, "package.upload"],
+  ["POST", /^\/deployments$/, "deployment.create", pick("id", "version", "digest")],
+  ["POST", /^\/rollback$/, "deployment.rollback", pick("id", "version", "digest")],
+  ["POST", /^\/promote$/, "deployment.promote", pick("id", "version", "digest")],
+  ["DELETE", /^$/, "app.uninstall"],
+  ["PUT", /^\/grant$/, "grant.put", pick("revision")],
+  ["DELETE", /^\/grant$/, "grant.delete"],
+  ["PUT", /^\/resources$/, "resources.put"],
+  ["PUT", /^\/secrets\/([^/]+)$/, "secret.put", pick("fingerprint")],
+  ["DELETE", /^\/secrets\/([^/]+)$/, "secret.delete"],
+  ["POST", /^\/queues\/([^/]+)\/dead-letter\/replay$/, "queue.replay", pick("replayed")],
+  ["DELETE", /^\/queues\/([^/]+)\/dead-letter$/, "queue.purge", pick("deleted")],
+  ["GET", /^\/export$/, "data.export"],
+  ["DELETE", /^\/suspension$/, "app.resume"],
+];
+
+// Other admin paths after /v1; group 1 is the target, group 2 (if any) the app.
+const RULES: Rule[] = [
+  ["PUT", /^\/users\/([^/]+)\/consents\/([^/]+)$/, "consent.put"],
+  ["DELETE", /^\/users\/([^/]+)\/consents\/([^/]+)$/, "consent.delete"],
+  ["POST", /^\/users\/([^/]+)\/revoke$/, "user.revoke", pick("before")],
+  ["PUT", /^\/host-scopes$/, "host-scopes.put"],
+  ["PUT", /^\/policy$/, "policy.put"],
+  ["PUT", /^\/tenants\/[^/]+$/, "tenant.put", pick("issuer")],
+  ["DELETE", /^\/tenants\/[^/]+$/, "tenant.delete"],
+  ["POST", /^\/tenants\/[^/]+\/apps\/([^/]+)\/strikes$/, "app.strike"],
+];
+
+/** Requests that change nothing, or are not the tenant's administration. */
+const NOT_AUDITED = new Set(["/v1/token", "/v1/audit"]);
+
+/** The audit entry a successful admin request makes, or undefined when it makes none (reads, tokens). */
+export function auditRoute(method: string, pathname: string): AuditRoute | undefined {
+  if (!pathname.startsWith("/v1/") || NOT_AUDITED.has(pathname)) return undefined;
+  const app = /^\/v1\/apps\/([^/]+)(\/.*)?$/.exec(pathname);
+  if (app) {
+    const appId = safeDecode(app[1]!);
+    const rest = app[2] ?? "";
+    for (const [verb, pattern, action, detail] of APP_RULES) {
+      const m = method === verb ? pattern.exec(rest) : null;
+      if (m) return route(action, appId, m[1], detail);
+    }
+  } else {
+    for (const [verb, pattern, action, detail] of RULES) {
+      const m = method === verb ? pattern.exec(pathname.slice(3)) : null;
+      if (!m) continue;
+      const appId = action === "app.strike" ? safeDecode(m[1]!) : m[2] !== undefined ? safeDecode(m[2]) : undefined;
+      return route(action, appId, action === "app.strike" ? undefined : m[1], detail);
+    }
+  }
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return undefined;
+  // An endpoint without a rule is still recorded.
+  return { ...route("admin." + method.toLowerCase(), app ? safeDecode(app[1]!) : undefined, undefined, undefined), target: pathname };
+}
+
+function route(action: string, appId: string | undefined, target: string | undefined, detail: AuditRoute["detail"]): AuditRoute {
+  const out: AuditRoute = { action };
+  if (appId && isAppId(appId)) out.appId = appId;
+  const t = target === undefined ? undefined : safeDecode(target);
+  if (t) out.target = t;
+  if (detail) out.detail = detail;
+  return out;
+}
+
+function registry(env: PlatformEnv, tenantId: string): DurableObjectStub<RegistryObject> {
+  const ns = env.REGISTRY as unknown as DurableObjectNamespace<RegistryObject>;
+  return ns.get(ns.idFromName(tenantId));
+}
+
+/** Append an entry to a tenant's audit log. Never throws: the change it records already happened. */
+export async function recordAudit(env: PlatformEnv, tenantId: string, entry: NewAuditEntry): Promise<void> {
+  try {
+    await registry(env, tenantId).appendAudit(entry);
+  } catch (e) {
+    console.error(JSON.stringify({ rootstock: "error", tenantId, message: "could not write an audit entry", action: entry.action, cause: String(e) }));
+  }
+}
+
+/**
+ * After an admin request: if it succeeded and changed something, record who did what. identity
+ * resolves the tenant and the credential (auth verified them already); operator paths name the
+ * tenant themselves.
+ */
+export async function auditRequest(
+  env: PlatformEnv,
+  request: Request,
+  url: URL,
+  response: Response,
+  requestId: string,
+  identity: () => Promise<{ tenantId: string; actor: AuditActor }>,
+): Promise<void> {
+  if (response.status >= 400) return;
+  const r = auditRoute(request.method, url.pathname);
+  if (!r) return;
+  const operator = /^\/v1\/tenants\/([^/]+)/.exec(url.pathname);
+  let who: { tenantId: string; actor: AuditActor };
+  if (operator) {
+    const tenantId = safeDecode(operator[1]!);
+    if (!tenantId) return;
+    who = { tenantId, actor: { kind: "operator" } };
+  } else {
+    try {
+      who = await identity();
+    } catch {
+      return;
+    }
+  }
+  const entry: NewAuditEntry = { at: Date.now(), action: r.action, actor: who.actor, requestId };
+  if (r.appId) entry.appId = r.appId;
+  if (r.target) entry.target = r.target;
+  const ip = request.headers.get("cf-connecting-ip");
+  if (ip) entry.ip = ip;
+  if (r.detail && response.headers.get("content-type")?.includes("json")) {
+    const body = (await response.clone().json().catch(() => undefined)) as unknown;
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+      const detail = r.detail(body as Record<string, unknown>);
+      if (Object.keys(detail).length) entry.detail = detail;
+    }
+  }
+  await recordAudit(env, who.tenantId, entry);
+}
+
+/** GET /v1/audit; undefined for any other path. */
+export async function handleAudit(env: PlatformEnv, request: Request, url: URL, tenantId: string): Promise<Response | undefined> {
+  if (url.pathname !== "/v1/audit") return undefined;
+  if (request.method !== "GET") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "GET" } });
+  const q = url.searchParams;
+  const query: AuditQuery = { limit: int(q, "limit", 1, MAX_AUDIT_PAGE) ?? 100 };
+  const after = int(q, "after", 0);
+  const before = int(q, "before", 0);
+  if (after !== undefined) query.after = after;
+  if (before !== undefined) query.before = before;
+  const appId = q.get("appId");
+  if (appId) query.appId = appId;
+  const action = q.get("action");
+  if (action) query.action = action;
+  return Response.json((await registry(env, tenantId).audit(query)) satisfies AuditPage);
+}
+
+function int(q: URLSearchParams, name: string, min: number, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  const raw = q.get(name);
+  if (raw === null || raw === "") return undefined;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < min || n > max) throw new RootstockError("E_INVALID_REQUEST", name + " must be an integer from " + min + (max < Number.MAX_SAFE_INTEGER ? " to " + max : ""), { [name]: raw });
+  return n;
+}

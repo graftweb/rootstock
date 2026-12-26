@@ -30,6 +30,7 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/apps/{appId}/usage                       AppUsage
  *   GET    /v1/apps/{appId}/logs                        LogPage (?limit, ?after, ?before, ?type, ?requestId)
  *   GET    /v1/apps/{appId}/export                      a ZIP of the app's data
+ *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action)
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
  *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms }
@@ -256,6 +257,45 @@ export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry;
 /** GET /v1/apps/{appId}/logs: oldest first; cursor is the id of the last item (the next ?after). */
 export interface LogPage {
   items: LogEntry[];
+  cursor?: string;
+}
+
+/** Who made an audited change. */
+export type AuditActor =
+  /** A static admin key (ROOTSTOCK_ADMIN_KEYS). */
+  | { kind: "admin-key" }
+  /** private_key_jwt with a key of the tenant's JWKS. */
+  | { kind: "tenant-key"; kid?: string }
+  /** The operator key. */
+  | { kind: "operator" }
+  /** The platform itself (for example an app suspended for failing). */
+  | { kind: "platform" };
+
+/**
+ * One change to a tenant, written after it succeeded: deployments, grants, secrets (never their
+ * values), resources, consents, revocations, exports, tenant registration and so on.
+ */
+export interface AuditEntry {
+  /** Increases with every entry of the tenant; pass it as ?after or ?before. */
+  id: string;
+  /** Epoch milliseconds. */
+  at: number;
+  /** What happened, such as "deployment.create", "secret.put", "grant.delete", "data.export". */
+  action: string;
+  actor: AuditActor;
+  appId?: string;
+  /** What the action was about, besides the app: a secret's name, a user id, a digest, a queue binding. */
+  target?: string;
+  /** A few facts from the answer: a deployment id and version, a grant revision, a secret's fingerprint. */
+  detail?: Record<string, unknown>;
+  requestId?: string;
+  /** The client's address, when the platform knows it (CF-Connecting-IP on Cloudflare). */
+  ip?: string;
+}
+
+/** GET /v1/audit: oldest first; cursor is the id of the last item (the next ?after). */
+export interface AuditPage {
+  items: AuditEntry[];
   cursor?: string;
 }
 

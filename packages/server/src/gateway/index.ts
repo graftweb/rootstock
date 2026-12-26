@@ -17,6 +17,7 @@ import {
   isAppId,
   type PrincipalKind,
 } from "@graftweb/rootstock-protocol";
+import { auditRequest, handleAudit } from "../audit.js";
 import { compose } from "../compose.js";
 import { limitBody, safeDecode } from "../http.js";
 import { appRequestUrl } from "../runtime/index.js";
@@ -106,10 +107,17 @@ async function dispatch(
       await limiter.admin(tenantId);
     }
     const own = await m.auth.handle(request, url);
-    if (own) return platform(own);
-    const { tenantId } = await m.auth.admin(request);
-    const res = (await m.control.handle(request, url, tenantId)) ?? (await m.infra.handle(request, url, tenantId)) ?? (await m.observe.handle(request, url, tenantId));
-    if (res) return platform(res);
+    if (own) {
+      await auditRequest(env, request, url, own, requestId, () => m.auth.admin(request));
+      return platform(own);
+    }
+    const identity = await m.auth.admin(request);
+    const { tenantId } = identity;
+    const res = (await m.control.handle(request, url, tenantId)) ?? (await m.infra.handle(request, url, tenantId)) ?? (await m.observe.handle(request, url, tenantId)) ?? (await handleAudit(env, request, url, tenantId));
+    if (res) {
+      await auditRequest(env, request, url, res, requestId, async () => identity);
+      return platform(res);
+    }
     throw new RootstockError("E_NOT_FOUND", "no such admin endpoint: " + request.method + " " + url.pathname);
   }
   if (url.pathname === "/") return platform(Response.json({ rootstock: 1 }));
