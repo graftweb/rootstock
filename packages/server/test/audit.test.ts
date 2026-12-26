@@ -18,6 +18,8 @@ describe("audit routes", () => {
       ["DELETE", "/v1/apps/com.acme.a/queues/JOBS/dead-letter", { action: "queue.purge", appId: "com.acme.a", target: "JOBS" }],
       ["GET", "/v1/apps/com.acme.a/export", { action: "data.export", appId: "com.acme.a" }],
       ["DELETE", "/v1/apps/com.acme.a/data", { action: "data.purge", appId: "com.acme.a" }],
+      ["POST", "/v1/apps/com.acme.a/import", { action: "data.import", appId: "com.acme.a" }],
+      ["POST", "/v1/apps/com.acme.a/import/finish", { action: "data.import.finish", appId: "com.acme.a" }],
       ["POST", "/v1/apps/com.acme.a/restore", { action: "deployment.restore", appId: "com.acme.a" }],
       ["DELETE", "/v1/apps/com.acme.a/suspension", { action: "app.resume", appId: "com.acme.a" }],
       ["POST", "/v1/apps/com.acme.a/canary", { action: "canary.end", appId: "com.acme.a" }],
@@ -49,6 +51,8 @@ describe("audit routes", () => {
       ["POST", "/v1/token"],
       ["GET", "/.well-known/jwks.json"],
       ["GET", "/v1/apps/com.acme.a/logs"],
+      ["POST", "/v1/apps/com.acme.a/import/sql/DB"],
+      ["PUT", "/v1/apps/com.acme.a/import/blob/FILES"],
     ]) {
       expect(auditRoute(method!, path!), method + " " + path).toBeUndefined();
     }

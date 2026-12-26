@@ -22,6 +22,7 @@ import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, resourceObj
 import { ownSql, queueObject } from "./objects.js";
 import { appState, cached, decisionFor, invalidate, invalidateShared, permissions, quotaFor, sharedAccess, sharedQuota, type BindingProps } from "./policy.js";
 import { Namespace, SHARDS } from "./shards.js";
+import { importBlob, importKv, importSql } from "./import.js";
 import { unwrap } from "./result.js";
 import { BINDINGS_KEY, RESOURCES_KEY } from "./shim.js";
 
@@ -247,6 +248,26 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         unwrap(await stub().bookmark());
       }
       invalidate(tenantId, appId);
+    },
+
+    async setMigrations(tenantId, appId, binding, records) {
+      checkBinding(binding);
+      unwrap(await sqlObject(tenantId, appId, binding).setMigrations(records));
+    },
+
+    importSql(tenantId, appId, binding, body) {
+      checkBinding(binding);
+      return importSql(env, tenantId, appId, binding, body);
+    },
+
+    importKv(tenantId, appId, binding, body) {
+      checkBinding(binding);
+      return importKv(env, tenantId, appId, binding, body);
+    },
+
+    importBlob(tenantId, appId, binding, key, body, options) {
+      checkBinding(binding);
+      return importBlob(env, tenantId, appId, binding, key, body, options);
     },
 
     async purgeShared(tenantId, type, name) {

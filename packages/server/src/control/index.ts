@@ -25,6 +25,7 @@ import {
   type AppSuspension,
   type CanaryOptions,
   type CanaryRequest,
+  type DataExport,
   type Deployment,
   type DeploymentCheck,
   type DeployRequest,
@@ -445,7 +446,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
-    const known = rest === "" || rest === "/data" || rest === "/deployments" || rest === "/rollback" || rest === "/restore" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
+    const known = rest === "" || rest === "/data" || rest === "/import" || rest.startsWith("/import/") || rest === "/deployments" || rest === "/rollback" || rest === "/restore" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
@@ -472,6 +473,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       pointers.delete(tenantId + "/" + appId);
       return new Response(null, { status: 204 });
     }
+    if (rest === "/import" || rest.startsWith("/import/")) return importRoute(request, url, tenantId, appId, rest);
     if (route("/data", "GET")) return Response.json(unwrap((await registry(tenantId).dataStatus(appId)) as Result<AppDataStatus>));
     if (route("/data", "DELETE")) {
       const purged = unwrap((await registry(tenantId).purgeData(appId, tenantId)) as Result<AppDataPurge>);
@@ -514,6 +516,57 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return (await registry(tenantId).known(appId)) as boolean;
   }
 
+  /** The import endpoints (infra/import.ts): begin, one file of the export per request, finish. */
+  async function importRoute(request: Request, url: URL, tenantId: string, appId: string, rest: string): Promise<Response> {
+    const reg = registry(tenantId);
+    const method = request.method;
+    if (rest === "/import" && method === "POST") {
+      const resources = parseDataExport(await json<unknown>(request));
+      const started = unwrap((await reg.beginImport(appId, tenantId, resources.map(({ type, binding }) => ({ type, binding })))) as Result<{ type: string; binding: string }[]>);
+      for (const r of resources) if (r.type === "sql" && r.migrations) await deps.infra.setMigrations(tenantId, appId, r.binding, r.migrations);
+      pointers.delete(tenantId + "/" + appId);
+      return Response.json({ appId, resources: started });
+    }
+    if (rest === "/import/finish" && method === "POST") {
+      unwrap((await reg.finishImport(appId)) as Result<void>);
+      return Response.json({ appId, finished: true });
+    }
+    const m = /^\/import\/(sql|kv|blob)\/([^/]+)$/.exec(rest);
+    const type = m?.[1] as "sql" | "kv" | "blob" | undefined;
+    const binding = m ? safeDecode(m[2]!) : undefined;
+    if (!type || !binding || method !== (type === "blob" ? "PUT" : "POST")) {
+      return Response.json({ error: { code: "E_NOT_FOUND", message: "no such import endpoint: " + method + " " + url.pathname } }, { status: 404 });
+    }
+    const allowed = unwrap((await reg.touchImport(appId)) as Result<{ type: string; binding: string }[]>);
+    if (!allowed.some((r) => r.type === type && r.binding === binding)) {
+      throw new RootstockError("E_INVALID_REQUEST", "the import did not declare " + type + " " + binding, { type, binding });
+    }
+    const body = request.body ?? new Response("").body!;
+    if (type === "sql") return Response.json(await deps.infra.importSql(tenantId, appId, binding, body));
+    if (type === "kv") return Response.json(await deps.infra.importKv(tenantId, appId, binding, body));
+    const key = url.searchParams.get("key");
+    if (!key) throw new RootstockError("E_INVALID_REQUEST", "a blob import needs ?key=");
+    // The object's size: ?size= (a streamed body has no Content-Length), else Content-Length.
+    const length = url.searchParams.get("size") ?? request.headers.get("content-length");
+    const size = length !== null && /^\d+$/.test(length) ? Number(length) : undefined;
+    const contentType = url.searchParams.get("contentType") ?? undefined;
+    let meta: Record<string, string> | undefined;
+    const rawMeta = url.searchParams.get("meta");
+    if (rawMeta) {
+      try {
+        meta = JSON.parse(rawMeta) as Record<string, string>;
+      } catch {
+        throw new RootstockError("E_INVALID_REQUEST", "meta must be a JSON object of strings");
+      }
+      if (typeof meta !== "object" || meta === null || Array.isArray(meta) || !Object.values(meta).every((v) => typeof v === "string")) {
+        throw new RootstockError("E_INVALID_REQUEST", "meta must be a JSON object of strings");
+      }
+    }
+    return Response.json(
+      await deps.infra.importBlob(tenantId, appId, binding, key, body, { ...(size !== undefined ? { size } : {}), ...(contentType ? { contentType } : {}), ...(meta ? { meta } : {}) }),
+    );
+  }
+
   async function appIds(tenantId: string): Promise<string[]> {
     return (await registry(tenantId).appIds()) as string[];
   }
@@ -536,6 +589,29 @@ export function canaryOptions(input: CanaryOptions): Required<CanaryOptions> {
   if (typeof out.maxErrorRate !== "number" || !(out.maxErrorRate >= 0 && out.maxErrorRate <= 1)) throw bad("maxErrorRate", "a number from 0 to 1");
   if (typeof out.minutes !== "number" || !(out.minutes > 0 && out.minutes <= CANARY.maxMinutes)) throw bad("minutes", "a number above 0 and at most " + CANARY.maxMinutes);
   return out;
+}
+
+/** The body of POST /import: rootstock-export.json of an export (DataExport). */
+function parseDataExport(body: unknown): DataExport["resources"] {
+  const e = body as Partial<DataExport> | null;
+  if (!e || typeof e !== "object" || e.format !== 1 || !Array.isArray(e.resources)) {
+    throw new RootstockError("E_INVALID_REQUEST", "the body must be rootstock-export.json of an export (format 1)");
+  }
+  const seen = new Set<string>();
+  return e.resources.map((r, i) => {
+    const issue = (what: string) => new RootstockError("E_INVALID_REQUEST", "resources[" + i + "]: " + what, { index: i });
+    if (!r || typeof r.binding !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(r.binding)) throw issue("binding must be a binding name");
+    if (r.type !== "sql" && r.type !== "kv" && r.type !== "blob" && r.type !== "queue") throw issue("type must be sql, kv, blob or queue");
+    if (seen.has(r.type + ":" + r.binding)) throw issue(r.binding + " appears twice");
+    seen.add(r.type + ":" + r.binding);
+    if (r.migrations !== undefined) {
+      if (r.type !== "sql" || !Array.isArray(r.migrations)) throw issue("only SQL resources list migrations");
+      for (const m of r.migrations) {
+        if (!m || typeof m.name !== "string" || typeof m.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(m.sha256) || typeof m.appliedAt !== "number") throw issue("migrations must be { name, sha256, appliedAt }");
+      }
+    }
+    return { binding: r.binding, type: r.type, ...(r.migrations ? { migrations: r.migrations.map((m) => ({ name: m.name, sha256: m.sha256, appliedAt: m.appliedAt })) } : {}) };
+  });
 }
 
 function allowFor(rest: string): string {

@@ -3,6 +3,7 @@ import type {
   AppDataPurge,
   AppDataStatus,
   AppDescription,
+  DataExport,
   AppGrant,
   AppGrantInput,
   AppSuspension,
@@ -93,7 +94,9 @@ function caller(url: string, auth: () => Promise<string>, fetcher: typeof fetch)
       body = JSON.stringify(c.json);
       headers.set("content-type", "application/json");
     } else if (c.type) headers.set("content-type", c.type);
-    const res = await fetcher(url + c.path, { method: c.method, headers, ...(body !== undefined ? { body } : {}) });
+    // A streamed body needs duplex "half" in Node's fetch; other runtimes ignore it.
+    const stream = typeof ReadableStream !== "undefined" && body instanceof ReadableStream ? { duplex: "half" } : {};
+    const res = await fetcher(url + c.path, { method: c.method, headers, ...(body !== undefined ? { body } : {}), ...stream } as RequestInit);
     if (!res.ok) throw await errorFrom(res);
     return res;
   };
@@ -218,6 +221,25 @@ export function createAdminClient(options: AdminClientOptions) {
     audit: (params: AuditQuery = {}) => json<AuditPage>(call({ method: "GET", path: "/v1/audit" + query(params) })),
     /** A ZIP of the app's data, as a response to stream. */
     export: (appId: string) => call({ method: "GET", path: app(appId) + "/export" }),
+    // import: begin with the export's rootstock-export.json, send its files, finish (the CLI's rootstock import does all of it)
+    /** Purge the app's data (it must be uninstalled) and start importing an export into it. */
+    importBegin: (appId: string, description: DataExport) => json<{ appId: string; resources: { type: string; binding: string }[] }>(call({ method: "POST", path: app(appId) + "/import", json: description })),
+    /** sql/<binding>.sql of the export, or a part of it that ends with a whole statement. */
+    importSql: (appId: string, binding: string, body: BodyInit) => json<{ statements: number }>(call({ method: "POST", path: app(appId) + "/import/sql/" + seg(binding), body, type: "application/sql" })),
+    /** kv/<binding>.jsonl of the export, or whole lines of it. */
+    importKv: (appId: string, binding: string, body: BodyInit) => json<{ entries: number }>(call({ method: "POST", path: app(appId) + "/import/kv/" + seg(binding), body, type: "application/x-ndjson" })),
+    /** One object: its contents and the fields of its line in blob/<binding>/index.jsonl. */
+    importBlob: (appId: string, binding: string, key: string, body: BodyInit, options: { size?: number; contentType?: string; meta?: Record<string, string> } = {}) =>
+      json<{ key: string; size: number }>(
+        call({
+          method: "PUT",
+          path: app(appId) + "/import/blob/" + seg(binding) + query({ key, size: options.size, contentType: options.contentType, meta: options.meta ? JSON.stringify(options.meta) : undefined }),
+          body,
+          type: "application/octet-stream",
+        }),
+      ),
+    /** End the import: the app can be deployed again. */
+    importFinish: (appId: string) => json<{ appId: string; finished: boolean }>(call({ method: "POST", path: app(appId) + "/import/finish" })),
   };
 }
 
