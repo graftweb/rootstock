@@ -38,5 +38,6 @@
   // Cloudflare sets cf-connecting-ip to the client's address; clients cannot set it themselves.
   "vars": { "ROOTSTOCK_EGRESS": "direct", "ROOTSTOCK_CLIENT_IP_HEADER": "cf-connecting-ip" }
   // ROOTSTOCK_URL is passed at deploy time (--var); ROOTSTOCK_KEK and ROOTSTOCK_OPERATOR_KEY are
-  // secrets; ROOTSTOCK_ADMIN_KEYS is an optional secret.
+  // secrets; ROOTSTOCK_ADMIN_KEYS is an optional secret. ROOTSTOCK_RETENTION_DAYS (default 30) is
+  // an optional var: how long an uninstalled app's data is kept.
 }

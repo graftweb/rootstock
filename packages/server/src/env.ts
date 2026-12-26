@@ -33,6 +33,8 @@ export interface PlatformEnv {
   ROOTSTOCK_ADMIN_KEYS?: string;
   /** The operator API key (PUT/GET/DELETE /v1/tenants/{id}). Without it the operator API is closed. */
   ROOTSTOCK_OPERATOR_KEY?: string;
+  /** Days an uninstalled app's data is kept before it is purged (default 30; "0": until DELETE /v1/apps/{id}/data). */
+  ROOTSTOCK_RETENTION_DAYS?: string;
   /**
    * Where app workers' granted egress goes: a network that reaches public addresses only (workerd: a
    * network service with allow ["public"]). Without it egress is refused, unless ROOTSTOCK_EGRESS is "direct".

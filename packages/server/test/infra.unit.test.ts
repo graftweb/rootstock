@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { contentId, contentPath, newContentRef } from "../src/infra/content.js";
 import { nextRun, parseCron } from "../src/infra/cron.js";
 import { fingerprint, openSecret, sealSecret } from "../src/infra/crypto.js";
 import { parseQuota } from "../src/infra/names.js";
@@ -14,6 +15,20 @@ const code = (fn: () => unknown) => {
     return (error as { code?: string }).code;
   }
 };
+
+describe("blob content references", () => {
+  it("puts new contents under the tenant's prefix and keeps reading references without one", () => {
+    const ref = newContentRef("acme");
+    expect(ref).toMatch(/^acme\/[0-9a-f]{32}$/);
+    const id = ref.slice("acme/".length);
+    expect(contentId(ref)).toBe(id);
+    expect(contentPath(ref)).toBe(`c/acme/${id.slice(0, 2)}/${id}`);
+    const legacy = "0123456789abcdef0123456789abcdef";
+    expect(contentId(legacy)).toBe(legacy);
+    expect(contentPath(legacy)).toBe("c/01/" + legacy);
+    for (const bad of ["../" + legacy, "Acme/" + legacy, "acme/" + legacy + "0", "a/b/" + legacy, ""]) expect(code(() => contentPath(bad))).toBe("E_INTERNAL");
+  });
+});
 
 describe("SQL guard", () => {
   it("cuts trailing comments off for exec", () => {

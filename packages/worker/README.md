@@ -15,6 +15,10 @@ export default defineWorker<{ DB: SqlDatabase }>({
   async scheduled(event, env, ctx) {}, // ctx.principal.kind === "app"
   async queue(batch, env, ctx) {},
   async health(event, env, ctx) {}, // before a new deployment takes traffic; throw to keep the active one
+  async purgeUser(event, env, ctx) {
+    // The host asked to remove a user's data (POST /v1/users/{userId}/purge).
+    await env.DB.prepare("DELETE FROM notes WHERE user_id = ?").bind(event.userId).run();
+  },
 });
 ```
 
@@ -52,4 +56,4 @@ t.close();
 
 See [Getting started: app](../../docs/guide/getting-started-app.md#unit-tests).
 
-The platform puts `ctx.principal` on every handler and maps platform events to `scheduled()`, `queue()` and `health()` even without this package; `defineWorker` adds the types and the error mapping.
+The platform puts `ctx.principal` on every handler and maps platform events to `scheduled()`, `queue()`, `health()` and `purgeUser()` even without this package; `defineWorker` adds the types and the error mapping. A worker without `purgeUser()` reports that it does not support user purges; returning from it confirms the purge, throwing reports a failure.

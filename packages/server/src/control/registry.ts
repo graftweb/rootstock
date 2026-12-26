@@ -2,24 +2,30 @@
  * The registry of one tenant: packages (by digest), apps, deployments and each app's active
  * pointer. One SQLite Durable Object per tenant, so every pointer switch is a local transaction:
  * the compare-and-swap the deployment state machine relies on.
+ *
+ * It also runs the data lifecycle: the purge of an uninstalled app's data (on request, or when
+ * the retention period ends) and the deletion of the tenant, both driven by its alarm.
  */
 import { DurableObject } from "cloudflare:workers";
-import type {
-  AppSuspension,
-  AuditActor,
-  AuditEntry,
-  AuditPage,
-  CanaryOptions,
-  CanaryState,
-  Deployment,
-  DeploymentCheck,
-  DeploymentStatus,
-  ErrorCode,
-  RootstockManifest,
-  Strike,
-  StrikeKind,
-  Suspension,
-  UsageAlertRule,
+import {
+  RootstockError,
+  type AppDataPurge,
+  type AppDataStatus,
+  type AppSuspension,
+  type AuditActor,
+  type AuditEntry,
+  type AuditPage,
+  type CanaryOptions,
+  type CanaryState,
+  type Deployment,
+  type DeploymentCheck,
+  type DeploymentStatus,
+  type ErrorCode,
+  type RootstockManifest,
+  type Strike,
+  type StrikeKind,
+  type Suspension,
+  type UsageAlertRule,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { createInfra } from "../infra/index.js";
@@ -52,6 +58,14 @@ export interface AuditQuery {
 const CHUNK = 1 << 20;
 /** A deployment stuck in pending, migrating, checking or activating this long no longer blocks the next one (a canary blocks until it ends). */
 export const STALE_DEPLOYMENT_MS = 15 * 60 * 1000;
+/** A purge that started this long ago and did not finish no longer blocks deployments. */
+export const STALE_PURGE_MS = 15 * 60 * 1000;
+/** A scheduled purge that failed is tried again after this delay. */
+const PURGE_RETRY_MS = 5 * 60 * 1000;
+/** Apps purged per alarm while the tenant is being deleted. */
+const DELETE_BATCH = 10;
+
+type OwnResource = AppDataPurge["resources"][number];
 
 export interface StoredPackage {
   digest: string;
@@ -116,6 +130,10 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.schema();
+  }
+
+  private schema(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS packages (digest TEXT PRIMARY KEY, manifest TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS package_files (digest TEXT NOT NULL, path TEXT NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (digest, path, chunk));
@@ -133,6 +151,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE INDEX IF NOT EXISTS strikes_app ON strikes (app_id, at);
       CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS lifecycle (app_id TEXT PRIMARY KEY, purge_at INTEGER, purging_since INTEGER, purged_at INTEGER);
     `);
     // Columns added after the table first shipped.
     const columns = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(deployments)").toArray().map((c) => c.name));
@@ -265,9 +284,18 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return { active, deployments };
   }
 
-  /** The highest schema version of any deployment of the app that was migrated (even if it failed its check or canary afterwards) or became active. */
+  /**
+   * The highest schema version of any deployment of the app that was migrated (even if it failed
+   * its check or canary afterwards) or became active since its data was last purged.
+   */
   schemaHighWater(appId: string): number {
-    const row = this.sql.exec<Row>("SELECT MAX(schema_version) AS v FROM deployments WHERE app_id = ? AND (activated_at IS NOT NULL OR migrated_at IS NOT NULL)", appId).toArray()[0];
+    const row = this.sql
+      .exec<Row>(
+        "SELECT MAX(schema_version) AS v FROM deployments WHERE app_id = ? AND (activated_at IS NOT NULL OR migrated_at IS NOT NULL) AND max(coalesce(activated_at, 0), coalesce(migrated_at, 0)) > coalesce((SELECT purged_at FROM lifecycle WHERE app_id = ?), 0)",
+        appId,
+        appId,
+      )
+      .toArray()[0];
     return (row?.v as number | null) ?? 0;
   }
 
@@ -278,6 +306,8 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   begin(input: BeginDeployment): Result<Deployment> {
     return this.ctx.storage.transactionSync((): Result<Deployment> => {
       const now = Date.now();
+      if (this.meta("deleting") !== undefined) return err("E_CONFLICT", "the tenant is being deleted");
+      if (this.purging(input.appId, now)) return err("E_CONFLICT", "the app's data is being purged");
       const busy = this.sql
         .exec<Row>(
           "SELECT id, status FROM deployments WHERE app_id = ? AND (status = 'canary' OR (status IN ('pending', 'migrating', 'checking', 'activating') AND created_at > ?))",
@@ -381,6 +411,13 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     );
     const tenantId = this.sql.exec<Row>("SELECT value FROM meta WHERE key = 'tenant'").toArray()[0]?.value as string | undefined;
     if (!tenantId) return;
+    this.sql.exec("DELETE FROM meta WHERE key = 'wake_at'");
+    try {
+      await this.lifecycleAlarm(tenantId);
+    } finally {
+      this.reschedule();
+    }
+    if (this.meta("tenant") === undefined) return; // the tenant's registry was just deleted
     const infra = createInfra(this.env);
     for (const end of ended) {
       if (end.outcome !== "promoted") continue;
@@ -399,18 +436,175 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     );
   }
 
-  /** Uninstall: no active deployment any more; history and packages stay. */
-  uninstall(appId: string): boolean {
+  /**
+   * Uninstall: no active deployment any more; history and packages stay. The data is purged at
+   * purgeAt (null: kept until DELETE /data).
+   */
+  uninstall(appId: string, tenantId: string, purgeAt: number | null): boolean {
+    this.remember(tenantId);
     return this.thenSchedule(() => {
       const canary = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND status = 'canary'", appId).toArray()[0];
       if (canary) this.endCanary(canary, canaryOf(canary), "aborted");
       const active = this.activeId(appId);
       if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
-      const known = this.sql.exec<Row>("SELECT app_id FROM apps WHERE app_id = ?", appId).toArray().length > 0;
+      const known = this.known(appId);
       this.sql.exec("UPDATE apps SET active = NULL WHERE app_id = ?", appId);
       this.clearBreaker(appId);
+      if (known) {
+        this.sql.exec("INSERT INTO lifecycle (app_id, purge_at) VALUES (?, ?) ON CONFLICT (app_id) DO UPDATE SET purge_at = excluded.purge_at", appId, purgeAt);
+      }
       return known;
     });
+  }
+
+  // ---- data lifecycle ----
+
+  dataStatus(appId: string): Result<AppDataStatus> {
+    if (!this.known(appId)) return err("E_NOT_FOUND", "no such app", { appId });
+    const row = this.sql.exec<Row>("SELECT * FROM lifecycle WHERE app_id = ?", appId).toArray()[0];
+    const status: AppDataStatus = { appId, installed: this.activeId(appId) !== null, purging: this.purging(appId, Date.now()) };
+    if (row?.purge_at != null && !status.installed) status.purgeAt = row.purge_at as number;
+    if (row?.purged_at != null) status.purgedAt = row.purged_at as number;
+    return ok(status);
+  }
+
+  /**
+   * Purge the data of an app that has no active deployment: every own resource any of its
+   * deployments declared, and its state object. Deployments of the app are refused meanwhile.
+   */
+  async purgeData(appId: string, tenantId: string): Promise<Result<AppDataPurge>> {
+    this.remember(tenantId);
+    const started = this.ctx.storage.transactionSync((): Result<OwnResource[]> => {
+      const now = Date.now();
+      if (!this.known(appId)) return err("E_NOT_FOUND", "no such app", { appId });
+      if (this.activeId(appId) !== null) return err("E_CONFLICT", "the app is installed; uninstall it before purging its data");
+      const busy = this.sql
+        .exec<Row>("SELECT id FROM deployments WHERE app_id = ? AND status IN ('pending', 'migrating', 'checking', 'activating') AND created_at > ?", appId, now - STALE_DEPLOYMENT_MS)
+        .toArray()[0];
+      if (busy) return err("E_CONFLICT", "a deployment of this app is in progress", { deployment: busy.id });
+      if (this.purging(appId, now)) return err("E_CONFLICT", "the app's data is already being purged");
+      this.sql.exec("INSERT INTO lifecycle (app_id, purging_since) VALUES (?, ?) ON CONFLICT (app_id) DO UPDATE SET purging_since = excluded.purging_since", appId, now);
+      return ok(this.ownResources(appId));
+    });
+    if (!started.ok) return started;
+    try {
+      await createInfra(this.env).purge(tenantId, appId, started.value);
+    } catch (e) {
+      this.sql.exec("UPDATE lifecycle SET purging_since = NULL WHERE app_id = ?", appId);
+      const error = e instanceof RootstockError ? e : new RootstockError("E_INTERNAL", e instanceof Error ? e.message : String(e));
+      return err(error.code, error.message, error.detail);
+    }
+    const purgedAt = Date.now();
+    this.sql.exec("UPDATE lifecycle SET purging_since = NULL, purge_at = NULL, purged_at = ? WHERE app_id = ?", purgedAt, appId);
+    return ok({ appId, purgedAt, resources: started.value });
+  }
+
+  /** The apps with an active deployment. */
+  installed(): string[] {
+    return this.sql.exec<Row>("SELECT app_id FROM apps WHERE active IS NOT NULL ORDER BY app_id").toArray().map((r) => r.app_id as string);
+  }
+
+  /**
+   * The tenant was deleted: uninstall every app now; the alarm then purges each app's data and the
+   * tenant's shared resources, and finally empties the registry. Deployments are refused meanwhile.
+   */
+  async deleteTenant(tenantId: string): Promise<void> {
+    this.remember(tenantId);
+    this.ctx.storage.transactionSync(() => {
+      if (this.meta("deleting") === undefined) this.setMeta("deleting", String(Date.now()));
+      this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id IN (SELECT active FROM apps WHERE active IS NOT NULL)");
+      this.sql.exec("UPDATE apps SET active = NULL");
+    });
+    this.wakeAt(Date.now());
+  }
+
+  /** The alarm's part for the data lifecycle: the tenant's deletion, or the purges that are due. */
+  private async lifecycleAlarm(tenantId: string): Promise<void> {
+    const deleting = this.meta("deleting");
+    if (deleting !== undefined) return this.continueDeletion(tenantId, Number(deleting));
+    const now = Date.now();
+    const due = this.sql
+      .exec<Row>("SELECT l.app_id FROM lifecycle l JOIN apps a ON a.app_id = l.app_id WHERE l.purge_at <= ? AND a.active IS NULL", now)
+      .toArray()
+      .map((r) => r.app_id as string);
+    for (const appId of due) {
+      const result = await this.purgeData(appId, tenantId);
+      if (!result.ok) this.sql.exec("UPDATE lifecycle SET purge_at = ? WHERE app_id = ? AND purge_at IS NOT NULL", Date.now() + PURGE_RETRY_MS, appId);
+      else this.appendAudit({ at: result.value.purgedAt, action: "data.purge", actor: { kind: "platform" }, appId, detail: { reason: "retention" } });
+    }
+  }
+
+  private async continueDeletion(tenantId: string, since: number): Promise<void> {
+    const pending = this.sql
+      .exec<Row>("SELECT a.app_id FROM apps a LEFT JOIN lifecycle l ON l.app_id = a.app_id WHERE l.purged_at IS NULL OR l.purged_at < ? ORDER BY a.app_id LIMIT ?", since, DELETE_BATCH)
+      .toArray()
+      .map((r) => r.app_id as string);
+    let failed = false;
+    for (const appId of pending) failed = !(await this.purgeData(appId, tenantId)).ok || failed;
+    if (pending.length > 0) {
+      this.wakeAt(Date.now() + (failed ? PURGE_RETRY_MS : 0));
+      return;
+    }
+    const infra = createInfra(this.env);
+    try {
+      for (const r of this.sharedResources()) await infra.purgeShared(tenantId, r.type, r.name);
+    } catch {
+      this.wakeAt(Date.now() + PURGE_RETRY_MS);
+      return;
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.schema();
+  }
+
+  /** Every own resource the manifests of the app's deployments declared. */
+  private ownResources(appId: string): OwnResource[] {
+    const seen = new Map<string, OwnResource>();
+    for (const row of this.sql.exec<Row>("SELECT DISTINCT p.manifest FROM deployments d JOIN packages p ON p.digest = d.digest WHERE d.app_id = ?", appId)) {
+      const manifest = JSON.parse(row.manifest as string) as RootstockManifest;
+      for (const [binding, r] of Object.entries(manifest.resources ?? {})) {
+        if ("shared" in r && r.shared !== undefined) continue;
+        seen.set(r.type + ":" + binding, { type: r.type, binding });
+      }
+    }
+    return [...seen.values()].sort((a, b) => (a.type + ":" + a.binding < b.type + ":" + b.binding ? -1 : 1));
+  }
+
+  /** Every shared resource a stored package of the tenant declared. */
+  private sharedResources(): { type: "kv" | "blob"; name: string }[] {
+    const seen = new Map<string, { type: "kv" | "blob"; name: string }>();
+    for (const row of this.sql.exec<Row>("SELECT manifest FROM packages")) {
+      const manifest = JSON.parse(row.manifest as string) as RootstockManifest;
+      for (const r of Object.values(manifest.resources ?? {})) {
+        if ("shared" in r && r.shared !== undefined && (r.type === "kv" || r.type === "blob")) seen.set(r.type + ":" + r.shared, { type: r.type, name: r.shared });
+      }
+    }
+    return [...seen.values()];
+  }
+
+  private purging(appId: string, now: number): boolean {
+    const since = this.sql.exec<Row>("SELECT purging_since FROM lifecycle WHERE app_id = ?", appId).toArray()[0]?.purging_since as number | null | undefined;
+    return since != null && since > now - STALE_PURGE_MS;
+  }
+
+  private meta(key: string): string | undefined {
+    return this.sql.exec<Row>("SELECT value FROM meta WHERE key = ?", key).toArray()[0]?.value as string | undefined;
+  }
+
+  private setMeta(key: string, value: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO meta VALUES (?, ?)", key, value);
+  }
+
+  /** The registry is named by its tenant id, which the alarm needs; callers pass it. */
+  private remember(tenantId: string): void {
+    if (this.meta("tenant") === undefined) this.setMeta("tenant", tenantId);
+  }
+
+  /** Run the alarm again by \`time\` (work of the lifecycle that is not in the tables: batches of a deletion, retries). */
+  private wakeAt(time: number): void {
+    const current = Number(this.meta("wake_at") ?? Infinity);
+    if (time < current) this.setMeta("wake_at", String(time));
+    this.reschedule();
   }
 
   // ---- circuit breaker ----
@@ -491,8 +685,9 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     if (active) this.sql.exec("UPDATE deployments SET status = 'superseded' WHERE id = ?", active);
     this.sql.exec("UPDATE deployments SET status = 'active', activated_at = ? WHERE id = ?", Date.now(), id);
     this.sql.exec("UPDATE apps SET active = ? WHERE app_id = ?", id, appId);
-    // A new deployment, or a rollback, starts with a clean record.
+    // A new deployment, or a rollback, starts with a clean record, and keeps the data.
     this.clearBreaker(appId);
+    this.sql.exec("UPDATE lifecycle SET purge_at = NULL WHERE app_id = ?", appId);
   }
 
   /** End a canary (inside a transaction): promoted switches the pointer, the others fail it. Platform decisions are audited here. */
@@ -522,13 +717,25 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   /** A transaction that may start or end canaries; afterwards, the alarm is at the earliest deadline of those still running (none without any). */
   private thenSchedule<T>(fn: () => T): T {
     const out = this.ctx.storage.transactionSync(fn);
-    const deadlines = this.sql
+    this.reschedule();
+    return out;
+  }
+
+  /**
+   * The alarm at the earliest of: a running canary's deadline, a purge due for an uninstalled app,
+   * and the lifecycle's own wake-up (wakeAt); none when there is nothing to do.
+   */
+  private reschedule(): void {
+    const times = this.sql
       .exec<Row>("SELECT canary FROM deployments WHERE status = 'canary'")
       .toArray()
       .map((r) => (JSON.parse(r.canary as string) as CanaryState).deadline);
-    if (deadlines.length) void this.ctx.storage.setAlarm(Math.min(...deadlines));
+    const purge = this.sql.exec<Row>("SELECT min(l.purge_at) AS t FROM lifecycle l JOIN apps a ON a.app_id = l.app_id WHERE a.active IS NULL").one().t as number | null;
+    if (purge !== null) times.push(purge);
+    const wake = this.meta("wake_at");
+    if (wake !== undefined) times.push(Number(wake));
+    if (times.length) void this.ctx.storage.setAlarm(Math.min(...times));
     else void this.ctx.storage.deleteAlarm();
-    return out;
   }
 
   private manifestOf(digest: string): RootstockManifest {

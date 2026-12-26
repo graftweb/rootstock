@@ -66,6 +66,10 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.schema();
+  }
+
+  private schema(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS decisions (binding TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -185,6 +189,33 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
       await this.ctx.storage.deleteAlarm();
       await this.syncQueues(active);
     });
+  }
+
+  /**
+   * Delete everything the app keeps here (decisions, secrets, messages, dead letters, schedules,
+   * the active settings), leaving it uninstalled. The identity stays, and the revision moves on,
+   * so an env built before the purge is never reused.
+   */
+  purgeData(): Promise<Result<void>> {
+    return capture(async () => {
+      const identity = this.config("identity");
+      const revision = Number(this.config("revision") ?? 0);
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      this.schema();
+      this.ctx.storage.transactionSync(() => {
+        if (identity !== undefined) this.setConfig("identity", identity);
+        this.setConfig("revision", String(revision + 1));
+        this.setConfig("installed", "false");
+        // The queues' objects were cleared with the app's resources; nothing is left to move to them.
+        this.setConfig("queues", "objects");
+      });
+    });
+  }
+
+  /** Ask the app to delete what it holds about a user (a purge-user event). */
+  purgeUser(userId: string): Promise<Result<PlatformEventOutcome>> {
+    return capture(() => this.deliver({ type: "purge-user", event: { userId } }));
   }
 
   // ---- Queues ----

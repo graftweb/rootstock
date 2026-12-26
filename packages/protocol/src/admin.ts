@@ -1,3 +1,4 @@
+import type { PlatformEvent } from "./events.js";
 import type { PublicJwk } from "./jose.js";
 import type { AppGrant, Permission, TenantAuthPolicy, UserConsent } from "./grant.js";
 import type { ScopeDeclaration } from "./manifest.js";
@@ -374,10 +375,10 @@ export interface RequestLogEntry extends LogEntryBase {
   via?: string;
 }
 
-/** A scheduled, queue or health event delivered to the app (health: the smoke check of a new deployment). */
+/** A platform event delivered to the app (health: the smoke check of a new deployment). */
 export interface EventLogEntry extends LogEntryBase {
   type: "event";
-  event: "scheduled" | "queue" | "health";
+  event: PlatformEvent["type"];
   /** The app's status; 0 when it did not answer. */
   status: number;
   wallMs: number;

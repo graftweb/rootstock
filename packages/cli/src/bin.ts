@@ -53,6 +53,8 @@ ${METRICS_USAGE}
       --watchdog-timeout <s>   A probe slower than s seconds fails (default 5)
       --watchdog-failures <n>  Restart workerd after n failed rounds (default 3)
       --no-watchdog         Do not probe or restart workerd
+      --retention-days <n>  Keep an uninstalled app's data n days (env ROOTSTOCK_RETENTION_DAYS;
+                            default 30; 0: until DELETE /v1/apps/<id>/data); also for dev
   dev [dir]               serve, plus deploy dir on every change and a local host
       --tenant <id>         Default dev
       --host-port <n>       The local host, default 8788

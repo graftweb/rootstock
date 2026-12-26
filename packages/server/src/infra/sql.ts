@@ -183,6 +183,15 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     });
   }
 
+  /** Delete the database: the app's tables, applied migrations and usage counters. */
+  purge(): Promise<Result<void>> {
+    return capture(async () => {
+      this.pending = { read: 0, written: 0, queries: 0 };
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+    });
+  }
+
   usage(): Promise<Result<SqlUsage>> {
     return capture(() => {
       this.flushUsage();

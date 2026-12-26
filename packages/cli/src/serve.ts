@@ -41,6 +41,7 @@ interface WorkerdOptions {
   adminKeys?: string;
   operatorKey?: string;
   authCacheMs?: number;
+  retentionDays?: string;
   workerScript: string;
   clientIpHeader?: string;
   rateLimits?: string;
@@ -81,6 +82,8 @@ export interface ServeOptions {
   operatorKey?: string;
   /** App origins: a template such as "http://{key}.localhost:8787" (ROOTSTOCK_APP_ORIGIN). */
   appOrigin?: string;
+  /** ROOTSTOCK_RETENTION_DAYS. */
+  retentionDays?: string;
   /** Inherit workerd's output (default) or keep it quiet. */
   quiet?: boolean;
   /** Each line workerd writes to stdout, except the platform's in-flight lines. Default: write it to stdout (unless quiet). */
@@ -129,6 +132,7 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
     ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}),
     ...(inflight ? { inflightLog: true } : {}),
     ...(cacheMs !== undefined ? { authCacheMs: Number(cacheMs) } : {}),
+    ...(o.retentionDays !== undefined ? { retentionDays: o.retentionDays } : {}),
   };
   // Behind a reverse proxy: the header it sets to the client's address, and limit overrides.
   if (process.env.ROOTSTOCK_CLIENT_IP_HEADER) opts.clientIpHeader = process.env.ROOTSTOCK_CLIENT_IP_HEADER;
@@ -381,6 +385,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       "no-watchdog": { type: "boolean", default: false },
       reset: { type: "boolean", default: false },
       "app-origin": { type: "string" },
+      "retention-days": { type: "string" },
     },
   });
   const origins = v["app-origin"] ?? process.env.ROOTSTOCK_APP_ORIGIN;
@@ -391,6 +396,8 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       throw new CliError((e as Error).message, [], 'For example --app-origin "http://{key}.localhost:' + v.port + '"');
     }
   }
+  const retentionDays = v["retention-days"] ?? process.env.ROOTSTOCK_RETENTION_DAYS;
+  if (retentionDays !== undefined && !(Number(retentionDays) >= 0)) throw new CliError("--retention-days must be a number of days, 0 to keep data until it is deleted", []);
   const seconds = (name: string, value: string | undefined) => {
     const n = Number(value);
     if (!Number.isFinite(n) || n <= 0) throw new CliError("--" + name + " must be a positive number", []);
@@ -409,7 +416,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const url = v.url ?? process.env.ROOTSTOCK_URL ?? "http://localhost:" + port;
   if (cmd === "serve") {
     const adminKeys = process.env.ROOTSTOCK_ADMIN_KEYS;
-    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}) });
+    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
     console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)"));
     process.once("SIGINT", () => void run.stop());
     process.once("SIGTERM", () => void run.stop());
@@ -429,7 +436,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   // The app's log lines, readable; the id of the app in dir is left out.
   let appId: string | undefined;
   const onLine = (line: string) => console.log(formatLogLine(line, appId));
-  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine, ...(origins ? { appOrigin: origins } : {}) });
+  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine, ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
   const stop = () => {
     void run.stop().then(() => process.exit(0));
   };

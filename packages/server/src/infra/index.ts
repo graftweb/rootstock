@@ -12,6 +12,7 @@ import {
 import { createAuth } from "../auth/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { Infra, InfraDeps } from "../internal.js";
+import { logObject } from "../observe/index.js";
 import type { ActiveConfig } from "./appstate.js";
 import { queueSettings } from "./queue.js";
 import { checkTimeZone, parseCron } from "./cron.js";
@@ -199,6 +200,28 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
     async uninstall(tenantId, appId) {
       unwrap(await appState(env, tenantId, appId).uninstall());
       invalidate(tenantId, appId);
+    },
+
+    async purge(tenantId, appId, list) {
+      for (const r of list) {
+        checkBinding(r.binding);
+        if (r.type === "sql") unwrap(await sqlObject(tenantId, appId, r.binding).purge());
+        else if (r.type === "kv" || r.type === "blob") await ownNamespace(tenantId, appId, r.type, r.binding).purge();
+        else if (r.type === "queue") unwrap(await queueObject(env, tenantId, appId, r.binding).clear());
+      }
+      // Messages written before queues had their own objects are still in the state object, which this clears too.
+      unwrap(await appState(env, tenantId, appId).purgeData());
+      await logObject(env, tenantId, appId).clear();
+      invalidate(tenantId, appId);
+    },
+
+    async purgeShared(tenantId, type, name) {
+      checkSharedName(name);
+      await sharedNamespace(tenantId, type, name).purge();
+    },
+
+    async purgeUser(tenantId, appId, userId) {
+      return unwrap(await appState(env, tenantId, appId).purgeUser(userId));
     },
 
     async handle(request, url, tenantId) {

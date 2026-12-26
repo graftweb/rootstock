@@ -233,6 +233,7 @@ function tenantRoute(method: string, tenantId: string): Handler {
       const { issuer } = await state.deleteTenant();
       if (issuer === undefined) throw new RootstockError("E_NOT_FOUND", `no tenant ${tenantId}`);
       await auth.backend.platform().releaseIssuer(issuer, tenantId);
+      await auth.tenantDeleted(tenantId);
       return new Response(null, { status: 204 });
     }
     return notAllowed(auth, request);

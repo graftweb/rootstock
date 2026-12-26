@@ -429,6 +429,15 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
         } catch {
           // Not JSON: the status alone decides.
         }
+      } else if (!res.ok) {
+        const text = await res.text();
+        try {
+          const error = (JSON.parse(text) as { error?: { message?: unknown; detail?: { cause?: unknown } } }).error;
+          const cause = error?.detail?.cause;
+          if (typeof error?.message === "string") outcome.error = error.message + (typeof cause === "string" ? ": " + cause : "");
+        } catch {
+          // Not an error body: the status alone tells.
+        }
       } else await res.body?.cancel();
       return outcome;
     } catch (e) {

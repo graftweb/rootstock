@@ -144,6 +144,7 @@ export class AuthImpl implements Auth {
   readonly tenantKeys: TenantKeys;
   readonly contexts: ContextCache;
   readonly manifestOf: (tenantId: string, appId: string) => Promise<RootstockManifest | undefined>;
+  readonly tenantDeleted: (tenantId: string) => Promise<void>;
 
   constructor(
     readonly env: PlatformEnv,
@@ -153,6 +154,7 @@ export class AuthImpl implements Auth {
     this.now = options.now ?? Date.now;
     this.manifestOf = options.manifest ?? (async () => undefined);
     const window = options.cacheMs ?? cacheWindow(env.ROOTSTOCK_AUTH_CACHE_MS);
+    this.tenantDeleted = options.tenantDeleted ?? (async () => {});
     if (options.backend || options.now || options.fetch || options.cacheMs !== undefined) {
       this.keys = new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       this.tenantKeys = new TenantKeys(options.fetch ?? fetch, this.now);

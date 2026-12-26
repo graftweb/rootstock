@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type BlobConditional, type BlobMeta } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import { contentStore } from "./content.js";
+import { contentId, contentStore, newContentRef } from "./content.js";
 import { byteLength, checkKey } from "./names.js";
 import { capture, unwrap, type Result } from "./result.js";
 import { shardName, shardOf } from "./shards.js";
@@ -12,6 +12,7 @@ import { shardName, shardOf } from "./shards.js";
  * instance at the namespace's own name, the base, holds its settings (a shared resource's quota)
  * and the rows written before namespaces were split, which it moves to the shards. Values and
  * metadata live in SQLite storage; blob contents live in BLOBS under random content ids.
+ * purge() empties an instance; its blob contents are collected by the alarm.
  *
  * KV is documented as eventually consistent, last write wins, without compare-and-swap. Each shard
  * is strongly consistent; the bindings add a short read cache per isolate (shards.ts).
@@ -80,6 +81,10 @@ export class KvObject extends DurableObject<PlatformEnv> {
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.schema();
+  }
+
+  private schema(): void {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value BLOB, chunks INTEGER NOT NULL, size INTEGER NOT NULL,
         metadata TEXT, expiration INTEGER);
@@ -95,6 +100,33 @@ export class KvObject extends DurableObject<PlatformEnv> {
 
   /** Moves of rows from the base to the shards run one at a time (release and the alarm). */
   private moving: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Delete every entry, blob and reservation. Blob contents are deleted from BLOBS by the alarm,
+   * in batches; once none is left the instance's storage is removed. Resolves to the contents
+   * still to delete.
+   */
+  purge(): Promise<Result<{ contents: number }>> {
+    return capture(async () => {
+      this.ctx.storage.transactionSync(() => {
+        for (const table of ["blobs", "blob_pending"]) {
+          for (const { content } of this.sql.exec<{ content: string }>(`SELECT content FROM ${table}`).toArray()) this.doom(content, 0);
+        }
+        for (const table of ["kv", "kv_chunks", "blobs", "blob_pending"]) this.sql.exec(`DELETE FROM ${table}`);
+        // Contents replaced or deleted shortly before have no reads left to wait for.
+        this.sql.exec("UPDATE blob_doomed SET delete_after = min(delete_after, ?)", Date.now());
+      });
+      const contents = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM blob_doomed").one().n;
+      if (contents === 0) {
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        this.schema();
+      } else {
+        await this.ctx.storage.setAlarm(Date.now());
+      }
+      return { contents };
+    });
+  }
 
   // ---- KV ----
 
@@ -253,10 +285,10 @@ export class KvObject extends DurableObject<PlatformEnv> {
   }
 
   /**
-   * Reserve a content id for a new object. `size` is known for byte bodies; for streams it is
-   * checked again at commit.
+   * Reserve a content in the tenant's space for a new object. `size` is known for byte bodies;
+   * for streams it is checked again at commit.
    */
-  blobReserve(key: string, size: number | null, quota: number | null): Promise<Result<string>> {
+  blobReserve(key: string, size: number | null, quota: number | null, tenantId: string): Promise<Result<string>> {
     return capture(async () => {
       checkKey(key, BLOB_LIMITS.keyBytes);
       if (quota !== null) {
@@ -265,7 +297,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
           throw new RootstockError("E_QUOTA", "the blob store is over its quota", { bytes: used, quota });
         }
       }
-      const content = randomId();
+      const content = newContentRef(tenantId);
       this.sql.exec("INSERT INTO blob_pending VALUES (?, ?, ?)", content, Date.now(), size ?? 0);
       await this.wakeAt(Date.now() + PENDING_TTL_MS);
       return content;
@@ -310,6 +342,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
         }
       }
       const uploaded = Date.now();
+      const etag = contentId(content);
       this.ctx.storage.transactionSync(() => {
         this.sql.exec("DELETE FROM blob_pending WHERE content = ?", content);
         if (current) this.doom(current.content, DOOM_DELAY_MS);
@@ -317,7 +350,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
           "INSERT OR REPLACE INTO blobs VALUES (?, ?, ?, ?, ?, ?, ?)",
           key,
           size,
-          content,
+          etag,
           uploaded,
           options.contentType ?? null,
           meta,
@@ -325,7 +358,7 @@ export class KvObject extends DurableObject<PlatformEnv> {
         );
       });
       if (current) await this.wakeAt(Date.now() + DOOM_DELAY_MS);
-      return { meta: blobMeta({ key, size, etag: content, uploaded, content_type: options.contentType ?? null, meta }), bytes: this.blobBytes() };
+      return { meta: blobMeta({ key, size, etag, uploaded, content_type: options.contentType ?? null, meta }), bytes: this.blobBytes() };
     });
   }
 
@@ -628,6 +661,11 @@ export class KvObject extends DurableObject<PlatformEnv> {
     ].filter((t): t is number => t !== null);
     if (this.config("name") !== undefined && this.hasLegacy()) next.push(now);
     if (next.length > 0) await this.ctx.storage.setAlarm(Math.max(Math.min(...next), now + 1000));
+    else if (this.empty()) await this.ctx.storage.deleteAll().then(() => this.schema());
+  }
+
+  private empty(): boolean {
+    return ["kv", "blobs", "blob_pending", "blob_doomed"].every((table) => this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length === 0);
   }
 
   private async wakeAt(time: number): Promise<void> {
@@ -693,6 +731,3 @@ export function decodeCursor(cursor: string): string {
   }
 }
 
-function randomId(): string {
-  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
