@@ -105,6 +105,15 @@ describe("leases", () => {
     expect(object.calls).toBe(calls + 1);
   });
 
+  it("share one fetch among concurrent takers, so a burst does not drain the global bucket", async () => {
+    const now = () => 0;
+    const object = source(now);
+    const leases = new Leases(now);
+    const results = await Promise.all(Array.from({ length: 150 }, () => leases.take(object, "o", "k", limit)));
+    expect(results.filter((w) => w === 0)).toHaveLength(150);
+    expect(object.calls).toBe(30);
+  });
+
   it("count in the isolate when the object cannot be reached", async () => {
     const now = () => 0;
     const object = source(now);
