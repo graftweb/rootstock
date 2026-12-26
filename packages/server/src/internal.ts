@@ -55,6 +55,8 @@ export interface AdminIdentity {
 export interface AuthDeps {
   /** The manifest of an app's active deployment (token exchange and auth-requests need it). */
   manifest?(tenantId: string, appId: string): Promise<RootstockManifest | undefined>;
+  /** After DELETE /v1/tenants/{id}: delete the tenant's apps and data. */
+  tenantDeleted?(tenantId: string): Promise<void>;
 }
 
 /** src/control */
@@ -138,6 +140,16 @@ export interface Infra {
   activate(tenantId: string, appId: string, manifest: RootstockManifest): Promise<void>;
   /** The app was uninstalled: stop its schedules and queue deliveries. Data stays for the retention period. */
   uninstall(tenantId: string, appId: string): Promise<void>;
+  /**
+   * Delete an app's data: the given own resources (every one any of its deployments declared)
+   * and its state object (decisions, secrets, queues, schedules). Blob contents are deleted in
+   * the background. Control calls it only for an app without an active deployment.
+   */
+  purge(tenantId: string, appId: string, resources: { type: "sql" | "kv" | "blob" | "queue"; binding: string }[]): Promise<void>;
+  /** Delete a shared resource of a tenant (the tenant is being deleted). */
+  purgeShared(tenantId: string, type: "kv" | "blob", name: string): Promise<void>;
+  /** Deliver a purge-user event to an app. */
+  purgeUser(tenantId: string, appId: string, userId: string): Promise<PlatformEventOutcome>;
   /** Handle the resource, secret, queue, usage and export parts of the admin API; undefined when the path is not infra's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
 }

@@ -14,6 +14,8 @@ import type { PrincipalKind } from "./principal.js";
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
  *   POST   /v1/apps/{draftId}/promote                   the draft's package becomes the next deployment of its app
  *   DELETE /v1/apps/{appId}                             uninstall (data kept for the retention period)
+ *   GET    /v1/apps/{appId}/data                        AppDataStatus: installed, scheduled purge, last purge
+ *   DELETE /v1/apps/{appId}/data                        purge the app's data now (only while uninstalled) → AppDataPurge
  *   GET    /v1/apps/{appId}/auth-requests               what the active version asks for, and the difference to the grant
  *   GET    /v1/apps/{appId}/describe                    scopes, version, optional API description
  *   GET    /v1/apps/{appId}/suspension                  AppSuspension: whether the circuit breaker suspended the app, and its recent strikes
@@ -38,6 +40,7 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
  *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms }
+ *   POST   /v1/users/{userId}/purge                     { apps? } → UserPurgeResult: each app deletes the user's data
  *   PUT    /v1/host-scopes                              scopes the host backend offers to apps
  *   PUT    /v1/policy                                   TenantAuthPolicy
  *   GET    /v1/host-scopes
@@ -55,7 +58,7 @@ import type { PrincipalKind } from "./principal.js";
  *
  *   PUT    /v1/tenants/{tenantId}                       TenantRegistration; creates or replaces
  *   GET    /v1/tenants/{tenantId}
- *   DELETE /v1/tenants/{tenantId}
+ *   DELETE /v1/tenants/{tenantId}                       also deletes every app's data and the tenant's shared resources
  *   POST   /v1/tenants/{tenantId}/apps/{appId}/strikes  StrikeRequest → AppSuspension (the watchdog of rootstock serve reports restarts here)
  *
  * private_key_jwt: Authorization: Bearer <JWT signed with a key of the tenant's JWKS>, claims
@@ -283,6 +286,38 @@ export interface SharedResourceInfo {
 export interface SharedResourceUpdate {
   /** Bytes; null returns to the default. */
   quota: number | null;
+}
+
+/** GET /v1/apps/{appId}/data. Times are epoch milliseconds. */
+export interface AppDataStatus {
+  appId: string;
+  /** Whether the app has an active deployment. */
+  installed: boolean;
+  /** When the data of the uninstalled app will be purged; absent when no purge is scheduled. */
+  purgeAt?: number;
+  /** When the data was last purged. */
+  purgedAt?: number;
+  /** A purge is running. */
+  purging: boolean;
+}
+
+/** DELETE /v1/apps/{appId}/data: what was purged. */
+export interface AppDataPurge {
+  appId: string;
+  purgedAt: number;
+  /** Every own resource any deployment of the app declared. */
+  resources: { type: "sql" | "kv" | "blob" | "queue"; binding: string }[];
+}
+
+/** POST /v1/users/{userId}/purge: the outcome in each app the platform asked. */
+export interface UserPurgeResult {
+  userId: string;
+  apps: {
+    appId: string;
+    /** purged: the app answered with 2xx; unsupported: it handles no purge-user events; failed: anything else. */
+    status: "purged" | "unsupported" | "failed";
+    error?: string;
+  }[];
 }
 
 export interface AuthRequests {
