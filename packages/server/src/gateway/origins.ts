@@ -93,6 +93,12 @@ export async function appForHost(env: PlatformEnv, host: string | null, lookup: 
   return { tenantId, appId };
 }
 
+/** Whether a Host is under the app origins' domain, where every name is an app's (no lookup). */
+export function onAppOrigins(env: PlatformEnv, host: string | null): boolean {
+  const template = appOriginTemplate(env);
+  return Boolean(template && host && host.toLowerCase().endsWith(template.domain + (template.port ? ":" + template.port : "")));
+}
+
 /** Forget the isolate's caches (tests). */
 export function resetAppOrigins(): void {
   tenants = { at: -Infinity, map: new Map() };
