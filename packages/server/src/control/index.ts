@@ -60,6 +60,8 @@ const PACKAGE_CHUNK = 1 << 20;
 const STAGE_BATCH_BYTES = 4 << 20;
 /** How long an isolate trusts its copy of an active pointer: the switch window. */
 export const POINTER_TTL_MS = 1000;
+/** Tries at configuring schedules and queues once the pointer switched. */
+const INFRA_ACTIVATE_ATTEMPTS = 3;
 /** Files the loader gets as modules. */
 const MODULE_PATTERN = /\.(m?js|json|wasm)$/;
 /** Defaults and bounds of a canary (DeployRequest.canary). */
@@ -160,7 +162,21 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   async function ended(tenantId: string, end: CanaryEnd | null): Promise<void> {
     if (!end) return;
     pointers.delete(tenantId + "/" + end.deployment.appId);
-    if (end.outcome === "promoted") await deps.infra.activate(tenantId, end.deployment.appId, end.manifest);
+    if (end.outcome === "promoted") await activateInfra(tenantId, end.deployment.appId, end.deployment.id, end.manifest);
+  }
+
+  /** After the pointer switched: configure schedules and queues (idempotent), retried before giving up. */
+  async function activateInfra(tenantId: string, appId: string, deployment: string, manifest: RootstockManifest): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await deps.infra.activate(tenantId, appId, manifest);
+      } catch (e) {
+        if (attempt >= INFRA_ACTIVATE_ATTEMPTS) {
+          throw new RootstockError("E_INTERNAL", "the deployment is active, but its schedules and queues could not be configured; deploy it again to retry", { deployment, cause: String(e) });
+        }
+        await new Promise((r) => setTimeout(r, 250 * attempt));
+      }
+    }
   }
 
   async function canaryOutcome(tenantId: string, appId: string, deployment: string, failed: boolean): Promise<void> {
@@ -347,7 +363,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (options.canary) return unwrap((await reg.startCanary(tenantId, appId, deployment.id, options.canary, check!)) as Result<Deployment>);
     const activated = unwrap((await reg.activate(appId, deployment.id, check)) as Result<Deployment>);
     pointers.delete(tenantId + "/" + appId);
-    await deps.infra.activate(tenantId, appId, pkg.manifest);
+    await activateInfra(tenantId, appId, deployment.id, pkg.manifest);
     return activated;
   }
 

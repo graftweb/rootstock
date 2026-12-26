@@ -333,7 +333,8 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       const headers = cleanHeaders(request.headers);
       headers.set("Authorization", "Bearer " + token);
       headers.set(REQUEST_ID_HEADER, requestId);
-      return await fetch(url.replace(/\/+$/, "") + source.pathname + source.search, { method: request.method, headers, body: request.body });
+      // Never follow a redirect: it would carry the bearer token to wherever it points. The app gets the 3xx.
+      return await fetch(url.replace(/\/+$/, "") + source.pathname + source.search, { method: request.method, headers, body: request.body, redirect: "manual" });
     } catch (e) {
       return errorResponse(e, requestId);
     }

@@ -8,7 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
+import { createOperatorClient } from "@graftweb/rootstock-host";
 import { appOriginKey, packageDigest } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
 import { hostCredentials } from "./helpers/host-jwt.js";
@@ -40,6 +42,10 @@ export default {
       case "/net": {
         const r = await fetch(url.searchParams.get("to"));
         return new Response(await r.text(), { status: r.status });
+      }
+      case "/host": {
+        const r = await env.RS.host().fetch(url.searchParams.get("path"));
+        return Response.json({ status: r.status, location: r.headers.get("location"), body: await r.text() });
       }
       case "/call":
         return env.RS.app(url.searchParams.get("app")).fetch(url.searchParams.get("path") ?? "/whoami?from=call", url.searchParams.get("path") ? { method: "POST", body: JSON.stringify({ queue: "JOBS", messages: [] }) } : undefined);
@@ -203,6 +209,12 @@ describe("gateway, control and runtime on workerd", () => {
     expect(res.status).not.toBe(429);
   });
 
+  it("answers a malformed path with 400, not 500", async () => {
+    expect((await admin("/v1/apps/%E0%A4/secrets")).status).toBe(400);
+    expect((await admin("/v1/apps/com.acme.hello/secrets/%E0%A4", { method: "PUT", body: "{}" })).status).toBe(400);
+    expect((await admin("/v1/shared/kv/%E0%A4")).status).toBe(404);
+  });
+
   it("uploads a package idempotently and checks its digest", async () => {
     const a = await upload("1.0.0");
     expect(a.res.status).toBe(201);
@@ -343,6 +355,30 @@ describe("gateway, control and runtime on workerd", () => {
       expect.objectContaining({ path: "/whoami", status: 200, principal: "anonymous" }),
       expect.objectContaining({ path: "/whoami", status: 401 }),
     ]);
+  });
+
+  it("calls the host with a bearer token and never follows its redirects", async () => {
+    const seen: { path: string; auth: string | undefined }[] = [];
+    const server = createServer((req, res) => {
+      seen.push({ path: req.url ?? "", auth: req.headers.authorization });
+      if (req.url === "/api/hello") res.end("hello");
+      else res.writeHead(302, { location: "http://localhost:" + (server.address() as AddressInfo).port + "/elsewhere" }).end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const operator = createOperatorClient({ url: base, operatorKey: OPERATOR });
+    const tenant = await operator.getTenant("acme");
+    try {
+      await operator.putTenant("acme", { issuer: tenant.issuer, jwks: tenant.jwks, hostUrl: "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/api" });
+      const hello = await (await asHost("/acme/com.acme.hello/host?path=/hello")).json();
+      expect(hello).toMatchObject({ status: 200, body: "hello" });
+      const moved = await (await asHost("/acme/com.acme.hello/host?path=/moved")).json();
+      expect(moved).toMatchObject({ status: 302, location: expect.stringContaining("/elsewhere") });
+      expect(seen.map((s) => s.path)).toEqual(["/api/hello", "/api/moved"]);
+      expect(seen.every((s) => s.auth?.startsWith("Bearer "))).toBe(true);
+    } finally {
+      await operator.putTenant("acme", { issuer: tenant.issuer, jwks: tenant.jwks });
+      server.close();
+    }
   });
 
   it("serves an app on its own origin: every path, __Host- cookies, no sandbox", async () => {

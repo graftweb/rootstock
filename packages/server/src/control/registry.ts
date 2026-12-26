@@ -361,10 +361,15 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       if (this.meta("deleting") !== undefined) return err("E_CONFLICT", "the tenant is being deleted");
       if (this.purging(input.appId, now)) return err("E_CONFLICT", "the app's data is being purged");
       if (this.importing(input.appId, now)) return err("E_CONFLICT", "the app's data is being imported; finish the import first");
+      const abandoned = { code: "E_INTERNAL", message: "the deployment did not finish and was abandoned" };
+      this.sql.exec(
+        "UPDATE deployments SET status = 'failed', error = ? WHERE app_id = ? AND status IN ('pending', 'migrating', 'checking', 'activating') AND created_at <= ?",
+        JSON.stringify(abandoned), input.appId, now - STALE_DEPLOYMENT_MS,
+      );
       const busy = this.sql
         .exec<Row>(
-          "SELECT id, status FROM deployments WHERE app_id = ? AND (status = 'canary' OR (status IN ('pending', 'migrating', 'checking', 'activating') AND created_at > ?))",
-          input.appId, now - STALE_DEPLOYMENT_MS,
+          "SELECT id, status FROM deployments WHERE app_id = ? AND status IN ('canary', 'pending', 'migrating', 'checking', 'activating')",
+          input.appId,
         )
         .toArray()[0];
       if (busy?.status === "canary") return err("E_CONFLICT", "a canary of this app is running; promote or abort it first (POST /v1/apps/{appId}/canary)", { deployment: busy.id });

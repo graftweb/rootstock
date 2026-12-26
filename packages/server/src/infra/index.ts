@@ -10,6 +10,7 @@ import {
   type SharedResourceInfo,
 } from "@graftweb/rootstock-protocol";
 import { createAuth } from "../auth/index.js";
+import { safeDecode } from "../http.js";
 import type { PlatformEnv } from "../env.js";
 import type { Infra, InfraDeps, RestorePoint } from "../internal.js";
 import { logObject } from "../observe/index.js";
@@ -283,9 +284,11 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       if (url.pathname === "/v1/shared" || url.pathname.startsWith("/v1/shared/")) return handleShared(request, url, tenantId);
       const match = /^\/v1\/apps\/([^/]+)\/(resources|secrets|queues|schedules|usage|export)(?:\/(.*))?$/.exec(url.pathname);
       if (!match) return undefined;
-      const appId = decodeURIComponent(match[1]!);
+      const appId = safeDecode(match[1]!);
       const section = match[2]!;
-      const rest = match[3] === undefined ? [] : match[3].split("/").map(decodeURIComponent);
+      const parts = match[3] === undefined ? [] : match[3].split("/").map(safeDecode);
+      if (appId === undefined || parts.includes(undefined)) throw new RootstockError("E_INVALID_REQUEST", "malformed path");
+      const rest = parts as string[];
       if (!isAppId(appId)) throw new RootstockError("E_NOT_FOUND", `invalid app id ${appId}`);
       const method = request.method.toUpperCase();
       const stub = appState(env, tenantId, appId);
@@ -465,7 +468,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       return Response.json(await Promise.all(names.map((m) => sharedInfo(tenantId, m[1] as "kv" | "blob", m[2]!, all))));
     }
     const m = /^\/v1\/shared\/(kv|blob)\/(.+)$/.exec(url.pathname);
-    const name = m ? decodeURIComponent(m[2]!) : "";
+    const name = m ? (safeDecode(m[2]!) ?? "") : "";
     if (!m || !SHARED_NAME_PATTERN.test(name)) throw new RootstockError("E_NOT_FOUND", `no such shared resource: ${url.pathname}`);
     const type = m[1] as "kv" | "blob";
     if (method === "GET") return Response.json(await sharedInfo(tenantId, type, name, await grants()));

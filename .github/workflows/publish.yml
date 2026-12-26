@@ -29,8 +29,10 @@ jobs:
           persist-credentials: false
       - id: v
         name: Version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          version="${{ inputs.version }}"
+          version="$INPUT_VERSION"
           version="${version#v}"
           echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || { echo "bad version $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -39,17 +41,20 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      # Trusted publishing needs npm 11.5.1 or later.
+      # Trusted publishing needs npm 11.5.1 or later; pinned, as this job can publish.
       - name: npm
         run: |
-          npm install -g npm@^11.5.1
+          npm install -g npm@11.21.3
           npm --version
       - name: The release's tarballs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "v${{ steps.v.outputs.version }}" --repo "$GITHUB_REPOSITORY" -D release -p '*.tgz' -p SHA256SUMS
-          (cd release && sha256sum -c --ignore-missing SHA256SUMS)
+          gh release download "v${{ steps.v.outputs.version }}" --repo "$GITHUB_REPOSITORY" -D release -p '*.tgz' -p release.json -p SHA256SUMS
+          cd release
+          # Every file SHA256SUMS lists must be there and match, and every tarball must be listed.
+          sha256sum -c --strict SHA256SUMS
+          for file in *.tgz; do grep -q "  $file\$" SHA256SUMS || { echo "$file is not in SHA256SUMS"; exit 1; }; done
       - name: npm publish
         env:
           PUBLISH: ${{ inputs.publish }}
