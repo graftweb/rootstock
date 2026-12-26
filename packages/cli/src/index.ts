@@ -2,8 +2,10 @@ export { build, bundle, findEntry, migrationDirs, readManifest, readMigrations, 
 export type { BuildOptions, BuildResult } from "./build.js";
 export { check, compareMigrations, lintMigration } from "./check.js";
 export type { CheckOptions, CheckResult } from "./check.js";
+export { admin, adminClient, adminTarget, ADMIN_OPTIONS } from "./admin.js";
+export type { AdminTarget, AdminValues } from "./admin.js";
 export { deploy } from "./deploy.js";
-export type { AdminTarget, DeployOptions, DeployResult } from "./deploy.js";
+export type { DeployOptions, DeployResult } from "./deploy.js";
 export { CliError, formatIssues } from "./report.js";
 export type { Issue } from "./report.js";
 export { readZip, writeZip } from "./zip.js";

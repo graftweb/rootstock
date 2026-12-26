@@ -19,7 +19,8 @@ import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
 import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
-import { admin, adminClient, deploy } from "./deploy.js";
+import { admin, adminClient } from "./admin.js";
+import { deploy } from "./deploy.js";
 import { CliError, formatIssues } from "./report.js";
 import { supervise, type Probe, type WatchdogOptions } from "./watchdog.js";
 

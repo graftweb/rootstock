@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { ADMIN_OPTIONS, adminTarget } from "./admin.js";
 import { build } from "./build.js";
 import { check } from "./check.js";
 import { deploy } from "./deploy.js";
@@ -71,10 +71,7 @@ async function main(argv: string[]): Promise<number> {
       "no-sourcemap": { type: "boolean" },
       against: { type: "string" },
       strict: { type: "boolean" },
-      url: { type: "string" },
-      key: { type: "string" },
-      "private-key": { type: "string" },
-      tenant: { type: "string" },
+      ...ADMIN_OPTIONS,
       app: { type: "string" },
       expect: { type: "string" },
       json: { type: "boolean" },
@@ -100,18 +97,9 @@ async function main(argv: string[]): Promise<number> {
       return failed ? 1 : 0;
     }
     case "deploy": {
-      const url = v.url ?? process.env.ROOTSTOCK_URL;
-      const key = v.key ?? process.env.ROOTSTOCK_ADMIN_KEY;
-      const keyFile = v["private-key"] ?? process.env.ROOTSTOCK_PRIVATE_KEY;
-      const tenant = v.tenant ?? process.env.ROOTSTOCK_TENANT;
-      if (!url || !(key || keyFile)) {
-        throw new CliError("deploy needs the gateway URL and credentials", [], "Pass --url and --key (or --tenant and --private-key), or set ROOTSTOCK_URL and ROOTSTOCK_ADMIN_KEY.");
-      }
-      if (keyFile && !tenant) throw new CliError("--private-key needs --tenant (or ROOTSTOCK_TENANT)");
-      const creds = keyFile ? { privateJwk: JSON.parse(await readFile(keyFile, "utf8")) as JsonWebKey, tenant: tenant! } : { key: key!, ...(tenant ? { tenant } : {}) };
+      const target = await adminTarget(v, "deploy");
       const r = await deploy({
-        url,
-        ...creds,
+        ...target,
         source: dir,
         ...entry,
         ...(v.app ? { app: v.app } : {}),
