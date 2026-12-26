@@ -292,5 +292,5 @@ export declare function verifyWebhook(secret: string, input: Request | {
 }, options?: {
     now?: number;
     toleranceSeconds?: number;
-}): Promise<UsageAlertEvent>;
+}): Promise<WebhookEvent>;
 ```

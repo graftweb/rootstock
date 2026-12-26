@@ -156,6 +156,7 @@ export declare class LogObject extends DurableObject<PlatformEnv> {
     query(q: LogQuery): LogPage;
     series(appId: string, from: number, to: number, stepMs: number): MetricsSeries;
     clear(): Promise<void>;
+    breakerAlert(event: BreakerAlertEvent, message: string): Promise<void>;
     alarm(): Promise<void>;
 }
 
@@ -246,7 +247,7 @@ export declare class RegistryObject extends DurableObject<PlatformEnv> {
     commitPackage(upload: string, digest: string, manifest: RootstockManifest, size: number): StoredPackage;
     abortPackage(upload: string): void;
     packageFiles(digest: string, prefixes?: string[]): Record<string, Uint8Array>;
-    active(appId: string): Pointer | null;
+    active(appId: string, policy: BreakerPolicy): Pointer | null;
     rateLimitSettings(appId: string): StoredAppRateLimits | null;
     setRateLimitSettings(appId: string, part: keyof StoredAppRateLimits, value: AppLimitSettings | null): StoredAppRateLimits | null;
     appIds(): string[];
@@ -293,7 +294,12 @@ export declare class RegistryObject extends DurableObject<PlatformEnv> {
     installed(): string[];
     deleteTenant(tenantId: string): Promise<void>;
     ownResources(appId: string): OwnResource[];
-    strike(appId: string, input: StrikeInput, policy: BreakerPolicy, now?: number): AppSuspension | null;
+    strike(appId: string, input: StrikeInput, policy: BreakerPolicy, now?: number): {
+        state: AppSuspension;
+        change?: BreakerChange;
+    } | null;
+    probe(appId: string, deployment: string, requestId: string, leaseMs: number, policy: BreakerPolicy, now?: number): ProbeTicket;
+    probeDone(appId: string, requestId: string, passed: boolean, policy: BreakerPolicy, now?: number): BreakerChange | null;
     suspension(appId: string, policy: BreakerPolicy, now?: number): AppSuspension;
     resume(appId: string): boolean;
 }
