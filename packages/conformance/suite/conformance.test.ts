@@ -235,7 +235,8 @@ describe("shared resources", () => {
     expect((await t.admin.sharedResources()).map((r) => r.resource)).toContain(RESOURCE);
 
     expect(await t.admin.putSharedResource("kv", NAME, { quota: 10 })).toMatchObject({ quota: 10, quotaSet: true });
-    const over = await eventually(() => outcome(t.call(MAIN, "/shared/big", { method: "PUT", body: "x".repeat(20) })), (o) => !o.ok);
+    // Isolates that have not seen the grant yet (≤ 5 s) answer E_FORBIDDEN; wait for the quota.
+    const over = await eventually(() => outcome(t.call(MAIN, "/shared/big", { method: "PUT", body: "x".repeat(20) })), (o) => !o.ok && o.code !== "E_FORBIDDEN");
     expect(over).toMatchObject({ ok: false, code: "E_QUOTA" });
     await t.admin.putSharedResource("kv", NAME, { quota: null });
 
