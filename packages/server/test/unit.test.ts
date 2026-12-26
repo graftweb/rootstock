@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RootstockError } from "@graftweb/rootstock-protocol";
 import { readZip } from "../src/control/zip.js";
-import { BREAKER, breakerPolicy } from "../src/control/breaker.js";
+import { BREAKER, breakerPolicy, cooldownMs } from "../src/control/breaker.js";
 import { egressAllowed, isBlockedHost } from "../src/runtime/egress.js";
 import { workerdConfig } from "../src/workerd.js";
 import { LIMIT_ERROR } from "../src/runtime/wrapper.js";
@@ -99,10 +99,14 @@ describe("circuit breaker policy", () => {
     expect(breakerPolicy("")).toEqual(BREAKER);
     expect(breakerPolicy('{"strikes":3,"windowSeconds":60}')).toEqual({ ...BREAKER, strikes: 3, windowMs: 60_000 });
     expect(breakerPolicy('{"restarts":0,"restartWindowSeconds":1.5}')).toEqual({ ...BREAKER, restarts: 0, restartWindowMs: 1500 });
+    expect(breakerPolicy('{"cooldownSeconds":[60,600],"probes":1,"perCaller":0}')).toEqual({ ...BREAKER, cooldownsMs: [60_000, 600_000], probes: 1, perCaller: 0 });
+    expect(breakerPolicy('{"cooldownSeconds":[]}').cooldownsMs).toEqual([]);
+    expect([1, 2, 3, 9].map((level) => cooldownMs(BREAKER, level))).toEqual([300_000, 900_000, 3_600_000, 3_600_000]);
+    expect(cooldownMs({ ...BREAKER, cooldownsMs: [] }, 1)).toBeUndefined();
   });
 
   it("refuses what it does not understand", () => {
-    for (const bad of ["x", "[]", "null", '{"strike":3}', '{"strikes":-1}', '{"strikes":"3"}', '{"constructor":1}']) {
+    for (const bad of ["x", "[]", "null", '{"strike":3}', '{"strikes":-1}', '{"strikes":"3"}', '{"constructor":1}', '{"cooldownSeconds":5}', '{"cooldownSeconds":[0]}', '{"cooldownSeconds":[1,1,1,1,1,1,1,1,1,1,1]}']) {
       expect(() => breakerPolicy(bad), bad).toThrow(RootstockError);
     }
   });

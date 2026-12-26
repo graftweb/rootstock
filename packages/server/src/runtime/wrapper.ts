@@ -16,6 +16,14 @@
  * Cloudflare's Worker Loader does: workerd enforces no subrequest limit, so without this count the
  * limit would hold on one platform only. The count follows the invocation with AsyncLocalStorage
  * (the nodejs_als compatibility flag); work outside any invocation (module scope) is not counted.
+ *
+ * For the circuit breaker, the wrapper also tells the app's faults from the platform's. It counts
+ * the calls an invocation is waiting on that are not the app's own work: its KV, blob and queue
+ * bindings and env.RS (other apps, the host). When the wall clock is about to run out while one
+ * is pending, it answers E_LIMIT_EXCEEDED itself with PLATFORM_WAIT_HEADER, and the runtime counts
+ * no strike; waiting on its own code, its SQL or the internet, the runtime's wall clock decides
+ * and counts. Limit errors those calls reject with are not the app's either: they get no
+ * LIMIT_HEADER.
  */
 import { EVENTS_PATH, PRINCIPAL_HEADER, REQUEST_ID_HEADER } from "@graftweb/rootstock-protocol";
 import { MAX_CONSOLE_BATCH, MAX_MESSAGE } from "../observe/entries.js";
@@ -35,6 +43,10 @@ export const LIMIT_ERROR = /too many subrequests|exceeded (?:its )?cpu|cpu time 
 
 /** Response header by which the wrapper tells the runtime that the app's code hit a platform limit (it never leaves the runtime). */
 export const LIMIT_HEADER = "Rootstock-Limit-Exceeded";
+/** Response header by which the wrapper tells the runtime that the wall clock ran out while the app waited on the platform (it never leaves the runtime). */
+export const PLATFORM_WAIT_HEADER = "Rootstock-Platform-Wait";
+/** How long before the wall clock the wrapper answers for an invocation that waits on the platform. */
+export const PLATFORM_WAIT_MARGIN_MS = 250;
 
 /** A shim for when infra provides none: env as it is. */
 export const IDENTITY_SHIM = "export function wrapEnv(env) { return env; }\n";
@@ -58,6 +70,8 @@ const META = ${JSON.stringify(META_KEY)};
 const BASE = "http://rootstock.invalid";
 const LIMIT = ${LIMIT_ERROR.toString()};
 const LIMIT_HEADER = ${JSON.stringify(LIMIT_HEADER)};
+const PLATFORM_WAIT_HEADER = ${JSON.stringify(PLATFORM_WAIT_HEADER)};
+const PLATFORM_WAIT_MARGIN_MS = ${PLATFORM_WAIT_MARGIN_MS};
 const MAX_LOGS = ${MAX_CONSOLE_BATCH - 1};
 const MAX_MESSAGE = ${MAX_MESSAGE};
 
@@ -106,13 +120,29 @@ async function flushLogs(rs) {
   }
 }
 
-// Subrequests of the current invocation: { n, limit }.
+// The current invocation: its subrequests { n, limit } and the platform calls it waits on (waits).
 const invocation = new AsyncLocalStorage();
 function count() {
   const c = invocation.getStore();
   if (c && ++c.n > c.limit) throw new Error("Too many subrequests: this invocation made more than " + c.limit + " (limits.subrequests)");
 }
-function counted(raw) {
+// Errors the platform's calls rejected with: their limit messages are not the app's.
+const platformErrors = new WeakSet();
+function waiting(result) {
+  const c = invocation.getStore();
+  if (!c || !result || typeof result.then !== "function") return result;
+  c.waits++;
+  // Registered before the caller's await, so it runs first.
+  result.then(
+    () => { c.waits--; },
+    (e) => {
+      c.waits--;
+      if (e && typeof e === "object") platformErrors.add(e);
+    },
+  );
+  return result;
+}
+function counted(raw, platformCall) {
   return new Proxy(raw, {
     get(target, key) {
       const value = target[key];
@@ -120,7 +150,8 @@ function counted(raw) {
       // An RPC stub's members are stubs too: call them as methods, never through .apply.
       return (...args) => {
         count();
-        return target[key](...args);
+        const result = target[key](...args);
+        return platformCall ? waiting(result) : result;
       };
     },
   });
@@ -130,9 +161,26 @@ globalThis.fetch = function fetch(input, init) {
   count();
   return platformFetch(input, init);
 };
-function track(raw, fn) {
+// Run an invocation; with budgetMs, answer for it when the wall clock is about to run out while it waits on the platform.
+async function track(raw, budgetMs, requestId, fn) {
   const limit = raw[META]?.subrequests;
-  return typeof limit === "number" ? invocation.run({ n: 0, limit }, fn) : fn();
+  const store = { n: 0, limit: typeof limit === "number" ? limit : Infinity, waits: 0 };
+  const result = invocation.run(store, fn);
+  if (typeof budgetMs !== "number") return await result;
+  let timer;
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      if (store.waits === 0) return; // its own work: the runtime's wall clock decides
+      const res = errorResponse("E_LIMIT_EXCEEDED", 503, "the app's worker did not answer within " + budgetMs + " ms", requestId);
+      res.headers.set(PLATFORM_WAIT_HEADER, "1");
+      resolve(res);
+    }, Math.max(0, budgetMs - PLATFORM_WAIT_MARGIN_MS));
+  });
+  try {
+    return await Promise.race([result, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 let baseEnv;
@@ -141,7 +189,8 @@ function envFor(raw, rs) {
   if (!baseEnv) {
     const copy = { ...raw };
     delete copy[META];
-    for (const name of Object.keys(raw.__rootstock_bindings ?? {})) if (copy[name]) copy[name] = counted(copy[name]);
+    // SQL is the app's own work; KV, blobs and queues are the platform's.
+    for (const [name, kind] of Object.entries(raw.__rootstock_bindings ?? {})) if (copy[name]) copy[name] = counted(copy[name], kind !== "sql");
     const wrapped = wrapEnv(copy);
     resources = wrapped.__rootstock_resources ?? raw.__rootstock_resources ?? {};
     // Short values would mask ordinary words.
@@ -161,7 +210,7 @@ function platform(rs, meta, resources) {
   const fetcher = (call) => ({
     fetch: (input, init) => {
       count();
-      return call(toRequest(input, init));
+      return waiting(call(toRequest(input, init)));
     },
   });
   const scope = (userId) => ({
@@ -201,7 +250,7 @@ function failure(e, requestId) {
   const message = e instanceof Error ? e.message : String(e);
   if (LIMIT.test(message)) {
     const res = errorResponse("E_LIMIT_EXCEEDED", 503, "the app's worker exceeded a platform limit", requestId, { cause: message });
-    res.headers.set(LIMIT_HEADER, message.slice(0, 200).replace(/[^\x20-\x7e]/g, "?"));
+    if (!(e && typeof e === "object" && platformErrors.has(e))) res.headers.set(LIMIT_HEADER, message.slice(0, 200).replace(/[^\x20-\x7e]/g, "?"));
     return res;
   }
   return errorResponse("E_INTERNAL", 500, "the app's worker threw an exception", requestId, { cause: message });
@@ -251,8 +300,13 @@ async function queueBatch(handler, event, env, ctx) {
 }
 
 export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
-  // An HTTP request (gateway or another app). Event paths are never served here.
-  async handle(request, rs) {
+  // Loads the worker (its modules ran): the runtime calls it before the wall clock starts.
+  ready() {
+    return true;
+  }
+
+  // An HTTP request (gateway or another app). Event paths are never served here. budgetMs: the wall clock.
+  async handle(request, rs, budgetMs) {
     const requestId = request.headers.get(REQUEST_ID) ?? undefined;
     let principal;
     try {
@@ -267,7 +321,7 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     let response;
     try {
       if (typeof app.fetch !== "function") response = errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
-      else response = await track(this.env, () => app.fetch(request, env, ctx));
+      else response = await track(this.env, budgetMs, requestId, () => app.fetch(request, env, ctx));
     } catch (e) {
       capture("exception", "error", [e]);
       response = failure(e, requestId);
@@ -280,13 +334,13 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
   // A platform event, only from the platform (its events entrypoint, or control's smoke check):
   // to scheduled(), queue() or health(), or
   // as POST ${EVENTS_PATH}<type> to fetch() when the app has no such handler.
-  async event(type, body, principal, rs) {
+  async event(type, body, principal, rs, budgetMs) {
     const requestId = principal?.requestId;
     const env = envFor(this.env, rs);
     const ctx = context(this.ctx, principal);
     if (requestId) inflight.add(requestId);
     try {
-      return await track(this.env, () => dispatch(type, body, principal, env, ctx));
+      return await track(this.env, budgetMs, requestId, () => dispatch(type, body, principal, env, ctx));
     } catch (e) {
       capture("exception", "error", [e]);
       return failure(e, requestId);

@@ -37,6 +37,7 @@ export interface AlertLogEntry extends LogEntryBase {
     message: string;
     backlog?: number;
     threshold?: number;
+    suspension?: Suspension;
 }
 
 export interface AppDataPurge {
@@ -241,6 +242,16 @@ export interface BlobStore {
     }>;
 }
 
+export interface BreakerAlertEvent {
+    id: string;
+    type: "app.suspended" | "app.resumed";
+    tenantId: string;
+    appId: string;
+    deployment: string;
+    suspension?: Suspension;
+    at: number;
+}
+
 export interface CanaryOptions {
     percent: number;
     requests?: number;
@@ -390,7 +401,7 @@ export declare const ERRORS: {
     };
     readonly E_APP_SUSPENDED: {
         readonly status: 503;
-        readonly hint: "The app was taken offline after repeated timeouts, limit errors or restarts it caused; fix and redeploy it, or resume it with DELETE /v1/apps/{id}/suspension.";
+        readonly hint: "The app was taken offline after repeated timeouts, limit errors or restarts it caused; it is retried after a cooldown (see retryAt), or fix and redeploy it, or resume it with DELETE /v1/apps/{id}/suspension.";
     };
     readonly E_CONFLICT: {
         readonly status: 409;
@@ -959,6 +970,7 @@ export interface Strike {
     deployment: string;
     requestId?: string;
     cause?: string;
+    caller?: string;
 }
 
 export type StrikeKind = "timeout" | "limit" | "restart";
@@ -977,6 +989,14 @@ export interface Suspension {
         kind: StrikeKind;
         strikes: number;
         windowMs: number;
+        probe?: boolean;
+    };
+    level: number;
+    retryAt: number | null;
+    probes: {
+        passed: number;
+        running: number;
+        needed: number;
     };
 }
 
@@ -1109,6 +1129,8 @@ export type ValidateResult = {
     ok: false;
     issues: ManifestIssue[];
 };
+
+export type WebhookEvent = UsageAlertEvent | BreakerAlertEvent;
 
 export declare function appOrigin(template: string | AppOriginTemplate, tenantId: string, appId: string): Promise<string>;
 

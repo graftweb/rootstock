@@ -24,6 +24,7 @@ import {
   type AppDataStatus,
   type AppDescription,
   type AppSuspension,
+  type BreakerAlertEvent,
   type CanaryOptions,
   type CanaryRequest,
   type DataExport,
@@ -41,7 +42,8 @@ import type { PlatformEnv } from "../env.js";
 import { objectStub } from "../objects.js";
 import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
-import type { CanaryEnd, PackageChunk, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
+import type { BreakerChange, CanaryEnd, PackageChunk, Pointer, ProbeTicket, RegistryObject, Result, StoredPackage, StrikeInput } from "./registry.js";
+import { logObject } from "../observe/index.js";
 import { readLimited, safeDecode } from "../http.js";
 import { checkWithinCeiling, describeAppLimits, parseAppLimitSettings, type AppLimitSettings, type StoredAppRateLimits } from "../ratelimit.js";
 import { zipEntries } from "./zip.js";
@@ -129,7 +131,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const key = tenantId + "/" + appId;
     const hit = pointers.get(key);
     if (!fresh && hit && Date.now() - hit.at < POINTER_TTL_MS) return hit.value;
-    const value = (await registry(tenantId).active(appId)) as PointerEntry["value"];
+    const value = (await registry(tenantId).active(appId, breaker())) as PointerEntry["value"];
     pointers.set(key, { at: Date.now(), value });
     return value;
   }
@@ -204,7 +206,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return deps.check(tenantId, { deployment, manifest, ...(await content(tenantId, deployment.digest, manifest)) });
   }
 
-  async function strike(tenantId: string, appId: string, input: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<void> {
+  async function strike(tenantId: string, appId: string, input: StrikeInput): Promise<void> {
     try {
       await record(tenantId, appId, input);
     } catch {
@@ -212,11 +214,45 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     }
   }
 
-  async function record(tenantId: string, appId: string, input: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<AppSuspension | null> {
-    const state = (await registry(tenantId).strike(appId, input, breaker())) as AppSuspension | null;
-    // This isolate sees a suspension at once; others within the pointer's TTL.
-    if (state?.suspended) pointers.delete(tenantId + "/" + appId);
-    return state;
+  async function record(tenantId: string, appId: string, input: StrikeInput): Promise<AppSuspension | null> {
+    const r = (await registry(tenantId).strike(appId, input, breaker())) as { state: AppSuspension; change?: BreakerChange } | null;
+    if (r?.change) await changed(tenantId, r.change);
+    return r?.state ?? null;
+  }
+
+  async function probe(tenantId: string, appId: string, deployment: string, requestId: string, leaseMs: number): Promise<ProbeTicket> {
+    const ticket = (await registry(tenantId).probe(appId, deployment, requestId, leaseMs, breaker())) as ProbeTicket;
+    // Resumed meanwhile: this isolate's pointer is stale.
+    if (ticket.allowed && !ticket.probe) pointers.delete(tenantId + "/" + appId);
+    return ticket;
+  }
+
+  async function probeDone(tenantId: string, appId: string, requestId: string, passed: boolean): Promise<void> {
+    try {
+      const change = (await registry(tenantId).probeDone(appId, requestId, passed, breaker())) as BreakerChange | null;
+      if (change) await changed(tenantId, change);
+    } catch {
+      // An unreported probe frees its place when its lease ends.
+    }
+  }
+
+  /** A suspension or a resumption: this isolate sees it at once (others within the pointer's TTL); the app's log and the tenant's webhook hear of it. */
+  async function changed(tenantId: string, change: BreakerChange): Promise<void> {
+    pointers.delete(tenantId + "/" + change.appId);
+    const s = change.suspension;
+    const message =
+      change.type === "app.resumed"
+        ? "the circuit breaker resumed the app: its probes passed"
+        : "the circuit breaker suspended the app" +
+          (s?.reason.probe ? " again: a probe failed (" + s.reason.kind + ")" : ": " + s?.reason.strikes + " " + s?.reason.kind + " strikes within " + Math.round((s?.reason.windowMs ?? 0) / 1000) + " s") +
+          (s?.retryAt ? "; probes from " + new Date(s.retryAt).toISOString() : "; until it is redeployed or resumed");
+    const event: BreakerAlertEvent = { id: crypto.randomUUID(), type: change.type, tenantId, appId: change.appId, deployment: change.deployment, at: change.at, ...(s ? { suspension: s } : {}) };
+    console.warn(JSON.stringify({ rootstock: "alert", tenantId, appId: change.appId, resource: "breaker", type: change.type, deployment: change.deployment, message }));
+    try {
+      await logObject(env, tenantId, change.appId).breakerAlert(event, message);
+    } catch (e) {
+      console.error(JSON.stringify({ rootstock: "error", tenantId, appId: change.appId, message: "could not record a circuit breaker alert", cause: String(e) }));
+    }
   }
 
   /** An app's own rate limits or its ceiling: replaced (or cleared with null), then all of them as they apply. */
@@ -660,7 +696,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     for (const key of pointers.keys()) if (key.startsWith(tenantId + "/")) pointers.delete(key);
   }
 
-  return { active, strike, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant };
+  return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant };
 }
 
 /** DeployRequest.canary with its defaults; E_INVALID_REQUEST when out of bounds. */

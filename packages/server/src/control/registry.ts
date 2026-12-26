@@ -30,7 +30,7 @@ import {
 import type { PlatformEnv } from "../env.js";
 import type { AppLimitSettings, StoredAppRateLimits } from "../ratelimit.js";
 import { createInfra } from "../infra/index.js";
-import type { BreakerPolicy } from "./breaker.js";
+import { cooldownMs, type BreakerPolicy } from "./breaker.js";
 
 /** Audit entries kept per tenant, and for how long. */
 export const AUDIT_MAX_ENTRIES = 100_000;
@@ -101,6 +101,26 @@ export interface StrikeInput {
   deployment: string;
   requestId?: string;
   cause?: string;
+  /** Who made the request (Strike.caller); absent for events and restarts. */
+  caller?: string;
+}
+
+/** A change of the circuit breaker's state, for the app's log and the tenant's webhook. */
+export interface BreakerChange {
+  type: "app.suspended" | "app.resumed";
+  appId: string;
+  deployment: string;
+  suspension?: Suspension;
+  at: number;
+}
+
+/** Whether an invocation of a suspended app may run, as a probe. */
+export interface ProbeTicket {
+  allowed: boolean;
+  /** It runs as a probe (absent: the app is not suspended). */
+  probe?: boolean;
+  /** The suspension when it may not. */
+  suspension?: Suspension;
 }
 
 /** What the gateway needs to send a share of an app's requests to its canary. */
@@ -183,6 +203,11 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.addColumn("deployments", "restored_before", "TEXT");
     this.addColumn("lifecycle", "restored_at", "INTEGER");
     this.addColumn("lifecycle", "restored_version", "INTEGER");
+    this.addColumn("strikes", "caller", "TEXT");
+    // Suspensions in a row, probes passed since the cooldown, and the probes running: [{ id, exp }].
+    this.addColumn("suspensions", "level", "INTEGER NOT NULL DEFAULT 1");
+    this.addColumn("suspensions", "passed", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("suspensions", "leases", "TEXT NOT NULL DEFAULT '[]'");
   }
 
   /** Columns added after a table was first created. */
@@ -296,14 +321,14 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   // ---- deployments ----
 
   /** The active deployment of an app, its manifest, its suspension if the circuit breaker took it offline, and its canary if one runs. */
-  active(appId: string): Pointer | null {
+  active(appId: string, policy: BreakerPolicy): Pointer | null {
     const row = this.sql
       .exec<Row>("SELECT d.*, p.manifest, a.rate_limits FROM apps a JOIN deployments d ON d.id = a.active JOIN packages p ON p.digest = d.digest WHERE a.app_id = ?", appId)
       .toArray()[0];
     if (!row) return null;
     const out: Pointer = { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest };
     if (row.rate_limits) out.rateLimits = JSON.parse(row.rate_limits as string) as StoredAppRateLimits;
-    const suspended = this.suspended(appId);
+    const suspended = this.suspended(appId, policy);
     if (suspended) out.suspended = suspended;
     const canary = this.sql
       .exec<Row>("SELECT d.*, p.manifest FROM deployments d JOIN packages p ON p.digest = d.digest WHERE d.app_id = ? AND d.status = 'canary'", appId)
@@ -805,34 +830,100 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   // ---- circuit breaker ----
 
   /**
-   * Record a strike against the active deployment and suspend the app when its group reaches the
-   * policy's threshold. Resolves to the app's state afterwards; null when the strike was ignored
-   * (no active deployment, or another one is active now).
+   * Record a strike against the active deployment. A running app is suspended when its group reaches the policy's
+   * threshold; a suspended one is suspended again, a level up, when the strike comes from one of its probes (or is a
+   * restart while probes run). Resolves to the app's state afterwards and the change, if any; null when the strike
+   * was ignored (no active deployment, or another one is active now).
    */
-  strike(appId: string, input: StrikeInput, policy: BreakerPolicy, now = Date.now()): AppSuspension | null {
-    return this.ctx.storage.transactionSync((): AppSuspension | null => {
+  strike(appId: string, input: StrikeInput, policy: BreakerPolicy, now = Date.now()): { state: AppSuspension; change?: BreakerChange } | null {
+    return this.ctx.storage.transactionSync(() => {
       if (this.activeId(appId) !== input.deployment) return null;
       this.sql.exec(
-        "INSERT INTO strikes (app_id, at, kind, deployment, request_id, cause) VALUES (?, ?, ?, ?, ?, ?)",
-        appId, now, input.kind, input.deployment, input.requestId ?? null, input.cause?.slice(0, 500) ?? null,
+        "INSERT INTO strikes (app_id, at, kind, deployment, request_id, cause, caller) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        appId, now, input.kind, input.deployment, input.requestId ?? null, input.cause?.slice(0, 500) ?? null, input.caller ?? null,
       );
       const restart = input.kind === "restart";
-      const threshold = restart ? policy.restarts : policy.strikes;
-      const windowMs = restart ? policy.restartWindowMs : policy.windowMs;
       this.sql.exec("DELETE FROM strikes WHERE app_id = ? AND at <= ?", appId, now - Math.max(policy.windowMs, policy.restartWindowMs));
-      if (threshold > 0 && !this.suspended(appId)) {
-        const count = this.sql
-          .exec<Row>(`SELECT COUNT(*) AS n FROM strikes WHERE app_id = ? AND at > ? AND kind ${restart ? "=" : "<>"} 'restart'`, appId, now - windowMs)
-          .one().n as number;
-        if (count >= threshold) {
-          const reason = { kind: input.kind, strikes: count, windowMs };
-          this.sql.exec("INSERT INTO suspensions (app_id, deployment, since, reason) VALUES (?, ?, ?, ?)", appId, input.deployment, now, JSON.stringify(reason));
-          const entry: NewAuditEntry = { at: now, action: "app.suspend", actor: { kind: "platform" }, appId, detail: { deployment: input.deployment, ...reason } };
-          if (input.requestId) entry.requestId = input.requestId;
-          this.appendAudit(entry);
+      const row = this.suspensionRow(appId);
+      let change: BreakerChange | undefined;
+      if (row) {
+        const leases = this.leases(row, now);
+        const probe = input.requestId !== undefined && leases.some((l) => l.id === input.requestId);
+        if (probe || (restart && leases.length > 0)) {
+          const level = (row.level as number) + 1;
+          const reason = { kind: input.kind, strikes: 1, windowMs: 0, probe: true };
+          this.sql.exec("UPDATE suspensions SET since = ?, reason = ?, level = ?, passed = 0, leases = '[]' WHERE app_id = ?", now, JSON.stringify(reason), level, appId);
+          change = this.suspendedChange(appId, input, { level, ...reason }, policy, now);
+        }
+      } else {
+        const threshold = restart ? policy.restarts : policy.strikes;
+        const windowMs = restart ? policy.restartWindowMs : policy.windowMs;
+        if (threshold > 0) {
+          // Each caller counts at most perCaller times; strikes without one (events, restarts) count each.
+          const cap = policy.perCaller > 0 ? policy.perCaller : Number.MAX_SAFE_INTEGER;
+          const count = this.sql
+            .exec<Row>(
+              `SELECT COALESCE(SUM(MIN(n, ?)), 0) AS n FROM (SELECT COUNT(*) AS n FROM strikes WHERE app_id = ? AND at > ? AND kind ${restart ? "=" : "<>"} 'restart' GROUP BY COALESCE(caller, 'strike:' || rowid))`,
+              cap, appId, now - windowMs,
+            )
+            .one().n as number;
+          if (count >= threshold) {
+            const reason = { kind: input.kind, strikes: count, windowMs };
+            this.sql.exec("INSERT INTO suspensions (app_id, deployment, since, reason, level, passed, leases) VALUES (?, ?, ?, ?, 1, 0, '[]')", appId, input.deployment, now, JSON.stringify(reason));
+            change = this.suspendedChange(appId, input, { level: 1, ...reason }, policy, now);
+          }
         }
       }
-      return this.suspension(appId, policy, now);
+      const state = this.suspension(appId, policy, now);
+      return change ? { state, change } : { state };
+    });
+  }
+
+  private suspendedChange(appId: string, input: StrikeInput, detail: Record<string, unknown>, policy: BreakerPolicy, now: number): BreakerChange {
+    const entry: NewAuditEntry = { at: now, action: "app.suspend", actor: { kind: "platform" }, appId, detail: { deployment: input.deployment, ...detail } };
+    if (input.requestId) entry.requestId = input.requestId;
+    this.appendAudit(entry);
+    return { type: "app.suspended", appId, deployment: input.deployment, suspension: this.suspended(appId, policy, now)!, at: now };
+  }
+
+  /**
+   * Whether an invocation of a suspended app may run now, as a probe (requestId names it). Yes once the cooldown is
+   * over, while fewer than the policy's probes passed or run; a probe holds its place until it ends (probeDone) or
+   * leaseMs pass. An app that is no longer suspended runs.
+   */
+  probe(appId: string, deployment: string, requestId: string, leaseMs: number, policy: BreakerPolicy, now = Date.now()): ProbeTicket {
+    return this.ctx.storage.transactionSync((): ProbeTicket => {
+      const row = this.suspensionRow(appId);
+      if (!row) return { allowed: true };
+      const suspension = this.toSuspension(row, policy, now);
+      if (row.deployment !== deployment || suspension.retryAt === null || now < suspension.retryAt) return { allowed: false, suspension };
+      const leases = this.leases(row, now);
+      if ((row.passed as number) + leases.length >= policy.probes) return { allowed: false, suspension };
+      leases.push({ id: requestId, exp: now + leaseMs });
+      this.sql.exec("UPDATE suspensions SET leases = ? WHERE app_id = ?", JSON.stringify(leases), appId);
+      return { allowed: true, probe: true };
+    });
+  }
+
+  /**
+   * A probe ended. passed: without a strike (a failed one was struck already). When the policy's probes have passed,
+   * the app is resumed and its strikes forgotten. Resolves to the change, if any.
+   */
+  probeDone(appId: string, requestId: string, passed: boolean, policy: BreakerPolicy, now = Date.now()): BreakerChange | null {
+    return this.ctx.storage.transactionSync((): BreakerChange | null => {
+      const row = this.suspensionRow(appId);
+      if (!row) return null;
+      const before = this.leases(row, now);
+      const leases = before.filter((l) => l.id !== requestId);
+      if (leases.length === before.length) return null;
+      const count = (row.passed as number) + (passed ? 1 : 0);
+      if (count < policy.probes) {
+        this.sql.exec("UPDATE suspensions SET passed = ?, leases = ? WHERE app_id = ?", count, JSON.stringify(leases), appId);
+        return null;
+      }
+      this.clearBreaker(appId);
+      this.appendAudit({ at: now, action: "app.resume", actor: { kind: "platform" }, appId, detail: { deployment: row.deployment, level: row.level, probes: count } });
+      return { type: "app.resumed", appId, deployment: row.deployment as string, at: now };
     });
   }
 
@@ -843,22 +934,43 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       .exec<Row>("SELECT * FROM strikes WHERE app_id = ? AND at > ? ORDER BY at, rowid", appId, since)
       .toArray()
       .map(toStrike);
-    return { appId, suspended: this.suspended(appId) ?? null, strikes };
+    return { appId, suspended: this.suspended(appId, policy, now) ?? null, strikes };
   }
 
   /** Resume a suspended app and forget its strikes. Resolves to whether it was suspended. */
   resume(appId: string): boolean {
     return this.ctx.storage.transactionSync(() => {
-      const was = this.suspended(appId) !== undefined;
+      const was = this.suspensionRow(appId) !== undefined;
       this.clearBreaker(appId);
       return was;
     });
   }
 
-  private suspended(appId: string): Suspension | undefined {
-    const row = this.sql.exec<Row>("SELECT * FROM suspensions WHERE app_id = ?", appId).toArray()[0];
-    if (!row) return undefined;
-    return { since: row.since as number, deployment: row.deployment as string, reason: JSON.parse(row.reason as string) as Suspension["reason"] };
+  private suspensionRow(appId: string): Row | undefined {
+    return this.sql.exec<Row>("SELECT * FROM suspensions WHERE app_id = ?", appId).toArray()[0];
+  }
+
+  /** The probes running: their leases, without the expired ones. */
+  private leases(row: Row, now: number): { id: string; exp: number }[] {
+    return (JSON.parse((row.leases as string | null) ?? "[]") as { id: string; exp: number }[]).filter((l) => l.exp > now);
+  }
+
+  private toSuspension(row: Row, policy: BreakerPolicy, now: number): Suspension {
+    const level = (row.level as number | null) ?? 1;
+    const cooldown = policy.probes > 0 ? cooldownMs(policy, level) : undefined;
+    return {
+      since: row.since as number,
+      deployment: row.deployment as string,
+      reason: JSON.parse(row.reason as string) as Suspension["reason"],
+      level,
+      retryAt: cooldown === undefined ? null : (row.since as number) + cooldown,
+      probes: { passed: (row.passed as number | null) ?? 0, needed: policy.probes, running: this.leases(row, now).length },
+    };
+  }
+
+  private suspended(appId: string, policy: BreakerPolicy, now = Date.now()): Suspension | undefined {
+    const row = this.suspensionRow(appId);
+    return row ? this.toSuspension(row, policy, now) : undefined;
   }
 
   private clearBreaker(appId: string): void {
@@ -954,6 +1066,7 @@ function toStrike(row: Row): Strike {
   const s: Strike = { kind: row.kind as StrikeKind, at: row.at as number, deployment: row.deployment as string };
   if (row.request_id != null) s.requestId = row.request_id as string;
   if (row.cause != null) s.cause = row.cause as string;
+  if (row.caller != null) s.caller = row.caller as string;
   return s;
 }
 

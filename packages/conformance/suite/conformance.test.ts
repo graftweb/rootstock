@@ -580,35 +580,55 @@ describe("limits", () => {
     expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
   }, 60_000);
 
-  // The default policy: 10 timeouts or limit errors within 5 minutes. The requests wait on a timer,
-  // so they miss the 30 s wall clock together and the check takes about 30 s on both targets.
-  it("suspends an app after repeated wall-clock timeouts until it is resumed or redeployed", async () => {
+  // The default policy: 10 timeouts or limit errors within 5 minutes, at most 3 from each caller. The requests wait
+  // on a timer, so they miss the 30 s wall clock together and each round takes about 30 s on both targets. Probes
+  // start after a cooldown of 5 minutes (the workerd target sets 2 s): without CONFORMANCE_SLOW, a remote target
+  // checks the probes' place in the suspension only, and the app is resumed by hand.
+  it("suspends an app after repeated wall-clock timeouts, and resumes it when its probes pass", async () => {
     const STALL = "conformance.stall";
     await t.deploy("stall");
     await t.grantAll(STALL);
     expect((await t.call(STALL, "/")).status).toBe(200);
-    const stalled = await Promise.all(Array.from({ length: 10 }, () => t.call(STALL, "/stall")));
-    for (const r of stalled) {
+    const stall = (users: string[]) => Promise.all(users.map((userId) => t.call(STALL, "/stall", { as: { userId } })));
+    // One user's seven timeouts count three: with three other users, six of ten.
+    for (const r of await stall([...Array(7).fill("same"), "u1", "u2", "u3"])) {
       expect(r.status).toBe(503);
       expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
     }
+    const counted = await t.admin.suspension(STALL);
+    expect(counted.suspended).toBeNull();
+    expect(counted.strikes.filter((s) => s.kind === "timeout")).toHaveLength(10);
+    expect(new Set(counted.strikes.map((s) => s.caller))).toEqual(new Set(["user:same", "user:u1", "user:u2", "user:u3"]));
+    for (const r of await stall(["u4", "u5", "u6", "u7"])) expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
     const state = await t.admin.suspension(STALL);
-    expect(state.suspended).toMatchObject({ reason: { kind: "timeout", strikes: 10 } });
-    expect(state.strikes.filter((s) => s.kind === "timeout")).toHaveLength(10);
+    expect(state.suspended).toMatchObject({ level: 1, reason: { kind: "timeout", strikes: 10 }, probes: { passed: 0, running: 0, needed: 3 } });
+    const suspended = state.suspended!;
+    expect(suspended.retryAt).toBeGreaterThan(suspended.since);
     // Other isolates see the suspension within the active pointer's TTL (about a second).
     const refused = await eventually(() => t.call(STALL, "/"), (r) => r.status === 503);
     expect(await errorCode(refused)).toBe("E_APP_SUSPENDED");
 
-    await t.admin.resume(STALL);
-    expect((await t.admin.suspension(STALL)).suspended).toBeNull();
+    if (target.name === "workerd" || process.env.CONFORMANCE_SLOW) {
+      // After the cooldown, three requests run as probes and resume the app.
+      await new Promise((r) => setTimeout(r, Math.max(0, suspended.retryAt! - Date.now()) + 1000));
+      for (let i = 0; i < 3; i++) expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
+      expect(await t.admin.suspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
+      const audit = await t.admin.audit({ appId: STALL });
+      expect(audit.items.filter((e) => e.actor.kind === "platform").map((e) => e.action)).toEqual(["app.suspend", "app.resume"]);
+    } else {
+      await t.admin.resume(STALL);
+      expect((await t.admin.suspension(STALL)).suspended).toBeNull();
+    }
     expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
+    const alerts = await eventually(() => t.admin.logs(STALL, { type: "alert" }), (p) => p.items.length >= 1);
+    expect(alerts.items[0]).toMatchObject({ type: "alert", resource: "breaker", suspension: { level: 1 } });
 
     // A redeployment also clears the record (operator strikes stand in for more timeouts).
     const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
     await operator.strike(t.tenantId, STALL, { kind: "restart" });
-    expect((await operator.strike(t.tenantId, STALL, { kind: "restart" })).suspended).toMatchObject({ reason: { kind: "restart", strikes: 2 } });
+    expect((await operator.strike(t.tenantId, STALL, { kind: "restart" })).suspended).toMatchObject({ level: 1, reason: { kind: "restart", strikes: 2 } });
     await t.deploy("stall");
     expect(await t.admin.suspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
     expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
-  }, 120_000);
+  }, process.env.CONFORMANCE_SLOW ? 600_000 : 180_000);
 });

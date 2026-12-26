@@ -157,18 +157,43 @@ the upgrade ([conformance README](../../packages/conformance/README.md#upgrade-d
 
 An app whose invocations keep hitting the wall-clock limit or a platform limit, or that a self-hosted watchdog
 blames for two restarts, is suspended. It then gets `503 E_APP_SUSPENDED` for its requests, app-to-app calls and
-events, until it is fixed ([design §8.4](../design/en/README.md)). Defaults: 10 timeouts or limit errors within 5
-minutes, or 2 attributed restarts within an hour. `ROOTSTOCK_BREAKER` changes them
-(`{"strikes":10,"windowSeconds":300,"restarts":2,"restartWindowSeconds":3600}`; `0` turns a group off).
+events ([design §8.4](../design/en/README.md)). Defaults: 10 timeouts or limit errors within 5 minutes, at most 3 of
+them from any one caller, or 2 attributed restarts within an hour. `ROOTSTOCK_BREAKER` changes them:
+
+```json
+{"strikes":10,"windowSeconds":300,"perCaller":3,"restarts":2,"restartWindowSeconds":3600,
+ "cooldownSeconds":[300,900,3600],"probes":3}
+```
+
+`0` turns a group off. A suspension is not permanent. After the cooldown (5 minutes the first time, then 15, then
+60 for every further one) the next invocations are let through as probes. When `probes` of them succeed, the app
+resumes and its level resets; when one of them strikes, it is suspended again at the next level. `E_APP_SUSPENDED`
+carries the level and `retryAt` (null while probes run).
+
+What counts:
+
+| Event | Counts |
+|---|---|
+| Wall-clock timeout while the app's own code runs, including waits on SQL and on outbound `fetch` | yes |
+| Limit error raised in the app's isolate (subrequests, CPU, memory) | yes |
+| Restart a self-hosted watchdog attributes to the app | yes (restart group) |
+| More than 3 strikes from one caller within the window (users by subject, anonymous requests as one caller; events are not capped) | no, beyond the third |
+| Loading the app (cold start, first build of a deployment) | no |
+| Timeout while waiting on KV, blobs, queues, `env.RS`, another app or the host's backend | no |
+| Limit or internal errors from those platform calls | no |
+| Callee timeout in an app-to-app call when the caller's deadline left it less than 10 seconds | no |
+
+Every suspension and resumption is written to the app's log as an alert (`type: "alert"`, resource `breaker`), printed as a
+`{"rootstock":"alert",…}` line, and sent to the tenant's webhook as `app.suspended` or `app.resumed`.
 
 When an app is suspended:
 
-1. `admin.suspension(appId)` lists the strikes (kind, deployment, request id). Read those requests in the app's log
-   (`admin.logs(appId, { requestId })`).
-2. Fix it and deploy, or roll back: any new deployment or rollback clears the record. To resume it unchanged,
-   `admin.resume(appId)` (`DELETE /v1/apps/{id}/suspension`).
-3. Queue messages delivered meanwhile counted their attempts. Those that ran out are in the dead letters
-   (`admin.deadLetters`, `replayDeadLetters`).
+1. `admin.suspension(appId)` lists the level, `retryAt`, probe progress and the strikes (kind, caller, deployment,
+   request id). Read those requests in the app's log (`admin.logs(appId, { requestId })`).
+2. Fix it and deploy, or roll back: any new deployment or rollback clears the record. To resume it unchanged without
+   waiting for the probes, `admin.resume(appId)` (`DELETE /v1/apps/{id}/suspension`).
+3. Queue messages wait meanwhile without using up their attempts and are delivered once the app is back; scheduled
+   runs that fell in the suspension were skipped.
 
 Self-hosted, an app with an endless loop holds up its worker process until the watchdog restarts it, and an unbounded
 query holds up the SQL process (every app's SQL). Every request in flight there fails, from every tenant, so two
@@ -225,7 +250,7 @@ Uninstalled apps keep their data for `ROOTSTOCK_RETENTION_DAYS`.
 |---|---|---|
 | Every request fails or times out; `GET /` does not answer | self-hosted: a worker process stuck or restarting, or a watchdog gave up; Cloudflare: an outage or a bad deploy | read the watchdog's events and the service manager's log, and restart; on Cloudflare, check the latest deployment and roll it back |
 | Everything answers `E_INTERNAL` after a configuration change | an invalid `ROOTSTOCK_RATE_LIMITS` | fix or remove it |
-| One app gets `E_APP_SUSPENDED` | the circuit breaker | [above](#the-circuit-breaker) |
+| One app gets `E_APP_SUSPENDED` | the circuit breaker | it retries by itself after the cooldown; if it keeps coming back, [above](#the-circuit-breaker) |
 | SQL calls of every app time out while everything else answers | self-hosted: an unbounded query holds up the `sql` process | the watchdog restarts it and attributes the query's app (`"process":"sql"`); see the next row |
 | Repeated restarts self-hosted, the same app `attributed` each time | an endless loop or unbounded query in that app | it is suspended after the second; tell its tenant; resume it after a fix |
 | Many `429 E_RATE_LIMITED` | a busy app, a misbehaving client, or an attack | `detail.limit` names the bucket; raise it, or find the caller in the logs |

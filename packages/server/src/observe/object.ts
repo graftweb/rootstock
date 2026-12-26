@@ -5,10 +5,11 @@
  *     MAX_ENTRIES or RETENTION_MS the oldest entries go.
  *   - its meter (meter.ts): counters per 5 minutes (kept 35 days) and per day (400 days).
  *   - the tenant's usage alerts for it: each flush checks the rules on the current hour and day,
- *     and calls the tenant's webhook once per rule and window, with retries from the alarm.
+ *     and calls the tenant's webhook once per rule and window, with retries from the alarm. The
+ *     circuit breaker's suspensions and resumptions of the app go to the same webhook.
  */
 import { DurableObject } from "cloudflare:workers";
-import { METRICS, type LogEntry, type LogEntryType, type LogPage, type MetricName, type MetricsPoint, type MetricsSeries, type UsageAlertEvent, type UsageAlertRule } from "@graftweb/rootstock-protocol";
+import { METRICS, type BreakerAlertEvent, type LogEntry, type LogEntryType, type LogPage, type MetricName, type MetricsPoint, type MetricsSeries, type UsageAlertEvent, type UsageAlertRule, type WebhookEvent } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { BUCKET_MS, BUCKET_RETENTION_MS, DAILY_RETENTION_MS, DAY_MS, add, isEmpty, zero, type Counters } from "./meter.js";
 import { webhookConfig, sign, type WebhookConfig } from "./webhook.js";
@@ -154,7 +155,18 @@ export class LogObject extends DurableObject<PlatformEnv> {
     for (const table of ["entries", "usage_5m", "usage_1d", "alerts_sent", "deliveries"]) this.sql.exec(`DELETE FROM ${table}`);
   }
 
-  // ---- usage alerts ----
+  // ---- alerts ----
+
+  /**
+   * The circuit breaker suspended or resumed the app: an alert entry in its log, and a call of the tenant's webhook
+   * when it has one (the alarm reads the webhook, and drops the call when there is none).
+   */
+  async breakerAlert(event: BreakerAlertEvent, message: string): Promise<void> {
+    const entry: NewLogEntry = { type: "alert", at: event.at, resource: "breaker", message, deployment: event.deployment, ...(event.suspension ? { suspension: event.suspension } : {}) };
+    await this.append([entry], {}, { tenantId: event.tenantId, appId: event.appId }, event.at);
+    this.sql.exec("INSERT INTO deliveries VALUES (?, ?, 0, ?, NULL)", event.id, JSON.stringify(event), Date.now());
+    await this.ctx.storage.setAlarm(Date.now());
+  }
 
   private async config(): Promise<WebhookConfig | null> {
     const tenantId = this.meta("tenant");
@@ -216,8 +228,8 @@ export class LogObject extends DurableObject<PlatformEnv> {
         const attempts = d.attempts + 1;
         if (attempts >= MAX_ATTEMPTS) {
           this.sql.exec("DELETE FROM deliveries WHERE id = ?", d.id);
-          const event = JSON.parse(d.body) as UsageAlertEvent;
-          console.warn(JSON.stringify({ rootstock: "error", tenantId: event.tenantId, appId: event.appId, message: "gave up on a usage alert webhook after " + attempts + " attempts", cause: error }));
+          const event = JSON.parse(d.body) as WebhookEvent;
+          console.warn(JSON.stringify({ rootstock: "error", tenantId: event.tenantId, appId: event.appId, message: "gave up on a " + event.type + " webhook after " + attempts + " attempts", cause: error }));
         } else {
           this.sql.exec("UPDATE deliveries SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?", attempts, Date.now() + Math.min(RETRY_MS * 2 ** (attempts - 1), 3_600_000), error, d.id);
         }

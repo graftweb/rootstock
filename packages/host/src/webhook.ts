@@ -1,7 +1,7 @@
-import type { UsageAlertEvent } from "@graftweb/rootstock-protocol";
+import type { WebhookEvent } from "@graftweb/rootstock-protocol";
 
 /*
- * Checking a webhook call from Rootstock (usage alerts): Rootstock-Signature is
+ * Checking a webhook call from Rootstock (usage alerts and the circuit breaker): Rootstock-Signature is
  * "t=<unix seconds>,v1=<hex HMAC-SHA256 of '<t>.<body>' with the secret>".
  */
 
@@ -23,7 +23,7 @@ export async function verifyWebhook(
   secret: string,
   input: Request | { body: string; signature: string | null },
   options: { now?: number; toleranceSeconds?: number } = {},
-): Promise<UsageAlertEvent> {
+): Promise<WebhookEvent> {
   const body = input instanceof Request ? await input.text() : input.body;
   const header = input instanceof Request ? input.headers.get("rootstock-signature") : input.signature;
   const parts = Object.fromEntries((header ?? "").split(",").map((p) => p.trim().split("=", 2) as [string, string]));
@@ -35,5 +35,5 @@ export async function verifyWebhook(
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(t + "." + body)));
   const expected = [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
   if (!timingSafeEqual(expected, parts.v1)) throw new Error("the webhook signature does not match");
-  return JSON.parse(body) as UsageAlertEvent;
+  return JSON.parse(body) as WebhookEvent;
 }
