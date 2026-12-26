@@ -261,9 +261,10 @@ function fromCurrent(c: ReturnType<typeof createAdminClient>): AnyAdmin {
   };
 }
 
-/** Deployments as either version returns them (0.1.0: a list; later: { active, deployments }). */
+/** Deployments as any version returns them (a list, { active, deployments }, or { items, active }). */
 function deploymentList(r: unknown): { id: string; status: string; error?: { code: string; message: string } }[] {
-  return (Array.isArray(r) ? r : (r as { deployments: unknown[] }).deployments) as { id: string; status: string }[];
+  const h = r as { items?: unknown[]; deployments?: unknown[] };
+  return (Array.isArray(r) ? r : (h.items ?? h.deployments)) as { id: string; status: string }[];
 }
 
 async function deploy(admin: AnyAdmin, appId: string, pkg: { digest: string; zip: Uint8Array }): Promise<string> {

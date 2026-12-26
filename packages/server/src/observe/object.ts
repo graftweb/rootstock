@@ -13,7 +13,7 @@ import { METRICS, type BreakerAlertEvent, type LogEntry, type LogEntryType, type
 import type { PlatformEnv } from "../env.js";
 import { BUCKET_MS, BUCKET_RETENTION_MS, DAILY_RETENTION_MS, DAY_MS, add, isEmpty, zero, type Counters } from "./meter.js";
 import { webhookConfig, sign, type WebhookConfig } from "./webhook.js";
-import { withLegacyEntry, withOccurredAt } from "../legacy.js";
+import { withLegacyEntry, withLegacyEvent } from "../legacy.js";
 
 /** Entries kept per app. */
 export const MAX_ENTRIES = 5000;
@@ -222,7 +222,7 @@ export class LogObject extends DurableObject<PlatformEnv> {
       }
       for (const d of due) {
         // Calls queued before 0.2.0 go out with the current field names.
-        const body = JSON.stringify(withOccurredAt(JSON.parse(d.body) as WebhookEvent));
+        const body = JSON.stringify(withLegacyEvent(JSON.parse(d.body) as WebhookEvent));
         const error = config ? await deliver(config, d.id, body) : "no webhook is configured";
         if (error === undefined || !config) {
           this.sql.exec("DELETE FROM deliveries WHERE id = ?", d.id);

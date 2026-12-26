@@ -31,13 +31,14 @@ Upgrade `@graftweb/rootstock-cli` and `@graftweb/rootstock-server`, then deploy 
 - **Static admin keys open `/v1` only.** 0.1.0 also accepted a key from `ROOTSTOCK_ADMIN_KEYS` on an app's paths (`<gateway>/<tenant>/<appId>/…`); now that is `401 E_UNAUTHENTICATED`: call an app with an access token or an admin JWT. A key may carry an expiry (`tenant:key:2027-01-01`); a 0.1.0 key whose text happens to end in `:` and an ISO date is now read that way. See [Key rotation and revocation](keys.md).
 - **Tokens from before the upgrade stay valid** until they expire: the issuer (`ROOTSTOCK_URL`) and the signing keys do not change. Changing `--url` would invalidate them.
 - **New limits apply**: global rate limits per app and per tenant, the circuit breaker (an app that keeps hitting its limits is suspended, and resumed on its own after a cooldown when probe requests pass), and the subrequest limit is counted on workerd too (default 1000 per request).
-- **`@graftweb/rootstock-host`**: `listDeployments()` (0.1.0: `deployments()`) resolves to `{ active, deployments }`, `listLogs()` to a parsed page and `listDeadLetters()` to `{ items, cursor }`, which is what the gateway already answered; 0.1.0's types said a list or a raw response. `verifyWebhook()` resolves to a `WebhookEvent`: a usage alert or a circuit-breaker event (`app.suspended`, `app.resumed`); check `type` before reading the fields of one. Upgrade the host library with the server.
+- **`@graftweb/rootstock-host`**: `listDeployments()` (0.1.0: `deployments()`) resolves to the deployment history (`{ items, active }`), `listLogs()` to a parsed page and `listDeadLetters()` to `{ items, cursor }`, which is what the gateway already answered; 0.1.0's types said a list or a raw response. `verifyWebhook()` resolves to a `WebhookEvent`: a usage alert or a circuit-breaker event (`app.suspended`, `app.resumed`); check `type` before reading the fields of one. Upgrade the host library with the server.
 - **The API was renamed** for 1.0. The list follows; a host backend, CLI scripts and app code that read these need the changes.
+- **Apps see the new error codes at once.** A binding error in an app that is already deployed carries the new code (`E_REQUEST_INVALID`, `E_QUOTA_EXCEEDED`) as soon as the platform is upgraded, without a new deployment of the app. Before upgrading, check app code that compares `code` with `E_INVALID_REQUEST` or `E_QUOTA`.
 - **`rootstock deploy` of 0.1.0** fails while it waits for a deployment that is not active at once (it read the deployment list wrongly). Use the new CLI.
 
 ### Renamed for 1.0
 
-These are the names 1.x keeps (see [Compatibility](compatibility.md)). Data stored by 0.1.0 is read with the new names; only callers change. A request that still uses an old field name where it would change a result is refused with `E_REQUEST_INVALID` rather than misread: a grant with `appPermissions` or `delegable`, a canary with `minutes`, and a policy with `accessTokenTtl` (unknown policy fields were already refused).
+These are the names 1.x keeps (see [Compatibility](compatibility.md)). Data stored by 0.1.0 (log and audit entries, deployments and their canaries, suspensions, queued webhook calls) is read with the new names and error codes; only callers change. A request that still uses an old field name where it would change a result is refused with `E_REQUEST_INVALID` rather than misread: a grant with `appPermissions` or `delegable`, a canary with `minutes`, and a policy with `accessTokenTtl` (unknown policy fields were already refused).
 
 **Error codes**
 
@@ -51,6 +52,7 @@ These are the names 1.x keeps (see [Compatibility](compatibility.md)). Data stor
 | Where | 0.1.0 | Now |
 |---|---|---|
 | `GET` resources, secrets, queues, schedules, `/v1/shared`; the answer to `PUT` resources | a JSON array | `{ items }` (`Page`; a `cursor` when a list is paged) |
+| `GET /deployments` (`DeploymentHistory`) | `{ active, deployments }` | `{ items, active }` |
 | grants (`AppGrant`, `PUT /grant`) | `appPermissions`, `delegable` | `app`, `delegate`, as in `rootstock.json`'s `auth.requests` |
 | policy (`TenantAuthPolicy`) | `accessTokenTtl` | `accessTokenTtlSeconds` |
 | canary (`CanaryOptions`, `CanaryState`) | `minutes`, `deadline` | `durationMinutes`, `deadlineAt` |

@@ -83,7 +83,7 @@ export async function deploy(opts: DeployOptions): Promise<DeployResult> {
   const until = Date.now() + (opts.waitMs ?? 120_000);
   while (!SETTLED.has(deployment.status) && Date.now() < until) {
     await new Promise((r) => setTimeout(r, 500));
-    const found = (await admin("deployments", opts.url, client.listDeployments(app))).deployments.find((d) => d.id === deployment.id);
+    const found = (await admin("deployments", opts.url, client.listDeployments(app))).items.find((d) => d.id === deployment.id);
     if (found && found.status !== deployment.status) log("deployment " + found.id + ": " + found.status);
     if (found) deployment = found;
   }

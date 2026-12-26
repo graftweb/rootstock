@@ -2,7 +2,7 @@
 
 This page says what Rootstock promises to keep working from 1.0.0 on, what counts as a breaking change, and how something is deprecated and removed. It covers the npm packages, the HTTP protocol between hosts, apps and the gateway, the manifest and package format, and the data a deployment stores.
 
-Before 1.0.0, minor releases may break any of this; each release's notes say how to upgrade.
+Before 1.0.0, minor releases may break any of this; each release's notes say how to upgrade. 0.2.0 does: it renames error codes and fields to the names 1.x keeps ([Renamed for 1.0](upgrading.md#renamed-for-10)). Among them, the error codes that bindings throw change for apps that are already deployed, as soon as the platform is upgraded.
 
 ## Versions
 

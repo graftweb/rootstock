@@ -15,10 +15,10 @@ const dep = (id: string, digest: string, status: Deployment["status"]): Deployme
 
 describe("previousDeployment", () => {
   it("is the newest superseded deployment older than the active one, with other code", () => {
-    const h: DeploymentHistory = { active: "d4", deployments: [dep("d5", "z", "failed"), dep("d4", "a", "active"), dep("d3", "a", "superseded"), dep("d2", "b", "superseded"), dep("d1", "a", "superseded")] };
+    const h: DeploymentHistory = { active: "d4", items: [dep("d5", "z", "failed"), dep("d4", "a", "active"), dep("d3", "a", "superseded"), dep("d2", "b", "superseded"), dep("d1", "a", "superseded")] };
     expect(previousDeployment(h)?.id).toBe("d2");
-    expect(previousDeployment({ active: null, deployments: [] })).toBeUndefined();
-    expect(previousDeployment({ active: "d1", deployments: [dep("d1", "a", "active")] })).toBeUndefined();
+    expect(previousDeployment({ active: null, items: [] })).toBeUndefined();
+    expect(previousDeployment({ active: "d1", items: [dep("d1", "a", "active")] })).toBeUndefined();
   });
 });
 
@@ -82,11 +82,11 @@ describe.skipIf(!built)("admin commands with workerd", () => {
     const v2 = await deploy({ ...t, source: await source("2.0.0") });
     let h = (await cli("deployments", "--app", APP)) as DeploymentHistory;
     expect(h.active).toBe(v2.deployment.id);
-    expect(h.deployments.map((d) => d.version)).toEqual(["2.0.0", "1.0.0"]);
+    expect(h.items.map((d) => d.version)).toEqual(["2.0.0", "1.0.0"]);
     const back = (await cli("rollback", "--app", APP)) as Deployment;
     expect(back).toMatchObject({ version: "1.0.0", digest: v1.digest, status: "active" });
     h = (await cli("deployments", "--app", APP, "--limit", "1")) as DeploymentHistory;
-    expect(h).toEqual({ active: back.id, deployments: [expect.objectContaining({ id: back.id })] });
+    expect(h).toEqual({ active: back.id, items: [expect.objectContaining({ id: back.id })] });
     const forward = (await cli("rollback", "--app", APP, "--to", v2.deployment.id)) as Deployment;
     expect(forward.version).toBe("2.0.0");
   }, 60_000);
@@ -102,7 +102,7 @@ describe.skipIf(!built)("admin commands with workerd", () => {
     const first = await deploy({ ...t, source: await source("3.1.0"), canary: { percent: 1 } });
     expect(first.deployment).toMatchObject({ version: "3.1.0", status: "canary", canary: { percent: 1, requests: 100, maxErrorRate: 0.05, durationMinutes: 30 } });
     const h = (await cli("deployments", "--app", APP)) as DeploymentHistory;
-    expect(h.deployments[0]).toMatchObject({ id: first.deployment.id, status: "canary" });
+    expect(h.items[0]).toMatchObject({ id: first.deployment.id, status: "canary" });
     expect(await cli("canary", "abort", "--app", APP)).toMatchObject({ id: first.deployment.id, status: "failed", canary: { outcome: "aborted" } });
     const second = await deploy({ ...t, source: await source("3.2.0"), canary: { percent: 10, requests: 5 } });
     expect(await cli("canary", "promote", "--app", APP)).toMatchObject({ id: second.deployment.id, status: "active", canary: { outcome: "promoted" } });

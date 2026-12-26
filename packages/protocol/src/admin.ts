@@ -11,7 +11,7 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent)
  *   GET    /v1/apps/{appId}/packages/{digest|active}    download a stored package (Rootstock-Package-Digest)
  *   POST   /v1/apps/{appId}/deployments                 deploy a digest: migrate, then switch
- *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory, newest first (?limit, ≤ 200)
+ *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory = Page<Deployment> & { active }, newest first (?limit, ≤ 200)
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
  *   POST   /v1/apps/{appId}/restore                     { before, expectedActive? }: data and code as they were before a deployment (Cloudflare)
  *   POST   /v1/apps/{draftId}/promote                   the draft's package becomes the next deployment of its app
@@ -179,12 +179,11 @@ export interface CanaryRequest {
   action: "promote" | "abort";
 }
 
-/** GET /v1/apps/{appId}/deployments: the newest first. */
-export interface DeploymentHistory {
+/** GET /v1/apps/{appId}/deployments: the newest first, and which one is active. */
+export type DeploymentHistory = Page<Deployment> & {
   /** The active deployment's id, null when the app has none. */
   active: string | null;
-  deployments: Deployment[];
-}
+};
 
 export interface DeployRequest {
   digest: string;

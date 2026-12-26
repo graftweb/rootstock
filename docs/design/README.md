@@ -192,7 +192,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - 恢复 `POST /v1/apps/{appId}/restore { before, expectedActive? }`：把 SQL 库与 KV 恢复到部署 `before` 开始之前，并把当时活动的部署的包重新部署，产生一条带 `restoredBefore` 的新部署（与回滚一样不做冒烟检查；§10.10）。
 - promote `POST /v1/apps/{draftId}/promote`：草稿当前活动部署的 digest 部署到正式 App：先对正式库 dry-run 全部待执行迁移，再正式部署。包清单 `id` 为草稿 id 时也接受（仅 promote）。
 - 下载 `GET /v1/apps/{appId}/packages/{digest|active}`：存储的包重新打成 ZIP（按路径排序，时间戳为上传时间），`Rootstock-Package-Digest` 头给出 digest；`active` 为活动部署的包（无活动部署 `E_NO_DEPLOYMENT`）；不属于该 App（及其草稿）的包与不存在同样 `E_NOT_FOUND`。host 客户端 `getPackage(appId, digest | "active")`。
-- `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`，并按保留期安排数据清除（§10.9）；历史与包保留。`GET/DELETE /v1/apps/{appId}/data`（数据状态、立即清除）与 `POST /v1/users/{userId}/purge`（用户清除）也在控制面，见 §10.9。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
+- `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`，并按保留期安排数据清除（§10.9）；历史与包保留。`GET/DELETE /v1/apps/{appId}/data`（数据状态、立即清除）与 `POST /v1/users/{userId}/purge`（用户清除）也在控制面，见 §10.9。`GET /deployments` 返回 `{ items, active }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
 - `control.active` 在 isolate 内缓存指针 1 s（即切换窗口；本 isolate 部署后立即失效），包内容按 digest 永久缓存（≤ 64 个）。指针一并带回 App 的暂停状态（§8.4），所以熔断不在热路径上增加任何调用。
 - 熔断的管理 API：`GET /v1/apps/{appId}/suspension` → `AppSuspension { appId, suspended, strikes }`（窗口内的 strike，旧的在前，各带调用方 `caller`；`suspended` 带 `level`、`retryAt` 与 `probes { passed, running, needed }`，§8.4）；`DELETE` 恢复并清空记录（204，幂等）。operator API：`POST /v1/tenants/{t}/apps/{a}/strikes { kind, deployment?, requestId?, cause? }`（缺省 deployment 为当前活动部署；不是活动部署 → `E_CONFLICT`），返回 `AppSuspension`。
 

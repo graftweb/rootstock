@@ -253,10 +253,7 @@ export declare class RegistryObject extends DurableObject<PlatformEnv> {
     appIds(): string[];
     known(appId: string): boolean;
     deployment(appId: string, id: string): Deployment | null;
-    deployments(appId: string, limit?: number): {
-        active: string | null;
-        deployments: Deployment[];
-    };
+    deployments(appId: string, limit?: number): DeploymentHistory;
     schemaHighWater(appId: string, until?: number): number;
     begin(input: BeginDeployment): Result<Deployment>;
     migrated(appId: string, id: string): void;

@@ -449,7 +449,7 @@ describe("deployments", () => {
     if (!remote) {
       await expect(t.admin.restore(app, { before: second.id })).rejects.toMatchObject({ code: "E_UNSUPPORTED" });
       expect(await items()).toEqual({ rows: ["after", "before"], keys: ["after", "before"] });
-      const { active, deployments } = await t.admin.listDeployments(app);
+      const { active, items: deployments } = await t.admin.listDeployments(app);
       expect(active).toBe(second.id);
       expect(deployments.find((d) => d.restoredBefore === second.id)).toMatchObject({ status: "failed", error: { code: "E_UNSUPPORTED" } });
       return;
@@ -474,7 +474,7 @@ describe("deployment safety", () => {
     await expect(t.deploy("safety", mode("1.1.0", "unhealthy"))).rejects.toMatchObject({ code: "E_DEPLOY_CHECK_FAILED" });
     const h = await history();
     expect(h.active).toBe(first.id);
-    expect(h.deployments[0]).toMatchObject({ version: "1.1.0", status: "failed", error: { code: "E_DEPLOY_CHECK_FAILED" }, check: { result: "failed", status: 503 } });
+    expect(h.items[0]).toMatchObject({ version: "1.1.0", status: "failed", error: { code: "E_DEPLOY_CHECK_FAILED" }, check: { result: "failed", status: 503 } });
     expect(await version()).toBe("1.0.0");
   });
 
@@ -484,7 +484,7 @@ describe("deployment safety", () => {
     const failed = await eventually(
       async () => {
         await t.call(SAFE, "/");
-        return (await history()).deployments.find((d) => d.id === bad.id)!;
+        return (await history()).items.find((d) => d.id === bad.id)!;
       },
       (d) => d.status !== "canary",
     );

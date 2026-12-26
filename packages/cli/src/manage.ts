@@ -68,10 +68,10 @@ async function readStdin(): Promise<string> {
 
 /** The deployment that was active before the current one: the newest superseded one older than it, with other code. */
 export function previousDeployment(history: DeploymentHistory): Deployment | undefined {
-  const i = history.deployments.findIndex((d) => d.id === history.active);
+  const i = history.items.findIndex((d) => d.id === history.active);
   if (i < 0) return undefined;
-  const current = history.deployments[i]!;
-  return history.deployments.slice(i + 1).find((d) => d.status === "superseded" && d.digest !== current.digest);
+  const current = history.items[i]!;
+  return history.items.slice(i + 1).find((d) => d.status === "superseded" && d.digest !== current.digest);
 }
 
 /** "; served n requests, m failed" for a deployment that had a canary. */
@@ -80,9 +80,9 @@ export function canaryCounts(d: Deployment): string {
 }
 
 export function formatDeployments(history: DeploymentHistory): string {
-  if (!history.deployments.length) return "no deployments";
+  if (!history.items.length) return "no deployments";
   const rows = [["", "ID", "VERSION", "SCHEMA", "STATUS", "CREATED", "ERROR"]];
-  for (const d of history.deployments) {
+  for (const d of history.items) {
     const status = d.status === "canary" && d.canary ? "canary " + d.canary.percent + "% (" + d.canary.served + "/" + d.canary.requests + ", " + d.canary.failed + " failed)" : d.status;
     rows.push([d.id === history.active ? "*" : "", d.id, d.version, String(d.schemaVersion), status, time(d.createdAt), d.error ? d.error.code + " " + d.error.message : ""]);
   }

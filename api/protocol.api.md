@@ -354,10 +354,9 @@ export interface DeploymentCheck {
     error?: string;
 }
 
-export interface DeploymentHistory {
+export type DeploymentHistory = Page<Deployment> & {
     active: string | null;
-    deployments: Deployment[];
-}
+};
 
 export type DeploymentStatus = "pending" | "migrating" | "checking" | "canary" | "activating" | "active" | "superseded" | "failed";
 

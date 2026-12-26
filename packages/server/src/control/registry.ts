@@ -19,6 +19,7 @@ import {
   type CanaryState,
   type Deployment,
   type DeploymentCheck,
+  type DeploymentHistory,
   type DeploymentStatus,
   type ErrorCode,
   type RootstockManifest,
@@ -31,7 +32,7 @@ import type { PlatformEnv } from "../env.js";
 import type { AppLimitSettings, StoredAppRateLimits } from "../ratelimit.js";
 import { createInfra } from "../infra/index.js";
 import { cooldownMs, type BreakerPolicy } from "./breaker.js";
-import { withOccurredAt } from "../legacy.js";
+import { currentCode, withLegacyCanary, withOccurredAt, withSuspendedAt } from "../legacy.js";
 
 /** Audit entries kept per tenant, and for how long. */
 export const AUDIT_MAX_ENTRIES = 100_000;
@@ -376,13 +377,13 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return row ? toDeployment(row) : null;
   }
 
-  deployments(appId: string, limit = 50): { active: string | null; deployments: Deployment[] } {
+  deployments(appId: string, limit = 50): DeploymentHistory {
     const active = (this.sql.exec<Row>("SELECT active FROM apps WHERE app_id = ?", appId).toArray()[0]?.active as string | null | undefined) ?? null;
-    const deployments = this.sql
+    const items = this.sql
       .exec<Row>("SELECT * FROM deployments WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", appId, limit)
       .toArray()
       .map(toDeployment);
-    return { active, deployments };
+    return { items, active };
   }
 
   /**
@@ -1059,10 +1060,8 @@ function toPackage(row: Row): StoredPackage {
   return { digest: row.digest as string, manifest: JSON.parse(row.manifest as string) as RootstockManifest, size: row.size as number, createdAt: row.created_at as number };
 }
 
-/** A canary as stored; those written before 0.2.0 have minutes and deadline. */
 function canaryOf(row: Row): CanaryState {
-  const { minutes, deadline, ...state } = JSON.parse(row.canary as string) as CanaryState & { minutes?: number; deadline?: number };
-  return { ...state, durationMinutes: state.durationMinutes ?? minutes!, deadlineAt: state.deadlineAt ?? deadline! };
+  return withLegacyCanary(JSON.parse(row.canary as string) as CanaryState);
 }
 
 function toStrike(row: Row): Strike {
@@ -1084,7 +1083,10 @@ function toDeployment(row: Row): Deployment {
     createdAt: row.created_at as number,
   };
   if (row.activated_at != null) d.activatedAt = row.activated_at as number;
-  if (row.error != null) d.error = JSON.parse(row.error as string) as NonNullable<Deployment["error"]>;
+  if (row.error != null) {
+    const error = JSON.parse(row.error as string) as NonNullable<Deployment["error"]>;
+    d.error = { ...error, code: currentCode(error.code) };
+  }
   if (row.check_result != null) d.check = JSON.parse(row.check_result as string) as DeploymentCheck;
   if (row.canary != null) d.canary = canaryOf(row);
   if (row.restored_before != null) d.restoredBefore = row.restored_before as string;

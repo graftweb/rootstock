@@ -271,7 +271,7 @@ describe("data lifecycle on workerd", () => {
     expect(after.status).not.toBe(200);
     expect(((await (await c.admin("/v1/apps/com.beta.app/data")).json()) as { installed?: boolean }).installed).not.toBe(true);
     await eventually(
-      async () => ((await (await c.admin("/v1/apps/com.beta.app/deployments")).json()) as { deployments: unknown[] }).deployments.length,
+      async () => ((await (await c.admin("/v1/apps/com.beta.app/deployments")).json()) as { items: unknown[] }).items.length,
       (n) => n === 0,
     );
     expect(await eventually(() => files(join(server.dir, "blobs", "c", "beta")), (f) => f.length === 0)).toEqual([]);

@@ -453,9 +453,9 @@ describe("gateway, control and runtime on workerd", () => {
     expect(back.status).toBe(201);
     expect(await (await asHost("/acme/com.acme.hello/x")).text()).toBe("v1.0.0 /x");
 
-    const history = (await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string; deployments: { id: string; status: string }[] };
-    expect(history.deployments.map((d) => d.status)).toEqual(["active", "superseded", "superseded"]);
-    expect(history.active).toBe(history.deployments[0]!.id);
+    const history = (await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string; items: { id: string; status: string }[] };
+    expect(history.items.map((d) => d.status)).toEqual(["active", "superseded", "superseded"]);
+    expect(history.active).toBe(history.items[0]!.id);
   });
 
   it("describes the active deployment", async () => {
@@ -509,8 +509,8 @@ describe("gateway, control and runtime on workerd", () => {
     const failed = await admin("/v1/apps/com.acme.db/deployments", { method: "POST", body: JSON.stringify({ digest: d2 }) });
     expect(failed.status).toBe(422);
     expect(((await failed.json()) as { error: { code: string } }).error.code).toBe("E_MIGRATION_FAILED");
-    const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { deployments: { status: string; digest: string }[] };
-    expect(history.deployments.map((d) => d.status)).toEqual(["failed", "active"]);
+    const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { items: { status: string; digest: string }[] };
+    expect(history.items.map((d) => d.status)).toEqual(["failed", "active"]);
   });
 
   it("refuses a deployment whose required secrets are not set, before migrating", async () => {
@@ -524,8 +524,8 @@ describe("gateway, control and runtime on workerd", () => {
     expect((await admin("/v1/apps/com.acme.secret/packages/" + digest, { method: "PUT", body: storedZip(files) })).status).toBe(201);
     const refused = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });
     expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("E_SECRET_MISSING");
-    const history = (await (await admin("/v1/apps/com.acme.secret/deployments")).json()) as { deployments: unknown[] };
-    expect(history.deployments).toEqual([]);
+    const history = (await (await admin("/v1/apps/com.acme.secret/deployments")).json()) as { items: unknown[] };
+    expect(history.items).toEqual([]);
     const put = await admin("/v1/apps/com.acme.secret/secrets/API_KEY", { method: "PUT", body: JSON.stringify({ value: "k" }) });
     expect(put.ok, await put.text()).toBe(true);
     const dep = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });
