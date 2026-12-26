@@ -10,3 +10,5 @@ export { CliError, formatIssues } from "./report.js";
 export type { Issue } from "./report.js";
 export { readZip, writeZip } from "./zip.js";
 export type { Files } from "./zip.js";
+export { generateTypes, writeTypes, TYPES_FILE } from "./types.js";
+export type { TypesOptions } from "./types.js";
