@@ -179,7 +179,8 @@ export function rootstockProxy(host: ProxyHost, options: RootstockProxyOptions):
         return await doFetch(url, init);
       } catch (e) {
         if (ctx.signal.aborted) throw new GraftError("E_ABORTED", "the call was aborted");
-        throw new GraftError("E_REMOTE", "the gateway is unreachable: " + ((e as Error)?.message ?? String(e)), { cause: e });
+        // In a browser a gateway on another origin fails the same way (it sends no CORS headers).
+        throw new GraftError("E_REMOTE", "the gateway is unreachable from the host page (the network, or a gateway on another origin: serve it under the page's own): " + ((e as Error)?.message ?? String(e)), { cause: e });
       }
     };
     let res = await send(false);
