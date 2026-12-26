@@ -15,6 +15,8 @@ import type { PrincipalKind } from "./principal.js";
  *   DELETE /v1/apps/{appId}                             uninstall (data kept for the retention period)
  *   GET    /v1/apps/{appId}/auth-requests               what the active version asks for, and the difference to the grant
  *   GET    /v1/apps/{appId}/describe                    scopes, version, optional API description
+ *   GET    /v1/apps/{appId}/suspension                  AppSuspension: whether the circuit breaker suspended the app, and its recent strikes
+ *   DELETE /v1/apps/{appId}/suspension                  resume a suspended app and forget its strikes
  *   PUT    /v1/apps/{appId}/grant                       If-Match: revision
  *   DELETE /v1/apps/{appId}/grant
  *   PUT    /v1/apps/{appId}/resources                   ResourceDecision[] (replaces all decisions)
@@ -49,6 +51,7 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/tenants/{tenantId}                       TenantRegistration; creates or replaces
  *   GET    /v1/tenants/{tenantId}
  *   DELETE /v1/tenants/{tenantId}
+ *   POST   /v1/tenants/{tenantId}/apps/{appId}/strikes  StrikeRequest → AppSuspension (the watchdog of rootstock serve reports restarts here)
  *
  * private_key_jwt: Authorization: Bearer <JWT signed with a key of the tenant's JWKS>, claims
  * iss = sub = tenantId, aud = the gateway URL, exp - iat ≤ 300, and a fresh jti.
@@ -297,6 +300,49 @@ export interface AuditEntry {
 export interface AuditPage {
   items: AuditEntry[];
   cursor?: string;
+}
+
+/**
+ * What counts against an app's circuit breaker: a request or event the platform stopped at its wall
+ * clock ("timeout"), a platform limit that stopped the worker ("limit": CPU, memory, subrequests),
+ * and a restart of the self-hosted process the watchdog attributed to the app ("restart").
+ */
+export type StrikeKind = "timeout" | "limit" | "restart";
+
+export interface Strike {
+  kind: StrikeKind;
+  /** Epoch milliseconds. */
+  at: number;
+  /** The deployment that was active. */
+  deployment: string;
+  requestId?: string;
+  cause?: string;
+}
+
+/** An app the circuit breaker took offline: answered with E_APP_SUSPENDED until it is redeployed or resumed. */
+export interface Suspension {
+  /** Epoch milliseconds. */
+  since: number;
+  /** The deployment that was suspended; a new deployment (or a rollback) ends the suspension. */
+  deployment: string;
+  /** The threshold that was reached: this many strikes of this kind within windowMs. */
+  reason: { kind: StrikeKind; strikes: number; windowMs: number };
+}
+
+/** GET /v1/apps/{appId}/suspension. */
+export interface AppSuspension {
+  appId: string;
+  suspended: Suspension | null;
+  /** The strikes inside the breaker's windows, oldest first. */
+  strikes: Strike[];
+}
+
+/** POST /v1/tenants/{tenantId}/apps/{appId}/strikes (operator). deployment defaults to the active one. */
+export interface StrikeRequest {
+  kind: StrikeKind;
+  deployment?: string;
+  requestId?: string;
+  cause?: string;
 }
 
 /** PUT /v1/apps/{appId}/grant: the fields the host decides; the rest is Rootstock's. */

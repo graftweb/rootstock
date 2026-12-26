@@ -48,6 +48,17 @@ export interface PlatformEnv {
   ROOTSTOCK_CLIENT_IP_HEADER?: string;
   /** Overrides of the rate limits, JSON: { "app": { "rate": 100, "burst": 200 }, … } (src/ratelimit.ts). */
   ROOTSTOCK_RATE_LIMITS?: string;
+  /**
+   * Overrides of the circuit breaker's policy, JSON with any of strikes, windowSeconds, restarts,
+   * restartWindowSeconds (0 turns a group off). Default: 10 timeouts or limit errors within 5 minutes,
+   * or 2 attributed restarts within an hour.
+   */
+  ROOTSTOCK_BREAKER?: string;
+  /**
+   * "stdout": log a line when an app invocation starts and ends, so the watchdog of rootstock serve
+   * can tell which app held up a process it restarts. Set by the workerd config; not for Cloudflare.
+   */
+  ROOTSTOCK_INFLIGHT_LOG?: "stdout";
 }
 
 /**

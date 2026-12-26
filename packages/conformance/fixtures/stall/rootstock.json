@@ -1,0 +1,15 @@
+{
+  "rootstock": 1,
+  "id": "conformance.stall",
+  "version": "1.0.0",
+  "compatibilityDate": "2026-12-01",
+  "auth": {
+    "scopes": {
+      "stall.use": {
+        "principals": [
+          "user"
+        ]
+      }
+    }
+  }
+}

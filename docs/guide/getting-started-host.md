@@ -68,6 +68,8 @@ const d = await admin.deploy("com.example.notes", { digest });     // migrations
 
 `admin.deployments(appId)` (`{ active, deployments }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
 
+An app that keeps missing its wall clock or hitting platform limits (10 times within 5 minutes), or that a self-hosted server's watchdog blames for repeated restarts, is suspended: it answers 503 `E_APP_SUSPENDED` until the next deployment or rollback, or until `admin.resume(appId)`. `admin.suspension(appId)` shows whether it is suspended and the strikes that count.
+
 ## 5. Decide
 
 A manifest asks; the host decides. Nothing an app asks for works until the host records it.

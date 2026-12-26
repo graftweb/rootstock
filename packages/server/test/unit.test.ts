@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RootstockError } from "@graftweb/rootstock-protocol";
 import { readZip } from "../src/control/zip.js";
+import { BREAKER, breakerPolicy } from "../src/control/breaker.js";
 import { egressAllowed, isBlockedHost } from "../src/runtime/egress.js";
 import { workerdConfig } from "../src/workerd.js";
 import { LIMIT_ERROR } from "../src/runtime/wrapper.js";
@@ -89,5 +90,30 @@ describe("bodies and paths", () => {
   it("decodes path segments safely", () => {
     expect(safeDecode("com.acme%2Ex")).toBe("com.acme.x");
     expect(safeDecode("%E0%A4")).toBeUndefined();
+  });
+});
+
+describe("circuit breaker policy", () => {
+  it("defaults, and takes overrides in seconds", () => {
+    expect(breakerPolicy(undefined)).toEqual(BREAKER);
+    expect(breakerPolicy("")).toEqual(BREAKER);
+    expect(breakerPolicy('{"strikes":3,"windowSeconds":60}')).toEqual({ ...BREAKER, strikes: 3, windowMs: 60_000 });
+    expect(breakerPolicy('{"restarts":0,"restartWindowSeconds":1.5}')).toEqual({ ...BREAKER, restarts: 0, restartWindowMs: 1500 });
+  });
+
+  it("refuses what it does not understand", () => {
+    for (const bad of ["x", "[]", "null", '{"strike":3}', '{"strikes":-1}', '{"strikes":"3"}', '{"constructor":1}']) {
+      expect(() => breakerPolicy(bad), bad).toThrow(RootstockError);
+    }
+  });
+});
+
+describe("workerd config for the watchdog", () => {
+  it("passes the in-flight log and breaker settings as text bindings", () => {
+    const base = { port: 1, dataDir: "/d", url: "http://x", kek: "k", workerScript: "/w.js" };
+    expect(workerdConfig(base)).not.toContain("ROOTSTOCK_INFLIGHT_LOG");
+    const config = workerdConfig({ ...base, inflightLog: true, breaker: '{"strikes":3}' });
+    expect(config).toContain('(name = "ROOTSTOCK_INFLIGHT_LOG", text = "stdout")');
+    expect(config).toContain('(name = "ROOTSTOCK_BREAKER", text = "{\\"strikes\\":3}")');
   });
 });

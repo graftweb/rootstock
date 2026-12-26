@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { AuditActor, Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { AuditActor, Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv, WorkerCode } from "./env.js";
 
 export interface Target {
@@ -16,6 +16,8 @@ export interface Target {
 export interface Auth {
   /** An inbound request to an app: verify the token (or match a public path) and compute the effective principal. */
   authenticate(request: Request, target: Target, manifest: RootstockManifest): Promise<Principal>;
+  /** An operator API request: throws E_UNAUTHENTICATED unless it carries ROOTSTOCK_OPERATOR_KEY. */
+  operator(request: Request): void;
   /**
    * An admin API request: verify private_key_jwt or an admin key. Resolves to the tenant it acts
    * for and the credential used. Verified once per Request: calling it again returns the same.
@@ -51,6 +53,12 @@ export interface Control {
    * the isolate for about a second (the switch window); package content is cached by digest.
    */
   active(tenantId: string, appId: string): Promise<ActiveApp | undefined>;
+  /**
+   * The circuit breaker: count a timeout, a limit error or an attributed restart against the
+   * deployment that was active. Enough of them within the policy's window suspend the app until it
+   * is redeployed or resumed. Never throws: a strike that cannot be recorded is dropped.
+   */
+  strike(tenantId: string, appId: string, strike: { kind: StrikeKind; deployment: string; requestId?: string; cause?: string }): Promise<void>;
   /** Handle the deployment part of the admin API; undefined when the path is not control's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
 }
@@ -66,6 +74,8 @@ export interface ActiveApp {
   /** Loader modules by package path (JavaScript as text, JSON and WebAssembly as typed objects), without env and globalOutbound (the runtime adds them). */
   modules: WorkerCode["modules"];
   mainModule: string;
+  /** Set while the circuit breaker holds the app offline: the runtime refuses to run it (E_APP_SUSPENDED). */
+  suspended?: Suspension;
 }
 
 /** src/infra. It exports createInfra(env: PlatformEnv, deps?: InfraDeps): Infra. */

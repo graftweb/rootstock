@@ -27,7 +27,9 @@ A project has `rootstock.json`, a worker entry (`server/index.ts` by default) an
 - Every `--watchdog-interval` seconds (default 5) it requests `GET /` and `GET /.well-known/jwks.json` (which goes through a Durable Object). A request that takes longer than `--watchdog-timeout` seconds (default 5) or answers wrongly fails the round; after `--watchdog-failures` failed rounds in a row (default 3) workerd is stopped (SIGTERM, then SIGKILL after 2 s: a busy process ignores SIGTERM) and started again at once.
 - When workerd exits on its own it is started again after 1 s, doubling up to 30 s while it keeps exiting; the delay goes back to 1 s once it has run for 60 s. After 5 starts in a row that fail, the command gives up and exits with status 1.
 - `--no-watchdog` runs workerd without either.
-- Requests in flight when workerd is restarted fail; data is on disk and survives. Restarting does not stop the app that caused it: an app that loops on every request will cause a restart every time, so find it in the log and remove its deployment.
+- Requests in flight when workerd is restarted fail; data is on disk and survives.
+- **Attribution.** Under the watchdog the platform logs a line on workerd's stdout when an app invocation (a request, an App → App call, a scheduled or queue event) starts and when it ends; the watchdog reads them and passes every other stdout line on. A busy loop or an endless query stops the process before the end line of the invocation that caused it, and nothing can start after it, so when workerd stops answering or crashes (any signal but SIGTERM, SIGINT and SIGHUP, or a non-zero exit) the watchdog blames the most recently started invocation that never ended. Once the new process answers it reports the restart to the platform as a strike against that app (`POST /v1/tenants/{t}/apps/{a}/strikes` with the operator key).
+- **Circuit breaker.** An app blamed for 2 restarts within an hour is suspended: its requests, App → App calls and events get 503 `E_APP_SUSPENDED` and no longer reach its worker, so it cannot hold up the process again. Deploying it again (or rolling it back) clears the record; so does `DELETE /v1/apps/{id}/suspension` (`resume()` of the admin client) without a deployment. The same breaker suspends an app after 10 wall-clock timeouts or limit errors within 5 minutes, on Cloudflare too. `ROOTSTOCK_BREAKER` (JSON with any of `strikes`, `windowSeconds`, `restarts`, `restartWindowSeconds`; 0 turns a group off) changes the policy.
 
 Each event is one JSON line on stderr:
 
@@ -36,7 +38,8 @@ Each event is one JSON line on stderr:
 {"time":"2026-12-25T17:07:06.345Z","source":"rootstock-watchdog","event":"unresponsive","pid":20181,"failures":3}
 {"time":"2026-12-25T17:07:08.350Z","source":"rootstock-watchdog","event":"restarting","reason":"unresponsive","delayMs":0,"restarts":1}
 {"time":"2026-12-25T17:07:08.506Z","source":"rootstock-watchdog","event":"started","pid":20225,"restarts":1}
+{"time":"2026-12-25T17:07:08.507Z","source":"rootstock-watchdog","event":"attributed","pid":20181,"tenantId":"t1","appId":"com.acme.spin","deployment":"d0mj3k2x1ab12cd34","requestId":"6f0c…","kind":"request","runningMs":15012,"inflight":1}
 ```
 
-Events: `started`, `probe-failed`, `unresponsive`, `exited` (`code`, `signal`), `restarting` (`reason`: `unresponsive`, `exited` or `start-failed`; `delayMs`), `start-failed`, `gave-up`, `stopped`. In production, run `rootstock serve` itself under a service manager (systemd, a container restart policy) so a crash of the command is covered too.
+Events: `started`, `probe-failed`, `unresponsive`, `exited` (`code`, `signal`), `restarting` (`reason`: `unresponsive`, `exited` or `start-failed`; `delayMs`), `start-failed`, `gave-up`, `stopped`, `attributed` (the app blamed for a restart; `runningMs` since its invocation started, `inflight` how many invocations had not ended), `suspended` (the breaker took that app offline; `restarts` counted), `strike-failed` (the platform could not be told). In production, run `rootstock serve` itself under a service manager (systemd, a container restart policy) so a crash of the command is covered too.
 
