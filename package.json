@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present && npm rebuild --ignore-scripts @graftweb/rootstock-cli",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json && tsc -p packages/worker/tsconfig.json && tsc -p packages/conformance/tsconfig.json && tsc -p packages/conformance/tsconfig.node.json && tsc -p examples/e2e/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/server/tsconfig.json && tsc -p packages/cli/tsconfig.json && tsc -p packages/graft/tsconfig.json && tsc -p packages/host/tsconfig.json && tsc -p packages/worker/tsconfig.json && tsc -p packages/conformance/tsconfig.json && tsc -p packages/conformance/tsconfig.node.json && tsc -p examples/e2e/tsconfig.json && tsc -p examples/notes/tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run test:e2e -w examples",

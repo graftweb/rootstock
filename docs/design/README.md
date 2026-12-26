@@ -53,11 +53,11 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 包 | 路径 | 内容 |
 |---|---|---|
 | `@graftweb/rootstock-protocol` | `packages/protocol` | 清单、Principal、Grant/Consent、断言与令牌、绑定接口、管理 API 形状、错误码、名字。无运行时依赖 |
-| `@graftweb/rootstock` | `packages/worker` | App 作者用的 Worker SDK：`defineWorker`（`ctx.principal`、scheduled/queue 映射）、`requireScope`、类型 |
+| `@graftweb/rootstock` | `packages/worker` | App 作者用的 Worker SDK：`defineWorker`（`ctx.principal`、scheduled/queue 映射）、`requireScope`、`router`（路径参数、按路由的 scope/用户检查、404/405）、类型；`@graftweb/rootstock/testing`：Node 中的单元测试（内存版绑定，SQL 用 `node:sqlite`，迁移照 `rootstock.json` 执行；测试主体；队列投递与调度；`env.RS` 的替身） |
 | `@graftweb/rootstock-server` | `packages/server` | 平台 Worker：`src/gateway`（入口、路由、principal 注入）、`src/ratelimit.ts` 与 `RateLimitObject`（限流，网关、auth 与 App→App 调用共用）、`src/control`（包、部署、迁移编排、回滚、promote、注册表）、`src/auth`（租户、JWKS、令牌交换、Grant/Consent、有效权力）、`src/infra`（SQL/KV/Blob/Secrets/Queue/Cron 的入口与 DO，每队列一个 `QueueObject`）、`src/runtime`（`RuntimeAdapter`：Worker Loader、egress） |
 | `@graftweb/rootstock-host` | `packages/host` | Host 后端用：签用户断言、令牌交换客户端、管理 API 客户端（Node / Workers / Deno 通用，只用 WebCrypto 与 fetch） |
 | `@graftweb/rootstock-graft` | `packages/graft` | Graft 集成：Host 侧代理（azp 取自 `ctx.caller`）、App 侧 `backend(app).fetch`、describe 合并 |
-| `@graftweb/rootstock-cli` | `packages/cli` | `rootstock` 命令：`build`（.rootstock 包）、`check`、`dev`、`serve`（生成 workerd 配置并启动）、`deploy` |
+| `@graftweb/rootstock-cli` | `packages/cli` | `rootstock` 命令：`build`（.rootstock 包）、`check`、`types`、`dev`、`serve`（生成 workerd 配置并启动）、`deploy`、管理命令、`logs` |
 | — | `packages/conformance` | 一致性测试：同一组 fixture 在 workerd 与 Cloudflare 上跑 |
 
 ## 3. 内部约定
@@ -85,6 +85,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 |---|---|
 | `build [dir]` | esbuild 把入口打成单个 ESM 模块（`platform: neutral`，`conditions: workerd, worker, browser`，外部化 `cloudflare:*`，`compat: ["nodejs"]` 时也外部化 `node:*`，默认内联 source map），写到清单的 `main`；加上 `rootstock.json` 与迁移，打成确定性的 ZIP（按路径排序、固定时间戳），输出 `<dir>/.rootstock/<id>-<version>.rootstock` 并打印 digest |
 | `check [dir]` | 清单校验 + 构建 + 源码检查 + 迁移 lint。源码检查只看 App 自己的源文件（esbuild metafile 中不在 `node_modules` 下的输入）：`env.X`/`env["X"]` 的 X 不是清单的资源、secret、var 或 `RS` 时警告（运行时为 undefined）；`requireScope(…)`/`hasScope(…)` 参数中的字符串字面量不是 `auth.scopes` 声明的 scope（也不是 `*`）时报错（没有调用方能拥有它）；只认字面量，动态名字与解构不检查。迁移 lint：`DROP TABLE/VIEW/COLUMN`、`RENAME` 警告（expand/contract），事务语句报错（每个迁移本就是一个原子 batch）；`--against <包或源目录|active>`：已应用的迁移被修改、删除或在其后插入更小序号时报错；`active` 用与 deploy 相同的凭据经 `GET /v1/apps/{id}/packages/active` 下载线上活动部署的包来比较（`--app` 缺省为清单的 id）；`--strict` 把警告也当失败 |
+| `types [dir]` | 由清单生成 `<dir>/rootstock-env.d.ts`（`--out`）：`export interface Env`，每个资源一个成员（`SqlDatabase`/`KvStore`/`BlobStore`/`Queue`，共享资源注明名字与权限），secret 为 `string`（非 `required` 的可选），var 为 `string`。内容不变时不写文件。`dev` 每次部署前，若该文件存在就重新生成，且文件监视忽略它 |
 | `deploy [dir\|file]` | `PUT /v1/apps/{id}/packages/{digest}` → `POST /v1/apps/{id}/deployments`，轮询到 `active`/`failed`。`--app <id>--draft-<n>` 部署为草稿：包归属其清单所写的 App，所以 CLI 把包内清单的 `id` 改为草稿 id 再打包（digest 随之改变）；不是本 App 草稿的 id 直接报错。`--expect` 即 `expectedActive`。认证：静态 admin key（`Authorization: Bearer`），或 `--tenant` + `--private-key`（private_key_jwt） |
 | `deployments` | `GET /deployments?limit`（默认 20），新的在前，`*` 标出活动部署 |
 | `rollback` | `POST /rollback`；`--to` 缺省为当前活动部署之前活动过的那个（历史中比它旧、状态 `superseded`、digest 不同的最新一个）；`--allow-schema-mismatch` 即 `allowSchemaMismatch` |
