@@ -54,7 +54,8 @@
   "peerDependencies": {
     "@graftweb/rootstock-server": "^0.0.0",
     "workerd": "^1.20261223.1",
-    "vite": ">=5"
+    "vite": ">=5",
+    "wrangler": "^4.177.0"
   },
   "peerDependenciesMeta": {
     "@graftweb/rootstock-server": {
@@ -64,6 +65,9 @@
       "optional": true
     },
     "vite": {
+      "optional": true
+    },
+    "wrangler": {
       "optional": true
     }
   },

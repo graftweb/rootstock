@@ -12,3 +12,5 @@ export { readZip, writeZip } from "./zip.js";
 export type { Files } from "./zip.js";
 export { generateTypes, writeTypes, TYPES_FILE } from "./types.js";
 export type { TypesOptions } from "./types.js";
+export { deployCloudflare, serverPackageDir } from "./cloudflare.js";
+export type { CloudflareDeployOptions } from "./cloudflare.js";

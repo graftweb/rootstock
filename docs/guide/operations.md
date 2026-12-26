@@ -10,8 +10,8 @@ The same build runs in two ways ([design §1](../design/en/README.md)).
 
 **Cloudflare.** One Worker (`packages/server`) with its Durable Objects, an R2 bucket for blobs, the Analytics Engine
 dataset `rootstock_usage` and Workers Logs. It needs the Workers Paid plan (Worker Loader). Deploy it with
-`npm run deploy:cloudflare -w packages/server -- --url https://<gateway>`, plus `--domain` and `--app-origin` as needed
-(see [the server README](../../packages/server/README.md)). A staging deployment is a second Worker with its own name
+`npx rootstock deploy-cloudflare --url https://<gateway>` (with `@graftweb/rootstock-cli`, `@graftweb/rootstock-server`
+and `wrangler` installed), plus `--domain` and `--app-origin` as needed (see [the server README](../../packages/server/README.md)). A staging deployment is a second Worker with its own name
 and its own bucket (`--name`, `--bucket`). Never share a bucket between deployments.
 
 **Self-hosted.** One `rootstock serve` per data directory: a Node process that writes the workerd configuration
@@ -179,8 +179,8 @@ make sure every watchdog `attributed` event gets a look.
 2. Back up (self-hosted: a copy of the data directory). There is no downgrade: once a newer version has moved data,
    an older one does not find it.
 3. Upgrade. Self-hosted: stop, upgrade `@graftweb/rootstock-cli`, `@graftweb/rootstock-server` and `workerd`, then start
-   with the same data, URL and environment. On Cloudflare: `npm run deploy:cloudflare` from the release tag with the
-   same `--url`, `--name` and `--bucket`.
+   with the same data, URL and environment. On Cloudflare: upgrade `@graftweb/rootstock-cli` and `@graftweb/rootstock-server`,
+   then `rootstock deploy-cloudflare` with the same `--url`, `--name` and `--bucket`.
 4. Check: health, a request to an app, the logs for errors.
 
 **Rolling back the platform** means restoring the backup from step 2 with the previous version. On Cloudflare,

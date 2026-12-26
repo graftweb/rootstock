@@ -22,7 +22,7 @@ The moves are safe to interrupt: a crash or restart in the middle resumes where 
 
 ### Cloudflare
 
-Deploy the new version with `npm run deploy:cloudflare -w packages/server` from its tag, with the same `--url`, `--name` and bucket. 0.1.0's script had no `--bucket`: it used `bucket_name` from `wrangler.jsonc` (`rootstock-blobs` unless you changed it), so pass that name. The deploy adds the Durable Object classes `LogObject`, `RateLimitObject` and `QueueObject` (migrations `v2`–`v4`) and keeps the worker's secrets. The data moves as on workerd.
+Upgrade `@graftweb/rootstock-cli` and `@graftweb/rootstock-server`, then deploy with `npx rootstock deploy-cloudflare`, with the same `--url`, `--name` and bucket (from a checkout of the repository, `npm run deploy:cloudflare -w packages/server` at the release tag does the same). 0.1.0's script had no `--bucket`: it used `bucket_name` from `wrangler.jsonc` (`rootstock-blobs` unless you changed it), so pass that name. The deploy adds the Durable Object classes `LogObject`, `RateLimitObject` and `QueueObject` (migrations `v2`–`v4`) and keeps the worker's secrets. The data moves as on workerd.
 
 ### What behaves differently
 
