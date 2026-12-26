@@ -22,6 +22,9 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/apps/{appId}/describe                    scopes, version, optional API description
  *   GET    /v1/apps/{appId}/suspension                  AppSuspension: whether the circuit breaker suspended the app, and its recent strikes
  *   DELETE /v1/apps/{appId}/suspension                  resume a suspended app and forget its strikes
+ *   GET    /v1/apps/{appId}/rate-limits                 AppRateLimits
+ *   PUT    /v1/apps/{appId}/rate-limits                 AppRateLimitSettings (replaces the app's own limits; each ≤ the ceiling) → AppRateLimits
+ *   DELETE /v1/apps/{appId}/rate-limits                 back to the platform's limits → AppRateLimits
  *   PUT    /v1/apps/{appId}/grant                       If-Match: revision
  *   DELETE /v1/apps/{appId}/grant
  *   PUT    /v1/apps/{appId}/resources                   ResourceDecision[] (replaces all decisions)
@@ -67,6 +70,8 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/tenants/{tenantId}
  *   DELETE /v1/tenants/{tenantId}                       also deletes every app's data and the tenant's shared resources
  *   POST   /v1/tenants/{tenantId}/apps/{appId}/strikes  StrikeRequest → AppSuspension (the watchdog of rootstock serve reports restarts here)
+ *   PUT    /v1/tenants/{tenantId}/apps/{appId}/rate-limit-ceiling   AppRateLimitSettings: how far the tenant may raise the app's limits → AppRateLimits
+ *   DELETE /v1/tenants/{tenantId}/apps/{appId}/rate-limit-ceiling   back to the platform's ceiling → AppRateLimits
  *
  * private_key_jwt: Authorization: Bearer <JWT signed with a key of the tenant's JWKS>, claims
  * iss = sub = tenantId, aud = the gateway URL, exp - iat ≤ 300, and a fresh jti.
@@ -599,6 +604,32 @@ export interface AppSuspension {
   suspended: Suspension | null;
   /** The strikes inside the breaker's windows, oldest first. */
   strikes: Strike[];
+}
+
+/** A token bucket: tokens added per second, and its size. */
+export interface RateLimit {
+  rate: number;
+  burst: number;
+}
+
+/**
+ * The rate limits an app's administrator can set: every request to the app (app), its requests
+ * without credentials (anonymous), one caller's share (caller: a user, an app or an address) and
+ * one address's share on its public paths (anonymousCaller).
+ */
+export type AppRateLimitName = "app" | "anonymous" | "caller" | "anonymousCaller";
+
+export type AppRateLimitSettings = Partial<Record<AppRateLimitName, RateLimit>>;
+
+/** GET /v1/apps/{appId}/rate-limits. */
+export interface AppRateLimits {
+  appId: string;
+  /** What applies: the app's own limits where it has them, the platform's otherwise. */
+  limits: Record<AppRateLimitName, RateLimit>;
+  /** The app's own limits (PUT /rate-limits). */
+  overrides: AppRateLimitSettings;
+  /** The most the app's own limits may be: the operator's for this app, or the platform's. */
+  ceiling: Record<AppRateLimitName, RateLimit>;
 }
 
 /** POST /v1/tenants/{tenantId}/apps/{appId}/strikes (operator). deployment defaults to the active one. */

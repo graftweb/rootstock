@@ -11,17 +11,12 @@
  *   request; their buckets share an app's capacity fairly, while the app's total is the bound. On
  *   workerd the platform runs in one isolate, so they are exact there too.
  */
-import { RootstockError, type Principal } from "@graftweb/rootstock-protocol";
+import { RootstockError, type AppRateLimitName, type AppRateLimits, type AppRateLimitSettings, type Principal, type RateLimit } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
 import { hasObjects, objectStub } from "./objects.js";
 import type { RateLimitObject } from "./ratelimit-object.js";
 
-export interface RateLimit {
-  /** Tokens added per second. */
-  rate: number;
-  /** Bucket size. */
-  burst: number;
-}
+export type { RateLimit } from "@graftweb/rootstock-protocol";
 
 export interface RateLimits {
   /** Every request to an app, whoever calls it. Global. */
@@ -60,12 +55,25 @@ const MESSAGES: Record<keyof RateLimits, string> = {
   failure: "too many failed authentications from this address",
 };
 
-let parsed: { text: string | undefined; limits: RateLimits } | undefined;
+/** The limits an app's administrator can set (PUT /v1/apps/{appId}/rate-limits), up to a ceiling. */
+export const APP_RATE_LIMITS: readonly AppRateLimitName[] = ["app", "anonymous", "caller", "anonymousCaller"];
 
-/** The limits, with the overrides of ROOTSTOCK_RATE_LIMITS (JSON: { "<name>": { rate, burst } }). */
-export function rateLimits(text: string | undefined): RateLimits {
-  if (parsed && parsed.text === text) return parsed.limits;
+/** An app's own limits and the operator's ceiling for it, as RegistryObject stores them. */
+export interface StoredAppRateLimits {
+  overrides?: AppRateLimitSettings;
+  ceiling?: AppRateLimitSettings;
+}
+
+let parsed: { text: string | undefined; limits: RateLimits; ceiling: Record<AppRateLimitName, RateLimit> } | undefined;
+
+/**
+ * ROOTSTOCK_RATE_LIMITS (JSON: { "<name>": { rate, burst }, "ceiling": { "<app limit>": { rate, burst } } }):
+ * the limits, and how far an app's administrator may raise the app's own (by default, to the limits themselves).
+ */
+function parseRateLimits(text: string | undefined): NonNullable<typeof parsed> {
+  if (parsed && parsed.text === text) return parsed;
   const limits = { ...DEFAULT_RATE_LIMITS };
+  let ceiling: AppRateLimitSettings = {};
   if (text !== undefined && text.trim() !== "") {
     let v: unknown;
     try {
@@ -75,20 +83,92 @@ export function rateLimits(text: string | undefined): RateLimits {
     }
     if (v === null || typeof v !== "object" || Array.isArray(v)) throw invalidLimits("it is not an object");
     for (const [name, limit] of Object.entries(v)) {
+      if (name === "ceiling") continue;
       if (!(name in DEFAULT_RATE_LIMITS)) throw invalidLimits("unknown limit " + name);
-      const { rate, burst } = (limit ?? {}) as Partial<RateLimit>;
-      if (typeof rate !== "number" || !(rate > 0) || !Number.isFinite(rate) || typeof burst !== "number" || !(burst >= 1) || !Number.isFinite(burst)) {
-        throw invalidLimits(name + " needs a positive rate and a burst of at least 1");
-      }
-      limits[name as keyof RateLimits] = { rate, burst };
+      const problem = checkLimit(limit);
+      if (problem) throw invalidLimits(name + " " + problem);
+      limits[name as keyof RateLimits] = limit as RateLimit;
+    }
+    if ("ceiling" in v) {
+      const c = appLimitSettings((v as { ceiling: unknown }).ceiling);
+      if (typeof c === "string") throw invalidLimits("ceiling: " + c);
+      ceiling = c;
     }
   }
-  parsed = { text, limits };
-  return limits;
+  const full = Object.fromEntries(APP_RATE_LIMITS.map((name) => [name, ceiling[name] ?? limits[name]])) as Record<AppRateLimitName, RateLimit>;
+  parsed = { text, limits, ceiling: full };
+  return parsed;
+}
+
+/** The limits, with the overrides of ROOTSTOCK_RATE_LIMITS. */
+export function rateLimits(text: string | undefined): RateLimits {
+  return parseRateLimits(text).limits;
+}
+
+function checkLimit(limit: unknown): string | undefined {
+  const { rate, burst } = (limit ?? {}) as Partial<RateLimit>;
+  if (typeof rate !== "number" || !(rate > 0) || !Number.isFinite(rate) || typeof burst !== "number" || !(burst >= 1) || !Number.isFinite(burst)) {
+    return "needs a positive rate and a burst of at least 1";
+  }
+  return undefined;
+}
+
+/** { "<app limit>": { rate, burst } }, or what is wrong with it. */
+function appLimitSettings(v: unknown): AppRateLimitSettings | string {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return "it must be an object of limits";
+  const out: AppRateLimitSettings = {};
+  for (const [name, limit] of Object.entries(v)) {
+    if (!APP_RATE_LIMITS.includes(name as AppRateLimitName)) return "unknown limit " + name + " (one of " + APP_RATE_LIMITS.join(", ") + ")";
+    const problem = checkLimit(limit);
+    if (problem) return name + " " + problem;
+    out[name as AppRateLimitName] = { rate: (limit as RateLimit).rate, burst: (limit as RateLimit).burst };
+  }
+  return out;
 }
 
 function invalidLimits(why: string): RootstockError {
   return new RootstockError("E_INTERNAL", "ROOTSTOCK_RATE_LIMITS is invalid: " + why);
+}
+
+/** A request body of app limits; E_INVALID_REQUEST when it is not one. */
+export function parseAppLimitSettings(v: unknown): AppRateLimitSettings {
+  const out = appLimitSettings(v);
+  if (typeof out === "string") throw new RootstockError("E_INVALID_REQUEST", out);
+  return out;
+}
+
+/** The app's ceiling: the operator's for it, else ROOTSTOCK_RATE_LIMITS's. */
+function ceilingOf(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, stored: StoredAppRateLimits | undefined): Record<AppRateLimitName, RateLimit> {
+  const platform = parseRateLimits(env.ROOTSTOCK_RATE_LIMITS).ceiling;
+  return Object.fromEntries(APP_RATE_LIMITS.map((name) => [name, stored?.ceiling?.[name] ?? platform[name]])) as Record<AppRateLimitName, RateLimit>;
+}
+
+const within = (limit: RateLimit, ceiling: RateLimit): RateLimit => ({ rate: Math.min(limit.rate, ceiling.rate), burst: Math.min(limit.burst, ceiling.burst) });
+
+/** What applies to an app: its own limits, never above its ceiling (which can have been lowered since), or the platform's. */
+export function appLimits(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, stored: StoredAppRateLimits | undefined): Record<AppRateLimitName, RateLimit> {
+  const limits = rateLimits(env.ROOTSTOCK_RATE_LIMITS);
+  const ceiling = ceilingOf(env, stored);
+  return Object.fromEntries(APP_RATE_LIMITS.map((name) => {
+    const own = stored?.overrides?.[name];
+    return [name, own ? within(own, ceiling[name]) : limits[name]];
+  })) as Record<AppRateLimitName, RateLimit>;
+}
+
+/** GET /v1/apps/{appId}/rate-limits. */
+export function describeAppLimits(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, appId: string, stored: StoredAppRateLimits | undefined): AppRateLimits {
+  return { appId, limits: appLimits(env, stored), overrides: stored?.overrides ?? {}, ceiling: ceilingOf(env, stored) };
+}
+
+/** An administrator's limits must stay within the app's ceiling: E_FORBIDDEN otherwise. */
+export function checkWithinCeiling(env: Pick<PlatformEnv, "ROOTSTOCK_RATE_LIMITS">, stored: StoredAppRateLimits | undefined, settings: AppRateLimitSettings): void {
+  const ceiling = ceilingOf(env, stored);
+  for (const name of APP_RATE_LIMITS) {
+    const limit = settings[name];
+    if (limit && (limit.rate > ceiling[name].rate || limit.burst > ceiling[name].burst)) {
+      throw new RootstockError("E_FORBIDDEN", name + " is above the ceiling the operator set for this app", { limit: name, ceiling: ceiling[name] });
+    }
+  }
 }
 
 export function rateLimited(limit: keyof RateLimits, waitMs: number): RootstockError {
@@ -177,7 +257,8 @@ export class Leases {
 
   /** Take one token of a global bucket; resolves to 0, or the wait in ms. */
   async take(source: LeaseSource | undefined, object: string, key: string, limit: RateLimit): Promise<number> {
-    const id = object + " " + key;
+    // A changed limit (an app's own) starts a new lease: tokens leased under the old one are not used.
+    const id = object + " " + key + " " + limit.rate + "/" + limit.burst;
     const now = this.now();
     const lease = this.map.get(id);
     if (lease && lease.blockedUntil > now) return lease.blockedUntil - now;
@@ -299,7 +380,7 @@ const leases = new Leases();
 
 export interface Limiter {
   /** A request to an app: its caller's bucket, then the app's totals. Throws E_RATE_LIMITED. */
-  app(tenantId: string, appId: string, principal: Pick<Principal, "kind" | "userId" | "appId">, address?: string): Promise<void>;
+  app(tenantId: string, appId: string, principal: Pick<Principal, "kind" | "userId" | "appId">, address?: string, own?: StoredAppRateLimits): Promise<void>;
   /** A token exchange of a tenant, once its assertion is verified. */
   token(tenantId: string): Promise<void>;
   /** An admin API request of a tenant, once its credentials are verified. */
@@ -315,22 +396,23 @@ export function createLimiter(env: Pick<PlatformEnv, "RATELIMIT" | "ROOTSTOCK_RA
   const source: LeaseSource | undefined = hasObjects(env, "RATELIMIT")
     ? { take: (object, key, limit, want) => objectStub<RateLimitObject>(env as PlatformEnv, "RATELIMIT", object).take(key, limit, want) }
     : undefined;
-  const total = async (object: string, name: keyof RateLimits) => {
-    const wait = await leases.take(source, object, name, limits[name]);
+  const total = async (object: string, name: keyof RateLimits, limit = limits[name]) => {
+    const wait = await leases.take(source, object, name, limit);
     if (wait > 0) throw rateLimited(name, wait);
   };
   return {
-    async app(tenantId, appId, principal, address) {
+    async app(tenantId, appId, principal, address, own) {
+      const l = own?.overrides ? appLimits(env, own) : limits;
       const anonymous = principal.kind === "anonymous";
       const caller = callerKey(principal, address);
       if (caller !== undefined) {
         const name = anonymous ? "anonymousCaller" : "caller";
-        const r = callers.take(tenantId + "/" + appId + " " + caller, limits[name]);
+        const r = callers.take(tenantId + "/" + appId + " " + caller, l[name]);
         if (!r.granted) throw rateLimited(name, r.waitMs);
       }
       const object = "app:" + tenantId + ":" + appId;
-      if (anonymous) await total(object, "anonymous");
-      await total(object, "app");
+      if (anonymous) await total(object, "anonymous", l.anonymous);
+      await total(object, "app", l.app);
     },
     token: (tenantId) => total("tenant:" + tenantId, "token"),
     admin: (tenantId) => total("tenant:" + tenantId, "admin"),

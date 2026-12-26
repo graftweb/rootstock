@@ -23,6 +23,7 @@ import {
   type AppDataPurge,
   type AppDataStatus,
   type AppDescription,
+  type AppRateLimitSettings,
   type AppSuspension,
   type CanaryOptions,
   type CanaryRequest,
@@ -43,6 +44,7 @@ import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { CanaryEnd, PackageChunk, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
+import { checkWithinCeiling, describeAppLimits, parseAppLimitSettings, type StoredAppRateLimits } from "../ratelimit.js";
 import { zipEntries } from "./zip.js";
 import { largeOp } from "../largeops.js";
 import { zipStream, type ZipEntry } from "../infra/zip.js";
@@ -151,11 +153,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     // A request goes to the canary with its share; the active deployment's suspension does not hold the canary back.
     if (options.split && p.canary && Math.random() * 100 < p.canary.percent) {
       const c = p.canary;
-      return { deployment: c.deployment, manifest: c.manifest, ...(await content(tenantId, c.deployment.digest, c.manifest)), canary: true };
+      return { deployment: c.deployment, manifest: c.manifest, ...(await content(tenantId, c.deployment.digest, c.manifest)), canary: true, ...(p.rateLimits ? { rateLimits: p.rateLimits } : {}) };
     }
     const { modules, mainModule } = await content(tenantId, p.deployment.digest, p.manifest);
     const app: ActiveApp = { deployment: p.deployment, manifest: p.manifest, modules, mainModule };
     if (p.suspended) app.suspended = p.suspended;
+    if (p.rateLimits) app.rateLimits = p.rateLimits;
     return app;
   }
 
@@ -217,7 +220,30 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return state;
   }
 
+  /** An app's own rate limits or its ceiling: replaced (or cleared with null), then all of them as they apply. */
+  async function setRateLimits(tenantId: string, appId: string, part: "overrides" | "ceiling", value: AppRateLimitSettings | null): Promise<Response> {
+    const reg = registry(tenantId);
+    if (part === "overrides" && value) {
+      const stored = (await reg.rateLimitSettings(appId)) as StoredAppRateLimits | null;
+      if (!stored) throw new RootstockError("E_NOT_FOUND", "the app was never deployed", { appId });
+      checkWithinCeiling(env, stored, value);
+    }
+    const next = (await reg.setRateLimitSettings(appId, part, value)) as StoredAppRateLimits | null;
+    if (!next) throw new RootstockError("E_NOT_FOUND", "the app was never deployed", { appId });
+    pointers.delete(tenantId + "/" + appId);
+    return Response.json(describeAppLimits(env, appId, next));
+  }
+
   async function handleOperator(request: Request, url: URL): Promise<Response | undefined> {
+    const c = /^\/v1\/tenants\/([^/]+)\/apps\/([^/]+)\/rate-limit-ceiling$/.exec(url.pathname);
+    if (c) {
+      const tenantId = safeDecode(c[1]!) ?? "";
+      const appId = safeDecode(c[2]!) ?? "";
+      if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid tenant or app id");
+      if (request.method === "PUT") return setRateLimits(tenantId, appId, "ceiling", parseAppLimitSettings(await json(request)));
+      if (request.method === "DELETE") return setRateLimits(tenantId, appId, "ceiling", null);
+      return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "PUT, DELETE" } });
+    }
     const m = /^\/v1\/tenants\/([^/]+)\/apps\/([^/]+)\/strikes$/.exec(url.pathname);
     if (!m) return undefined;
     if (request.method !== "POST") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "POST" } });
@@ -498,7 +524,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
-    const known = rest === "" || rest === "/data" || rest === "/import" || rest.startsWith("/import/") || rest === "/deployments" || rest === "/rollback" || rest === "/restore" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
+    const known = rest === "" || rest === "/data" || rest === "/import" || rest.startsWith("/import/") || rest === "/deployments" || rest === "/rollback" || rest === "/restore" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/rate-limits" || rest === "/canary" || rest.startsWith("/packages/");
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
@@ -525,6 +551,13 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       pointers.delete(tenantId + "/" + appId);
       return new Response(null, { status: 204 });
     }
+    if (route("/rate-limits", "GET")) {
+      const stored = (await registry(tenantId).rateLimitSettings(appId)) as StoredAppRateLimits | null;
+      if (!stored) throw new RootstockError("E_NOT_FOUND", "the app was never deployed", { appId });
+      return Response.json(describeAppLimits(env, appId, stored));
+    }
+    if (route("/rate-limits", "PUT")) return setRateLimits(tenantId, appId, "overrides", parseAppLimitSettings(await json(request)));
+    if (route("/rate-limits", "DELETE")) return setRateLimits(tenantId, appId, "overrides", null);
     if (rest === "/import" || rest.startsWith("/import/")) return importRoute(request, url, tenantId, appId, rest);
     if (route("/data", "GET")) return Response.json(unwrap((await registry(tenantId).dataStatus(appId)) as Result<AppDataStatus>));
     if (route("/data", "DELETE")) {
@@ -672,6 +705,7 @@ function allowFor(rest: string): string {
   if (rest === "/deployments") return "GET, POST";
   if (rest === "/describe") return "GET";
   if (rest === "/suspension") return "GET, DELETE";
+  if (rest === "/rate-limits") return "GET, PUT, DELETE";
   return "POST";
 }
 

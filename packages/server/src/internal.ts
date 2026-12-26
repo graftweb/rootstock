@@ -4,6 +4,7 @@
  */
 import type { AuditActor, Deployment, DeploymentCheck, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv, WorkerCode } from "./env.js";
+import type { StoredAppRateLimits } from "./ratelimit.js";
 
 export interface Target {
   tenantId: string;
@@ -104,6 +105,8 @@ export interface ActiveApp {
   suspended?: Suspension;
   /** The deployment is a running canary, not the active one: report each request's outcome with canaryOutcome. */
   canary?: true;
+  /** The app's own rate limits and their ceiling (PUT /v1/apps/{appId}/rate-limits), when it has any. */
+  rateLimits?: StoredAppRateLimits;
 }
 
 /** src/infra. It exports createInfra(env: PlatformEnv, deps?: InfraDeps): Infra. */

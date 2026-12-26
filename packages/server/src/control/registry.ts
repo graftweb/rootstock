@@ -11,6 +11,7 @@ import {
   RootstockError,
   type AppDataPurge,
   type AppDataStatus,
+  type AppRateLimitSettings,
   type AppSuspension,
   type AuditActor,
   type AuditEntry,
@@ -28,6 +29,7 @@ import {
   type UsageAlertRule,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import type { StoredAppRateLimits } from "../ratelimit.js";
 import { createInfra } from "../infra/index.js";
 import type { BreakerPolicy } from "./breaker.js";
 
@@ -113,6 +115,8 @@ export interface CanaryRoute {
 export interface Pointer {
   deployment: Deployment;
   manifest: RootstockManifest;
+  /** The app's own rate limits and its ceiling, when it has any. */
+  rateLimits?: StoredAppRateLimits;
   suspended?: Suspension;
   canary?: CanaryRoute;
 }
@@ -175,6 +179,8 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     for (const [name, type] of [["migrated_at", "INTEGER"], ["check_result", "TEXT"], ["canary", "TEXT"]] as const) {
       if (!columns.has(name)) this.sql.exec(`ALTER TABLE deployments ADD COLUMN ${name} ${type}`);
     }
+    const appColumns = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(apps)").toArray().map((c) => c.name));
+    if (!appColumns.has("rate_limits")) this.sql.exec("ALTER TABLE apps ADD COLUMN rate_limits TEXT");
     this.addColumn("deployments", "restored_before", "TEXT");
     this.addColumn("lifecycle", "restored_at", "INTEGER");
     this.addColumn("lifecycle", "restored_version", "INTEGER");
@@ -293,10 +299,11 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   /** The active deployment of an app, its manifest, its suspension if the circuit breaker took it offline, and its canary if one runs. */
   active(appId: string): Pointer | null {
     const row = this.sql
-      .exec<Row>("SELECT d.*, p.manifest FROM apps a JOIN deployments d ON d.id = a.active JOIN packages p ON p.digest = d.digest WHERE a.app_id = ?", appId)
+      .exec<Row>("SELECT d.*, p.manifest, a.rate_limits FROM apps a JOIN deployments d ON d.id = a.active JOIN packages p ON p.digest = d.digest WHERE a.app_id = ?", appId)
       .toArray()[0];
     if (!row) return null;
     const out: Pointer = { deployment: toDeployment(row), manifest: JSON.parse(row.manifest as string) as RootstockManifest };
+    if (row.rate_limits) out.rateLimits = JSON.parse(row.rate_limits as string) as StoredAppRateLimits;
     const suspended = this.suspended(appId);
     if (suspended) out.suspended = suspended;
     const canary = this.sql
@@ -307,6 +314,26 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       out.canary = { deployment, manifest: JSON.parse(canary.manifest as string) as RootstockManifest, percent: deployment.canary!.percent };
     }
     return out;
+  }
+
+  /** An app's own rate limits and ceiling; null when the app was never deployed. */
+  rateLimitSettings(appId: string): StoredAppRateLimits | null {
+    const row = this.sql.exec<Row>("SELECT rate_limits FROM apps WHERE app_id = ?", appId).toArray()[0];
+    if (!row) return null;
+    return row.rate_limits ? (JSON.parse(row.rate_limits as string) as StoredAppRateLimits) : {};
+  }
+
+  /** Replace the app's own limits or its ceiling (null clears it); null when the app was never deployed. */
+  setRateLimitSettings(appId: string, part: keyof StoredAppRateLimits, value: AppRateLimitSettings | null): StoredAppRateLimits | null {
+    return this.ctx.storage.transactionSync(() => {
+      const current = this.rateLimitSettings(appId);
+      if (!current) return null;
+      const next: StoredAppRateLimits = { ...current };
+      if (value && Object.keys(value).length) next[part] = value;
+      else delete next[part];
+      this.sql.exec("UPDATE apps SET rate_limits = ? WHERE app_id = ?", Object.keys(next).length ? JSON.stringify(next) : null, appId);
+      return next;
+    });
   }
 
   /** Every app the tenant ever deployed (an uninstalled app keeps its row). */
