@@ -84,7 +84,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 命令 | 行为 |
 |---|---|
 | `build [dir]` | esbuild 把入口打成单个 ESM 模块（`platform: neutral`，`conditions: workerd, worker, browser`，外部化 `cloudflare:*`，`compat: ["nodejs"]` 时也外部化 `node:*`，默认内联 source map），写到清单的 `main`；加上 `rootstock.json` 与迁移，打成确定性的 ZIP（按路径排序、固定时间戳），输出 `<dir>/.rootstock/<id>-<version>.rootstock` 并打印 digest |
-| `check [dir]` | 清单校验 + 构建 + 迁移 lint：`DROP TABLE/VIEW/COLUMN`、`RENAME` 警告（expand/contract），事务语句报错（每个迁移本就是一个原子 batch）；`--against <包或源目录>`：已应用的迁移被修改、删除或在其后插入更小序号时报错；`--strict` 把警告也当失败 |
+| `check [dir]` | 清单校验 + 构建 + 源码检查 + 迁移 lint。源码检查只看 App 自己的源文件（esbuild metafile 中不在 `node_modules` 下的输入）：`env.X`/`env["X"]` 的 X 不是清单的资源、secret、var 或 `RS` 时警告（运行时为 undefined）；`requireScope(…)`/`hasScope(…)` 参数中的字符串字面量不是 `auth.scopes` 声明的 scope（也不是 `*`）时报错（没有调用方能拥有它）；只认字面量，动态名字与解构不检查。迁移 lint：`DROP TABLE/VIEW/COLUMN`、`RENAME` 警告（expand/contract），事务语句报错（每个迁移本就是一个原子 batch）；`--against <包或源目录|active>`：已应用的迁移被修改、删除或在其后插入更小序号时报错；`active` 用与 deploy 相同的凭据经 `GET /v1/apps/{id}/packages/active` 下载线上活动部署的包来比较（`--app` 缺省为清单的 id）；`--strict` 把警告也当失败 |
 | `deploy [dir\|file]` | `PUT /v1/apps/{id}/packages/{digest}` → `POST /v1/apps/{id}/deployments`，轮询到 `active`/`failed`。`--app <id>--draft-<n>` 部署为草稿：包归属其清单所写的 App，所以 CLI 把包内清单的 `id` 改为草稿 id 再打包（digest 随之改变）；不是本 App 草稿的 id 直接报错。`--expect` 即 `expectedActive`。认证：静态 admin key（`Authorization: Bearer`），或 `--tenant` + `--private-key`（private_key_jwt） |
 | `deployments` | `GET /deployments?limit`（默认 20），新的在前，`*` 标出活动部署 |
 | `rollback` | `POST /rollback`；`--to` 缺省为当前活动部署之前活动过的那个（历史中比它旧、状态 `superseded`、digest 不同的最新一个）；`--allow-schema-mismatch` 即 `allowSchemaMismatch` |
@@ -156,6 +156,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - 部署 `POST /deployments { digest, expectedActive? }`：`infra.preflight`（清单的资源部分无效或超限 → `E_MANIFEST_INVALID`，必需 secret 未设置 → `E_SECRET_MISSING`；回滚与草稿 promote 同样经过，且在 dryRun 之前）→ `begin`（同一 App 有进行中的部署、或 `expectedActive` 不符 → `E_CONFLICT`；卡住超过 15 分钟的不再阻塞）→ 各 SQL 绑定的待执行迁移（infra，一个事务）→ `activate` 以 begin 时看到的指针做 CAS → `infra.activate`。迁移失败或 CAS 失败时部署记为 `failed`，指针不动。`schemaVersion` = 各 SQL 绑定迁移最大序号中的最大者。
 - 回滚 `POST /rollback { to, allowSchemaMismatch? }`：目标须曾经活动过；数据库的版本取任何激活过的部署的最大 `schemaVersion`（迁移只前进），目标更低时 `E_SCHEMA_MISMATCH`，除非显式允许。回滚产生一条新部署（同一 digest），不执行迁移。
 - promote `POST /v1/apps/{draftId}/promote`：草稿当前活动部署的 digest 部署到正式 App：先对正式库 dry-run 全部待执行迁移，再正式部署。包清单 `id` 为草稿 id 时也接受（仅 promote）。
+- 下载 `GET /v1/apps/{appId}/packages/{digest|active}`：存储的包重新打成 ZIP（按路径排序，时间戳为上传时间），`Rootstock-Package-Digest` 头给出 digest；`active` 为活动部署的包（无活动部署 `E_NO_DEPLOYMENT`）；不属于该 App（及其草稿）的包与不存在同样 `E_NOT_FOUND`。host 客户端 `getPackage(appId, digest | "active")`。
 - `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`；历史与包保留。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
 - `control.active` 在 isolate 内缓存指针 1 s（即切换窗口；本 isolate 部署后立即失效），包内容按 digest 永久缓存（≤ 64 个）。
 

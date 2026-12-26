@@ -45,6 +45,8 @@ export interface BuildResult {
   /** The written file, if any. */
   out?: string;
   issues: Issue[];
+  /** The app's own source files in the bundle, relative to dir (dependencies left out). */
+  sources: string[];
 }
 
 export async function readManifest(dir: string): Promise<{ manifest: RootstockManifest; issues: Issue[] }> {
@@ -80,6 +82,11 @@ export function findEntry(dir: string, entry?: string): string {
 }
 
 export async function bundle(dir: string, entry: string, manifest: RootstockManifest, opts: { minify?: boolean; sourcemap?: boolean } = {}): Promise<string> {
+  return (await bundleWithSources(dir, entry, manifest, opts)).code;
+}
+
+/** The bundle, and the app's own source files in it (relative to dir; dependencies left out). */
+async function bundleWithSources(dir: string, entry: string, manifest: RootstockManifest, opts: { minify?: boolean; sourcemap?: boolean }): Promise<{ code: string; sources: string[] }> {
   const esbuild = await import("esbuild");
   const nodejs = manifest.compat?.includes("nodejs") ?? false;
   try {
@@ -98,8 +105,10 @@ export async function bundle(dir: string, entry: string, manifest: RootstockMani
       sourcemap: opts.sourcemap === false ? false : "inline",
       logLevel: "silent",
       legalComments: "none",
+      metafile: true,
     });
-    return r.outputFiles[0]!.text;
+    const sources = Object.keys(r.metafile.inputs).filter((f) => !/(^|\/)node_modules\//.test(f) && !f.includes(":"));
+    return { code: r.outputFiles[0]!.text, sources };
   } catch (e) {
     const errors = (e as { errors?: { text: string; location?: { file: string; line: number; column: number } | null }[] }).errors ?? [];
     if (!errors.length) throw e;
@@ -131,7 +140,7 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   const dir = resolve(opts.dir ?? ".");
   const { manifest, issues } = await readManifest(dir);
   const entry = findEntry(dir, opts.entry);
-  const code = await bundle(dir, entry, manifest, opts);
+  const { code, sources } = await bundleWithSources(dir, entry, manifest, opts);
   const files: Files = new Map();
   files.set(MANIFEST_FILE, await readFile(join(dir, MANIFEST_FILE)));
   files.set(manifest.main ?? DEFAULT_MAIN, new TextEncoder().encode(code));
@@ -140,7 +149,7 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   for (const [p, c] of migrations.files) files.set(p, c);
   const digest = await packageDigest(files);
   const zip = writeZip(files);
-  const result: BuildResult = { manifest, files, digest, zip, issues };
+  const result: BuildResult = { manifest, files, digest, zip, issues, sources };
   if (opts.write !== false) {
     const out = resolve(opts.out ?? join(dir, ".rootstock", manifest.id + "-" + manifest.version + PACKAGE_EXTENSION));
     await mkdir(join(out, ".."), { recursive: true });

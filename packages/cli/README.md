@@ -3,7 +3,8 @@
 The `rootstock` command: build and check `.rootstock` packages, run Rootstock locally on workerd, and deploy.
 
 ```sh
-rootstock check                 # rootstock.json, the worker build, migration lint
+rootstock check                 # rootstock.json, the worker build, env names and scopes, migration lint
+rootstock check --against active  # …and the migrations of the active deployment are unchanged
 rootstock build                 # .rootstock/<id>-<version>.rootstock, prints the digest
 rootstock dev                   # local Rootstock + local host; redeploys on every change
 rootstock serve --port 8787     # Rootstock on workerd with a data directory

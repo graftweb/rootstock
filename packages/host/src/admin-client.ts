@@ -110,6 +110,11 @@ export function createAdminClient(options: AdminClientOptions) {
   const app = (id: string) => "/v1/apps/" + seg(id);
   return {
     // packages and deployments
+    /** A stored package as .rootstock bytes, by digest or "active" (the active deployment's), with its digest. */
+    async getPackage(appId: string, digest: string | "active"): Promise<{ digest: string; zip: Uint8Array }> {
+      const res = await call({ method: "GET", path: app(appId) + "/packages/" + seg(digest) });
+      return { digest: res.headers.get("rootstock-package-digest") ?? digest, zip: new Uint8Array(await res.arrayBuffer()) };
+    },
     putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
     deployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { packageDigest } from "@graftweb/rootstock-protocol";
-import { build, check, compareMigrations, lintMigration, readZip, writeZip } from "../src/index.js";
+import { build, check, compareMigrations, lintMigration, readZip, scanSource, writeZip } from "../src/index.js";
 
 async function project(files: Record<string, string>): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "rootstock-cli-"));
@@ -76,6 +76,36 @@ describe("check", () => {
     expect(r.issues).toEqual([expect.objectContaining({ severity: "error", where: "migrations/0001_init.sql" })]);
     const added = await project({ ...base, "migrations/0002_tags.sql": "CREATE TABLE tags (n TEXT);\n" });
     expect((await check({ dir: added, against: dir })).issues).toEqual([]);
+  });
+
+  it("checks env names and scopes against the manifest", () => {
+    const m = { ...JSON.parse(manifest({ secrets: [{ name: "API_KEY" }], vars: { MODE: "x" }, auth: { scopes: { "notes.read": {} } } })) };
+    const code = [
+      "export default { async fetch(req, env, ctx) {",
+      "  await env.DB.prepare('x').run(); env.RS.app('a'); env.API_KEY; env['MODE'];",
+      "  // env.COMMENTED is ignored, and so is /* env.BLOCK */",
+      "  const q = env.QUEUE; env?.QUEUE; env[\"KV\"];",
+      "  requireScope(ctx, \"notes.read\", \"notes.write\"); hasScope(ctx.principal, '*'); hasScope(ctx, 'admin');",
+      "  requireScope(ctx, dynamic);",
+      "} };",
+    ].join("\n");
+    expect(scanSource("server/index.ts", code, m)).toEqual([
+      { severity: "warning", where: "server/index.ts:4", message: expect.stringMatching(/^env\.QUEUE is not a resource, secret or var/) },
+      { severity: "warning", where: "server/index.ts:4", message: expect.stringMatching(/^env\.KV /) },
+      { severity: "error", where: "server/index.ts:5", message: expect.stringMatching(/^requireScope\("notes\.write"\): the scope is not declared/) },
+      { severity: "error", where: "server/index.ts:5", message: expect.stringMatching(/^hasScope\("admin"\)/) },
+    ]);
+  });
+
+  it("scans the app's own sources, not its dependencies", async () => {
+    const dir = await project({
+      ...base,
+      "server/index.ts": 'import { greet } from "./greet";\nimport { dep } from "dep";\nexport default { fetch: (r: Request, env: Record<string, string>) => new Response(greet(env.NAME) + dep) };\n',
+      "node_modules/dep/package.json": JSON.stringify({ name: "dep", main: "index.js" }),
+      "node_modules/dep/index.js": "export const dep = (globalThis.env || {}).OTHER;\n",
+    });
+    const r = await check({ dir });
+    expect(r.issues).toEqual([expect.objectContaining({ severity: "warning", where: "server/index.ts:3", message: expect.stringContaining("env.NAME") })]);
   });
 
   it("rejects a migration numbered before applied ones", () => {

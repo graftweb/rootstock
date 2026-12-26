@@ -8,6 +8,7 @@ import type { PrincipalKind } from "./principal.js";
  * with the tenant's key, or a static API key in development and single-tenant deployments.
  *
  *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent)
+ *   GET    /v1/apps/{appId}/packages/{digest|active}    download a stored package (Rootstock-Package-Digest)
  *   POST   /v1/apps/{appId}/deployments                 deploy a digest: migrate, then switch
  *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory, newest first (?limit, ≤ 200)
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
