@@ -36,9 +36,12 @@ App ids contain dots (`com.acme.notes`), which would turn one id into several la
 | Response `Set-Cookie` | removed | only `__Host-` cookies are kept |
 | `Content-Security-Policy: sandbox` | added | not added (the app's own CSP is kept) |
 | `X-Content-Type-Options: nosniff` | added | added |
-| Authentication | `Authorization: Bearer`, public paths | the same |
+| Authentication | `Authorization: Bearer`, public paths | the same, except CORS preflights (below) |
+| CORS | the gateway answers preflights; every answer gets `Access-Control-Allow-Origin: *`, no credentials | the app's own: its preflights reach it, and the gateway adds no CORS headers |
 
 Why only `__Host-` cookies: browsers accept a `__Host-` cookie only when it has `Secure` and `Path=/` and no `Domain`, so it belongs to exactly one host. Any other cookie could be set for the parent domain, by one app's page with `document.cookie` for example, and would then reach every other app. Rootstock itself never reads or sets cookies. A session the app keeps in a `__Host-` cookie is the app's own: it decides `SameSite` and protects its own forms against cross-site requests. Rootstock's tokens are still bearer tokens. A token is bound to one app (`aud: app:<id>`), and the gateway checks it against the app the host name names.
+
+A CORS preflight (an `OPTIONS` with `Access-Control-Request-Method` and no `Authorization`) carries no credentials, so the gateway hands it to the app as `kind: "anonymous"` with no scopes, without a public path grant. The app answers it with headers only: a preflight has no body and proves nothing about the caller. The request it announces then comes with its own credentials and is authenticated as usual. An app that allows credentialed requests (cookies) from another origin must check that origin itself.
 
 Every name under the domain is an app's. A name that is not the key of any app answers `E_NOT_FOUND`, and so does any other name there. Do not put the gateway's own URL (`ROOTSTOCK_URL`) under this domain. It stays the token issuer, unchanged.
 

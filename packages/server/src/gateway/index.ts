@@ -9,6 +9,11 @@
  * Rate limits (ratelimit.ts): per address for failed authentications, per tenant for the admin API
  * and token exchange, per caller and per app for apps.
  *
+ * CORS: app paths on the gateway's origin are open to every origin without credentials (they take a
+ * Bearer token, never a cookie): preflights are answered here, before anything else, and every answer
+ * carries Access-Control-Allow-Origin: *. The admin and operator API (/v1) send no CORS headers. On an
+ * app's own origin the app decides: its preflights reach it, as anonymous.
+ *
  * Every response carries Rootstock-Request-Id; every error is a RootstockError body.
  */
 import {
@@ -17,6 +22,7 @@ import {
   RootstockError,
   TENANT_ID_PATTERN,
   isAppId,
+  type Principal,
   type PrincipalKind,
 } from "@graftweb/rootstock-protocol";
 import { auditRequest, handleAudit } from "../audit.js";
@@ -26,7 +32,14 @@ import { appRequestUrl, invokeCounted } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
 import { clientAddress, createLimiter, type Limiter } from "../ratelimit.js";
-import { appCookies, appForHost, appOriginResponse } from "./origins.js";
+import { appCookies, appForHost, appOriginResponse, onAppOrigins } from "./origins.js";
+
+/** Methods a preflight allows on app paths. */
+export const CORS_METHODS = "GET, HEAD, POST, PUT, PATCH, DELETE";
+/** How long a browser may keep a preflight's answer, in seconds. */
+export const CORS_MAX_AGE = 600;
+/** A list of header names, as a preflight's Access-Control-Request-Headers carries it. */
+const HEADER_LIST = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+(\s*,\s*[!#$%&'*+.^_`|~0-9A-Za-z-]+)*$/;
 
 /** Largest request body the gateway forwards to an app. */
 export const MAX_REQUEST_BYTES = 100 << 20;
@@ -47,6 +60,8 @@ export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: Exec
   const requestId = crypto.randomUUID();
   const started = Date.now();
   const served: { app?: Served } = {};
+  const cors = corsApplies(env, request);
+  if (cors && request.method === "OPTIONS" && request.headers.has("access-control-request-method")) return preflight(request, requestId);
   let response: Response;
   try {
     response = await route(request, env, ctx, requestId, served);
@@ -57,6 +72,12 @@ export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: Exec
   }
   response = new Response(response.body, response);
   response.headers.set(REQUEST_ID_HEADER, requestId);
+  if (cors) {
+    // Whatever the app said: the gateway's origin is shared, and nothing on it uses credentials.
+    response.headers.set("Access-Control-Allow-Origin", "*");
+    response.headers.set("Access-Control-Expose-Headers", "*");
+    response.headers.delete("Access-Control-Allow-Credentials");
+  }
   const app = served.app;
   if (app) {
     const entry: NewLogEntry = { type: "request", at: started, requestId, deployment: app.deployment, method: request.method, path: app.path, status: response.status, wallMs: Date.now() - started };
@@ -65,6 +86,35 @@ export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: Exec
     app.observe.record(ctx, app.tenantId, app.appId, [entry]);
   }
   return response;
+}
+
+/** App paths on the gateway's origin: not the root, the admin API or the JWKS, nor any host under the app origins' domain. */
+function corsApplies(env: PlatformEnv, request: Request): boolean {
+  const url = new URL(request.url);
+  if (url.pathname === "/" || url.pathname === "/.well-known/jwks.json" || url.pathname.startsWith("/v1/")) return false;
+  try {
+    return !onAppOrigins(env, url.host);
+  } catch {
+    return false; // an invalid ROOTSTOCK_APP_ORIGIN: route() reports it
+  }
+}
+
+/**
+ * The answer to a CORS preflight on an app path, without authentication, rate limits or a log entry:
+ * a preflight carries no credentials, and the request it announces is checked like any other.
+ */
+function preflight(request: Request, requestId: string): Response {
+  const headers = new Headers({
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": CORS_METHODS,
+    "Access-Control-Max-Age": String(CORS_MAX_AGE),
+    Vary: "Access-Control-Request-Headers",
+    [REQUEST_ID_HEADER]: requestId,
+  });
+  // "*" does not cover Authorization: name the headers the request asks for.
+  const asked = request.headers.get("access-control-request-headers")?.trim();
+  if (asked && HEADER_LIST.test(asked)) headers.set("Access-Control-Allow-Headers", asked);
+  return new Response(null, { status: 204, headers });
 }
 
 function toError(e: unknown): RootstockError {
@@ -174,7 +224,11 @@ async function serveApp(
   const inbound = new Headers();
   for (const [name, value] of request.headers) if (!name.toLowerCase().startsWith(RESERVED_HEADER_PREFIX)) inbound.append(name, value);
   inbound.set(REQUEST_ID_HEADER, requestId);
-  const principal = await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
+  // On its own origin a CORS preflight is the app's to answer. It carries no credentials, so the app gets it as anonymous.
+  const preflight = to.origin && request.method === "OPTIONS" && request.headers.has("access-control-request-method") && !request.headers.has("authorization");
+  const principal: Principal = preflight
+    ? { tenantId, kind: "anonymous", scopes: [], requestId }
+    : await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
   log.principal = principal.kind;
   await limiter.app(tenantId, appId, principal, address);
 

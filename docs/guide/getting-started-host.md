@@ -146,6 +146,8 @@ rootstockProxy(host, {
 });
 ```
 
+The proxy runs in the host page and calls the gateway from the browser; app paths accept cross-origin calls without credentials (CORS), so the gateway need not share the page's origin.
+
 `azp` is the calling app as Graft's router saw it; the proxy never takes it from the app. A `scope` an app asks for may only narrow the token: pass it as `narrow`, never as the user's ceiling.
 
 Without Graft, give the front end a token the same way, with `via: "direct"` and the source app if you know it. Tokens last five minutes (`policy.accessTokenTtl`) and are valid for one app.

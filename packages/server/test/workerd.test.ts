@@ -98,10 +98,10 @@ async function pkg(version: string, extra: Record<string, string> = {}, more: Re
 }
 
 /** A request with its own Host header (fetch() cannot set it, and *.localhost does not resolve here). */
-function onHost(host: string, path: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+function onHost(host: string, path: string, headers: Record<string, string> = {}, method = "GET"): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
   const { port } = new URL(base);
   return new Promise((resolve, reject) => {
-    const req = httpRequest({ host: "127.0.0.1", port, path, headers: { ...headers, host: host + ":" + port } }, (res) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, method, headers: { ...headers, host: host + ":" + port } }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (c: string) => (body += c));
@@ -292,6 +292,48 @@ describe("gateway, control and runtime on workerd", () => {
     expect(call.status).toBe(200);
     const body = (await call.json()) as Record<string, any>;
     expect(body.principal).toMatchObject({ kind: "app", appId: "com.acme.hello", chain: ["com.acme.hello"] });
+  });
+
+  it("answers CORS preflights on app paths of the gateway's origin, and only there", async () => {
+    const ask = { origin: "https://host.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" };
+    for (const path of ["/acme/com.acme.hello/whoami", "/nobody/com.acme.none/x"]) {
+      const pre = await fetch(base + path, { method: "OPTIONS", headers: ask });
+      expect(pre.status, path).toBe(204);
+      expect(Object.fromEntries([...pre.headers].filter(([k]) => k.startsWith("access-control-")))).toEqual({
+        "access-control-allow-origin": "*",
+        "access-control-allow-methods": "GET, HEAD, POST, PUT, PATCH, DELETE",
+        "access-control-allow-headers": "authorization, content-type",
+        "access-control-max-age": "600",
+      });
+    }
+    // Answers, errors included, can be read from any origin; credentials are never allowed.
+    const ok = await asHost("/acme/com.acme.hello/whoami", { headers: { origin: "https://host.example" } });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get("access-control-allow-origin")).toBe("*");
+    expect(ok.headers.get("access-control-expose-headers")).toBe("*");
+    expect(ok.headers.get("access-control-allow-credentials")).toBeNull();
+    const refused = await fetch(base + "/acme/com.acme.hello/whoami", { headers: { origin: "https://host.example" } });
+    expect(refused.status).toBe(401);
+    expect(refused.headers.get("access-control-allow-origin")).toBe("*");
+    // Not the admin API, nor an app's own origin (the app decides there).
+    const v1 = await fetch(base + "/v1/apps/com.acme.hello/deployments", { method: "OPTIONS", headers: ask });
+    expect(v1.status).not.toBe(204);
+    expect(v1.headers.get("access-control-allow-origin")).toBeNull();
+    expect((await admin("/v1/apps/com.acme.hello/deployments")).headers.get("access-control-allow-origin")).toBeNull();
+    // On its own origin the app answers its preflights itself; they reach it as anonymous, without a grant for a public path.
+    const own = await onHost((await appOriginKey("acme", "com.acme.hello")) + ".localhost", "/whoami", ask, "OPTIONS");
+    expect(own.status).toBe(200);
+    expect(JSON.parse(own.body).principal).toMatchObject({ kind: "anonymous", scopes: [] });
+    expect(own.headers["access-control-allow-origin"]).toBeUndefined();
+    // Any other request without credentials still needs them there.
+    expect((await onHost((await appOriginKey("acme", "com.acme.hello")) + ".localhost", "/whoami", { origin: "https://host.example" }, "OPTIONS")).status).toBe(401);
+    // The gateway's own preflights are no requests of the app's: only those on its origin are in its log.
+    await new Promise((r) => setTimeout(r, 500));
+    const log = (await (await admin("/v1/apps/com.acme.hello/logs?type=request&limit=1000")).json()) as { items: { method: string; path: string }[] };
+    expect(log.items.filter((e) => e.method === "OPTIONS")).toEqual([
+      expect.objectContaining({ path: "/whoami", status: 200, principal: "anonymous" }),
+      expect.objectContaining({ path: "/whoami", status: 401 }),
+    ]);
   });
 
   it("serves an app on its own origin: every path, __Host- cookies, no sandbox", async () => {

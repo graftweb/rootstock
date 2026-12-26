@@ -127,6 +127,27 @@ describe("handler and principal", () => {
   });
 });
 
+describe("cors", () => {
+  const ask = { origin: "https://host.example", "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type" };
+
+  it("answers preflights on app paths without credentials, and lets any origin read the answers", async () => {
+    const pre = await fetch(appUrl(target.url, t.tenantId, MAIN, "/whoami"), { method: "OPTIONS", headers: ask });
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get("access-control-allow-origin")).toBe("*");
+    expect(pre.headers.get("access-control-allow-headers")).toBe("authorization, content-type");
+    expect(pre.headers.get("access-control-allow-methods")).toContain("POST");
+    const res = await t.call(MAIN, "/whoami", { headers: { origin: "https://host.example" } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe("*");
+    expect(res.headers.get("access-control-allow-credentials")).toBeNull();
+  });
+
+  it("sends no CORS headers on the admin API", async () => {
+    const pre = await fetch(target.url + "/v1/apps/" + MAIN + "/deployments", { method: "OPTIONS", headers: ask });
+    expect(pre.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
 describe("sql", () => {
   it("applies migrations and reads back writes", async () => {
     expect(await value(t.call(MAIN, "/sql/items", { method: "POST", body: JSON.stringify({ id: "a", name: "first" }) }))).toEqual({ id: "a", name: "first" });
