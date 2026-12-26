@@ -15,6 +15,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
@@ -22,6 +23,7 @@ import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
 import { admin, adminClient } from "./admin.js";
 import { deploy } from "./deploy.js";
+import { formatLogLine } from "./logs.js";
 import { CliError, formatIssues } from "./report.js";
 import { supervise, type Probe, type WatchdogOptions } from "./watchdog.js";
 
@@ -72,6 +74,8 @@ export interface ServeOptions {
   operatorKey?: string;
   /** Inherit workerd's output (default) or keep it quiet. */
   quiet?: boolean;
+  /** Each line workerd writes to stdout goes here instead (dev formats the log lines). */
+  onLine?: (line: string) => void;
 }
 
 export interface Running {
@@ -109,8 +113,9 @@ async function prepare(o: ServeOptions): Promise<Prepared> {
 }
 
 /** Spawn workerd and wait until GET / answers { rootstock: 1 }. */
-async function launch(p: Prepared, quiet: boolean | undefined): Promise<ChildProcess> {
-  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
+async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): Promise<ChildProcess> {
+  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: o.quiet ? "ignore" : ["ignore", o.onLine ? "pipe" : "inherit", "inherit"] });
+  if (o.onLine && child.stdout) createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", o.onLine);
   const exited = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 1)));
   const until = Date.now() + 15_000;
   for (;;) {
@@ -130,7 +135,7 @@ async function launch(p: Prepared, quiet: boolean | undefined): Promise<ChildPro
 /** One workerd process, without a watchdog (tests and tools that manage it themselves). */
 export async function startWorkerd(o: ServeOptions): Promise<Running> {
   const p = await prepare(o);
-  const child = await launch(p, o.quiet);
+  const child = await launch(p, o);
   return { url: o.url, operatorKey: p.operatorKey, child, stop: () => child.kill() };
 }
 
@@ -167,11 +172,11 @@ export interface SupervisedWorkerd {
 export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<WatchdogOptions> | false }): Promise<SupervisedWorkerd> {
   const p = await prepare(o);
   if (o.watchdog === false) {
-    const child = await launch(p, o.quiet);
+    const child = await launch(p, o);
     const done = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 0)));
     return { url: o.url, operatorKey: p.operatorKey, done, stop: async () => (child.kill(), done) };
   }
-  const sup = await supervise({ start: () => launch(p, o.quiet), probes: workerdProbes(p.local), options: o.watchdog ?? {} });
+  const sup = await supervise({ start: () => launch(p, o), probes: workerdProbes(p.local), options: o.watchdog ?? {} });
   return { url: o.url, operatorKey: p.operatorKey, done: sup.done, stop: () => sup.stop() };
 }
 
@@ -333,7 +338,10 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   }
   await mkdir(dataDir, { recursive: true });
   const adminKey = await persisted(join(dataDir, "admin-key"), () => "dev_" + randomBytes(24).toString("base64url"));
-  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey });
+  // The app's log lines, readable; the id of the app in dir is left out.
+  let appId: string | undefined;
+  const onLine = (line: string) => console.log(formatLogLine(line, appId));
+  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine });
   const stop = () => {
     void run.stop().then(() => process.exit(0));
   };
@@ -358,6 +366,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
     const started = Date.now();
     try {
       const { manifest } = await readManifest(dir);
+      appId = manifest.id;
       for (const [name, value] of Object.entries(await devSecrets(dir))) await admin("secret " + name, url, client.putSecret(manifest.id, name, value));
       const r = await deploy({ url, key: adminKey, tenant, source: dir, ...(v.entry ? { entry: v.entry } : {}) });
       await grantAll(client, url, manifest.id, Object.keys(manifest.resources ?? {}));
