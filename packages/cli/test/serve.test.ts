@@ -31,7 +31,7 @@ async function fakeGateway() {
     }
     const d = { id: "dep1", appId: "com.example.notes", digest: "x", version: "0.1.0", schemaVersion: 1, createdAt: 1 };
     if (req.method === "POST" && req.url!.endsWith("/deployments")) return json(202, { ...d, status: "migrating" });
-    if (req.method === "GET" && req.url!.endsWith("/deployments")) return json(200, [{ ...d, status: ++polls > 1 ? "active" : "activating" }]);
+    if (req.method === "GET" && req.url!.endsWith("/deployments")) return json(200, { active: polls > 0 ? d.id : null, deployments: [{ ...d, status: ++polls > 1 ? "active" : "activating" }] });
     if (req.url!.startsWith("/dev/com.example.notes/")) return json(200, { path: req.url, auth: req.headers.authorization, user: req.headers["x-dev-user"] ?? null, body: b.toString() });
     json(404, { error: { code: "E_NOT_FOUND", message: req.url } });
   });

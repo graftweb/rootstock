@@ -178,6 +178,10 @@ curl localhost:8788/apps/com.example.notes/notes -H 'x-dev-user: someone-else'
 
 `POST localhost:8788/token` with `{ "app": "com.example.notes", "azp": "com.example.notes", "sub": "u1" }` returns a token, for a host page under development.
 
+Rootstock refuses a deployment whose already-applied migration was edited (`E_MIGRATION_CHANGED`), in development too. Add a new migration instead, or, when the local data does not matter, restart with `rootstock dev notes --reset`: it deletes the local databases, KV and blobs before starting, and applies every migration from scratch.
+
+`rootstock dev` prints the environment the admin commands below need for the local tenant.
+
 ## 8. From the front end
 
 With Graft, the host proxies the call and vouches for the app; the app holds no credential and needs no `connect-src`:
@@ -200,3 +204,20 @@ npx rootstock deploy notes --url https://rs.example.com --key "$ROOTSTOCK_ADMIN_
 ```
 
 Or the host publishes it from its backend (`admin.putPackage`, `admin.deploy`). Until the host grants what `rootstock.json` asks for, those parts stay off: `GET /v1/apps/{id}/auth-requests` lists what is missing.
+
+## 10. Manage it
+
+These commands take the same `--url` and `--key` (or `--tenant` and `--private-key`) as `deploy`, or `ROOTSTOCK_URL`, `ROOTSTOCK_ADMIN_KEY`, `ROOTSTOCK_TENANT` and `ROOTSTOCK_PRIVATE_KEY`. The app is `--app <id>`, or the id in `./rootstock.json`. `--json` prints what the gateway answered.
+
+```sh
+npx rootstock deployments                  # newest first; * marks the active one
+npx rootstock rollback                     # back to the deployment active before this one; or --to <deployment>
+npx rootstock deploy . --app com.example.notes--draft-1   # a draft: an app of its own, with its own data and grant
+npx rootstock promote com.example.notes--draft-1          # the draft's package becomes the app's next deployment
+npx rootstock describe                     # version, scopes, public paths, API description
+npx rootstock secrets list                 # set or not, when, a fingerprint; never the value
+npx rootstock secrets set MAIL_KEY < mail-key.txt         # the value from stdin, or as the next argument
+npx rootstock grant show                   # the grant, and what the active version asks for that it lacks
+```
+
+A rollback switches code only: the database keeps its schema, so rolling back to code that expects an older one fails with `E_SCHEMA_MISMATCH` unless you pass `--allow-schema-mismatch`.

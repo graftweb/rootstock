@@ -5,11 +5,12 @@
  * dev    does the same with a local tenant, then builds and deploys the source directory on every change, grants
  *        it what it asks for, and runs a local host: POST /token signs a user assertion with the tenant's key
  *        and exchanges it for an access token; /apps/<appId>/<path> forwards a request with such a token.
+ *        --reset deletes the local data first, for when an applied migration was edited.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, watch } from "node:fs";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
@@ -19,7 +20,8 @@ import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
 import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
-import { admin, adminClient, deploy } from "./deploy.js";
+import { admin, adminClient } from "./admin.js";
+import { deploy } from "./deploy.js";
 import { CliError, formatIssues } from "./report.js";
 import { supervise, type Probe, type WatchdogOptions } from "./watchdog.js";
 
@@ -40,7 +42,7 @@ interface WorkerdOptions {
 interface ServerWorkerd {
   workerdConfig(opts: WorkerdOptions): string;
   /** Directories workerd needs to exist before it starts. */
-  workerdDirectories(opts: WorkerdOptions): string[];
+  workerdDirectories(opts: Pick<WorkerdOptions, "dataDir" | "blobDir">): string[];
 }
 
 async function importOptional<T>(specifier: string, what: string): Promise<T> {
@@ -293,6 +295,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       "watchdog-timeout": { type: "string", default: "5" },
       "watchdog-failures": { type: "string", default: "3" },
       "no-watchdog": { type: "boolean", default: false },
+      reset: { type: "boolean", default: false },
     },
   });
   const seconds = (name: string, value: string | undefined) => {
@@ -323,6 +326,11 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const tenant = v.tenant!;
   const hostPort = Number(v["host-port"]);
   const issuer = "http://localhost:" + hostPort;
+  if (v.reset) {
+    const server = await importOptional<ServerWorkerd>("@graftweb/rootstock-server/workerd", "rootstock dev");
+    for (const d of server.workerdDirectories({ dataDir })) await rm(d, { recursive: true, force: true });
+    console.error("rootstock dev: deleted the local data in " + (relative(process.cwd(), dataDir) || "."));
+  }
   await mkdir(dataDir, { recursive: true });
   const adminKey = await persisted(join(dataDir, "admin-key"), () => "dev_" + randomBytes(24).toString("base64url"));
   const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey });
@@ -357,11 +365,16 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       console.error("deployed " + manifest.id + "@" + manifest.version + " " + r.digest.slice(0, 12) + " in " + (Date.now() - started) + " ms");
       console.error("  " + local.url + "/apps/" + manifest.id + "/   (as " + v.user + ")");
     } catch (e) {
-      if (e instanceof CliError) console.error((e.issues.length ? formatIssues(e.issues) + "\n" : "") + "error: " + e.message + (e.hint ? "\n  hint: " + e.hint : ""));
-      else console.error(e);
+      if (e instanceof CliError) {
+        console.error((e.issues.length ? formatIssues(e.issues) + "\n" : "") + "error: " + e.message + (e.hint ? "\n  hint: " + e.hint : ""));
+        if (e.code === "E_MIGRATION_CHANGED") {
+          console.error("  The local database applied the migration before it was edited. Add a new migration instead, or restart with\n  rootstock dev --reset to delete the local data and apply every migration from scratch.");
+        }
+      } else console.error(e);
     }
   };
   console.error("rootstock dev: gateway " + url + "/" + tenant + "  local host " + local.url);
+  console.error("  admin commands: ROOTSTOCK_URL=" + url + " ROOTSTOCK_TENANT=" + tenant + " ROOTSTOCK_ADMIN_KEY=$(cat " + (relative(process.cwd(), join(dataDir, "admin-key")) || "admin-key") + ")");
   await deployOnce();
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<void> = Promise.resolve();

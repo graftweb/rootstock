@@ -8,7 +8,7 @@ import type { ScopeDeclaration } from "./manifest.js";
  *
  *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent)
  *   POST   /v1/apps/{appId}/deployments                 deploy a digest: migrate, then switch
- *   GET    /v1/apps/{appId}/deployments                 history; the active one is marked
+ *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory, newest first (?limit, ≤ 200)
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
  *   POST   /v1/apps/{draftId}/promote                   the draft's package becomes the next deployment of its app
  *   DELETE /v1/apps/{appId}                             uninstall (data kept for the retention period)
@@ -88,6 +88,13 @@ export interface Deployment {
   createdAt: number;
   activatedAt?: number;
   error?: { code: string; message: string };
+}
+
+/** GET /v1/apps/{appId}/deployments: the newest first. */
+export interface DeploymentHistory {
+  /** The active deployment's id, null when the app has none. */
+  active: string | null;
+  deployments: Deployment[];
 }
 
 export interface DeployRequest {

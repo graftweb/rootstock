@@ -8,11 +8,16 @@ rootstock build                 # .rootstock/<id>-<version>.rootstock, prints th
 rootstock dev                   # local Rootstock + local host; redeploys on every change
 rootstock serve --port 8787     # Rootstock on workerd with a data directory
 rootstock deploy --url https://rs.example.com --key $ROOTSTOCK_ADMIN_KEY
+rootstock deployments | rollback [--to <id>] | promote <draft> | describe
+rootstock secrets list | secrets set <NAME> [value]
+rootstock grant show
 ```
+
+The admin commands take `--url` and `--key` (or `--tenant` and `--private-key`), or `ROOTSTOCK_URL`, `ROOTSTOCK_ADMIN_KEY`, `ROOTSTOCK_TENANT` and `ROOTSTOCK_PRIVATE_KEY`; `--app <id>` defaults to the id in `./rootstock.json`. `rootstock help` lists every option.
 
 A project has `rootstock.json`, a worker entry (`server/index.ts` by default) and, for each SQL resource, a migrations directory of `NNNN_<name>.sql` files. See [docs/design](../../docs/design/README.md) §4–§5.
 
-`rootstock dev` prints the local host's address. `POST /token` with `{ "app": "<appId>", "azp"?: "<source app>", "sub"?: "<user>" }` returns an access token; `/apps/<appId>/<path>` forwards a request as the default user (`--user`, or the `x-dev-user` header; an empty header means anonymous).
+`rootstock dev` prints the local host's address. `POST /token` with `{ "app": "<appId>", "azp"?: "<source app>", "sub"?: "<user>" }` returns an access token; `/apps/<appId>/<path>` forwards a request as the default user (`--user`, or the `x-dev-user` header; an empty header means anonymous). `rootstock dev --reset` deletes the local data first, for when an applied migration was edited (`E_MIGRATION_CHANGED`).
 
 ## Watchdog
 

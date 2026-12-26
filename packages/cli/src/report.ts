@@ -12,6 +12,8 @@ export class CliError extends Error {
     message: string,
     readonly issues: Issue[] = [],
     readonly hint?: string,
+    /** The gateway's error code, when the error came from it. */
+    readonly code?: string,
   ) {
     super(message);
   }

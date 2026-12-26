@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import { ADMIN_OPTIONS, adminTarget } from "./admin.js";
 import { build } from "./build.js";
 import { check } from "./check.js";
 import { deploy } from "./deploy.js";
+import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
 import { CliError, formatIssues, type Issue } from "./report.js";
 
 const USAGE = `rootstock <command> [options]
@@ -26,6 +27,7 @@ Commands:
       --app <id>            Deploy as another app id, such as a draft "<id>--draft-1"
       --expect <id|none>    Deploy only if this deployment is still active
       --entry <file>
+${MANAGE_USAGE}
   serve                   Run Rootstock on workerd with a data directory
       --port <n>            Default 8787
       --host <addr>         Default 127.0.0.1
@@ -41,6 +43,7 @@ Commands:
       --user <id>           Default user of the local host, default dev-user
       --scope <scopes>      The user's ceiling, default *
       --data <dir>          Default <dir>/.rootstock/dev
+      --reset               Delete the local data first (databases, KV, blobs; keys are kept)
   help                    This text
 
 Every command accepts --json for machine-readable output.`;
@@ -61,6 +64,7 @@ async function main(argv: string[]): Promise<number> {
     const { runServer } = await import("./serve.js");
     return runServer(cmd, rest);
   }
+  if ((MANAGE_COMMANDS as readonly string[]).includes(cmd)) return runManage(cmd as ManageCommand, rest);
   const { values: v, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,
@@ -71,10 +75,7 @@ async function main(argv: string[]): Promise<number> {
       "no-sourcemap": { type: "boolean" },
       against: { type: "string" },
       strict: { type: "boolean" },
-      url: { type: "string" },
-      key: { type: "string" },
-      "private-key": { type: "string" },
-      tenant: { type: "string" },
+      ...ADMIN_OPTIONS,
       app: { type: "string" },
       expect: { type: "string" },
       json: { type: "boolean" },
@@ -100,18 +101,9 @@ async function main(argv: string[]): Promise<number> {
       return failed ? 1 : 0;
     }
     case "deploy": {
-      const url = v.url ?? process.env.ROOTSTOCK_URL;
-      const key = v.key ?? process.env.ROOTSTOCK_ADMIN_KEY;
-      const keyFile = v["private-key"] ?? process.env.ROOTSTOCK_PRIVATE_KEY;
-      const tenant = v.tenant ?? process.env.ROOTSTOCK_TENANT;
-      if (!url || !(key || keyFile)) {
-        throw new CliError("deploy needs the gateway URL and credentials", [], "Pass --url and --key (or --tenant and --private-key), or set ROOTSTOCK_URL and ROOTSTOCK_ADMIN_KEY.");
-      }
-      if (keyFile && !tenant) throw new CliError("--private-key needs --tenant (or ROOTSTOCK_TENANT)");
-      const creds = keyFile ? { privateJwk: JSON.parse(await readFile(keyFile, "utf8")) as JsonWebKey, tenant: tenant! } : { key: key!, ...(tenant ? { tenant } : {}) };
+      const target = await adminTarget(v, "deploy");
       const r = await deploy({
-        url,
-        ...creds,
+        ...target,
         source: dir,
         ...entry,
         ...(v.app ? { app: v.app } : {}),
