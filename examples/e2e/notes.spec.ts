@@ -58,3 +58,30 @@ test("each user sees only their own notes", async ({ page }) => {
   await expect(notes(page).locator("#list li", { hasText: text })).toHaveCount(1);
   await expect(notes(page).locator("#list li", { hasText: "bob's" })).toHaveCount(0);
 });
+
+test("an export streams: each line arrives as the backend writes it", async ({ page }, info) => {
+  const app = await open(page, "streamer-" + info.project.name);
+  for (let i = 1; i <= 4; i++) await add(app, "streamed " + i);
+  const pace = 400;
+  await app.locator("#pace").fill(String(pace));
+  await app.locator("#export").click();
+  await expect(app.locator("#transfer")).toHaveText(/^exported 4 notes in \d+ chunks$/, { timeout: 15_000 });
+  await expect(app.locator("#exported")).toContainText("streamed 4");
+  // Buffered somewhere on the way (gateway, host proxy, Graft), the chunks would all arrive at once.
+  const at = JSON.parse((await app.locator("#transfer").getAttribute("data-chunks")) ?? "[]") as number[];
+  expect(at.length).toBeGreaterThanOrEqual(4);
+  expect(at[at.length - 1]! - at[0]!).toBeGreaterThan(3 * pace * 0.75);
+});
+
+test("a large request body streams from the app to the backend", async ({ page }, info) => {
+  const app = await open(page, "importer-" + info.project.name);
+  const line = (i: number) => JSON.stringify({ text: "imported " + i + " " + "x".repeat(9_000) }) + "\n";
+  const count = 600;
+  const body = Buffer.from(Array.from({ length: count }, (_, i) => line(i + 1)).join(""));
+  expect(body.byteLength).toBeGreaterThan(5 << 20);
+  await app.locator("#import").setInputFiles({ name: "notes.ndjson", mimeType: "application/x-ndjson", buffer: body });
+  await expect(app.locator("#transfer")).toHaveText("imported " + count + " notes, " + body.byteLength + " bytes", { timeout: 30_000 });
+  await expect(app.locator("#error")).toHaveText("");
+  await expect(app.locator("#list li")).toHaveCount(100);
+  await expect(app.locator("#list li", { hasText: "imported " + count + " " })).toHaveCount(1);
+});

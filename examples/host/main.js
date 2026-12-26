@@ -27,7 +27,9 @@ rootstockProxy(host, {
   user: () => $("user").value,
 });
 
-// The app package, with @graftweb/rootstock-graft's app module added as /rootstock-graft/app.js.
+// The app package, with @graftweb/rootstock-graft's app side added as /rootstock-graft.js: one self-contained file,
+// so an app without a build step can ship it as is (an app built with a bundler imports
+// "@graftweb/rootstock-graft/app" instead).
 async function files(base, names) {
   const out = {};
   for (const [name, url] of Object.entries(names)) out[name] = new Uint8Array(await (await fetch(base + url)).arrayBuffer());
@@ -36,8 +38,7 @@ async function files(base, names) {
 const notes = await files("/", {
   "graft.json": "notes/graft.json",
   "index.html": "notes/index.html",
-  "rootstock-graft/app.js": "node_modules/@graftweb/rootstock-graft/dist/app.js",
-  "rootstock-graft/wire.js": "node_modules/@graftweb/rootstock-graft/dist/wire.js",
+  "rootstock-graft.js": "node_modules/@graftweb/rootstock-graft/dist/app.bundle.js",
 });
 await host.apps.install({ files: notes });
 // The app runs for one user at a time: on a change of user, start it again (tokens are cached per user).
