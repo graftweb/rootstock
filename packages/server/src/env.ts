@@ -83,6 +83,18 @@ export interface PlatformEnv {
    * a time per isolate (default 2; src/largeops.ts). The others wait their turn.
    */
   ROOTSTOCK_LARGE_OPS?: string;
+  /**
+   * rootstock serve split into processes: the Durable Object namespaces this process does not hold,
+   * JSON mapping each binding to the service binding of the process that does (objects.ts). Those
+   * namespace bindings are then absent from this env. Not for Cloudflare.
+   */
+  ROOTSTOCK_OBJECTS?: string;
+  /**
+   * rootstock serve split into processes, in the process holding APPSTATE: JSON list of the service
+   * bindings that deliver platform events into apps (each worker process's EventsEntrypoint).
+   * Without it, events go to this process's own EventsEntrypoint.
+   */
+  ROOTSTOCK_EVENTS?: string;
 }
 
 /**

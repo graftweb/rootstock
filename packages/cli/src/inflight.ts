@@ -2,7 +2,9 @@
  * Which app held up workerd. With ROOTSTOCK_INFLIGHT_LOG the platform writes a line to stdout when
  * an app invocation starts and another when it ends. A busy loop or an endless query stops the
  * process before the end line of the invocation that caused it, and no invocation can start after
- * it: the watchdog blames the most recently started one that never ended.
+ * it: the watchdog blames the most recently started one that never ended. When rootstock serve splits
+ * the platform into processes, the state processes write such lines for each call to an app's
+ * objects (its SQL database, say), without a deployment or request id.
  */
 import type { ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -15,7 +17,8 @@ export interface Invocation {
   id: string;
   tenantId: string;
   appId: string;
-  deployment: string;
+  /** Absent for calls to an app's objects: the active deployment is blamed. */
+  deployment?: string;
   requestId: string;
   /** "request", or the platform event ("scheduled", "queue"). */
   kind: string;
@@ -39,10 +42,18 @@ export class InflightTracker {
     }
     if (typeof o.id !== "string") return true;
     if (o.phase === "end") this.open.delete(o.id);
-    else if (o.phase === "start" && typeof o.tenantId === "string" && typeof o.appId === "string" && typeof o.deployment === "string") {
+    else if (o.phase === "start" && typeof o.tenantId === "string" && typeof o.appId === "string") {
       // Lost end lines must not grow the map without bound: forget the oldest.
       if (this.open.size >= this.max) this.open.delete(this.open.keys().next().value!);
-      this.open.set(o.id, { id: o.id, tenantId: o.tenantId, appId: o.appId, deployment: o.deployment, requestId: String(o.requestId ?? ""), kind: String(o.kind ?? "request"), startedAt: now });
+      this.open.set(o.id, {
+        id: o.id,
+        tenantId: o.tenantId,
+        appId: o.appId,
+        ...(typeof o.deployment === "string" ? { deployment: o.deployment } : {}),
+        requestId: String(o.requestId ?? ""),
+        kind: String(o.kind ?? "request"),
+        startedAt: now,
+      });
     }
     return true;
   }

@@ -3,6 +3,7 @@ import { RootstockError, type BlobConditional, type BlobMeta } from "@graftweb/r
 import type { PlatformEnv } from "../env.js";
 import { contentId, contentStore, newContentRef } from "./content.js";
 import { byteLength, checkKey } from "./names.js";
+import { kvObject } from "./objects.js";
 import { capture, unwrap, type Result } from "./result.js";
 import { shardName, shardOf } from "./shards.js";
 import { bookmark, restore } from "./pitr.js";
@@ -634,10 +635,9 @@ export class KvObject extends DurableObject<PlatformEnv> {
       const i = shardOf(key);
       byShard.set(i, [...(byShard.get(i) ?? []), key]);
     }
-    const kv = typedKv(this.env.KV);
     await Promise.all(
       [...byShard].map(async ([i, group]) => {
-        const shard = kv.get(kv.idFromName(shardName(name, i)));
+        const shard = kvObject(this.env, shardName(name, i));
         if (type === "kv") {
           const rows = group.flatMap((key) => {
             const row = this.sql.exec<{ value: ArrayBuffer | null; chunks: number; metadata: string | null; expiration: number | null }>("SELECT value, chunks, metadata, expiration FROM kv WHERE key = ?", key).toArray()[0];
@@ -707,9 +707,6 @@ export class KvObject extends DurableObject<PlatformEnv> {
   }
 }
 
-function typedKv(ns: DurableObjectNamespace): DurableObjectNamespace<KvObject> {
-  return ns as unknown as DurableObjectNamespace<KvObject>;
-}
 
 export interface BlobRow {
   key: string;

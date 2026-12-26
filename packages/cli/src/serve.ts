@@ -1,24 +1,25 @@
 /*
  * rootstock serve and rootstock dev: the platform worker on workerd, with a data directory.
  *
- * serve  starts workerd with the configuration @graftweb/rootstock-server generates.
+ * serve  starts workerd with the configuration @graftweb/rootstock-server generates: by default the platform split
+ *        into processes (control, sql, --workers N workers), each under its own watchdog; --single-process runs one.
  * dev    does the same with a local tenant, then builds and deploys the source directory on every change, grants
  *        it what it asks for, and runs a local host: POST /token signs a user assertion with the tenant's key
  *        and exchanges it for an access token; /apps/<appId>/<path> forwards a request with such a token.
- *        --reset deletes the local data first, for when an applied migration was edited.
+ *        --reset deletes the local data first, for when an applied migration was edited. One process unless --split.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, watch } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
-import { appOrigin, appUrl, parseAppOriginTemplate, type Permission } from "@graftweb/rootstock-protocol";
+import { appOrigin, appUrl, parseAppOriginTemplate, type AppSuspension, type Permission, type StrikeRequest } from "@graftweb/rootstock-protocol";
 import { scheduleBackups } from "./backup.js";
 import { readManifest } from "./build.js";
 import { admin, adminClient } from "./admin.js";
@@ -27,7 +28,7 @@ import { formatLogLine } from "./logs.js";
 import { trackInflight, type InflightTracker } from "./inflight.js";
 import { CliError, formatIssues } from "./report.js";
 import { TYPES_FILE, writeTypes } from "./types.js";
-import { logWatchdog, supervise, type Probe, type WatchdogEvent, type WatchdogHooks, type WatchdogOptions } from "./watchdog.js";
+import { logWatchdog, supervise, type Probe, type Supervised, type WatchdogEvent, type WatchdogHooks, type WatchdogOptions } from "./watchdog.js";
 
 /** @graftweb/rootstock-server/workerd */
 interface WorkerdOptions {
@@ -51,8 +52,18 @@ interface WorkerdOptions {
   appOrigin?: string;
   largeOps?: number;
 }
+interface WorkerdProcess {
+  name: string;
+  role: "control" | "sql" | "worker";
+  config: string;
+  port?: number;
+  health?: string;
+  sockets: string[];
+}
 interface ServerWorkerd {
   workerdConfig(opts: WorkerdOptions): string;
+  workerdTopology(opts: WorkerdOptions & { workers: number; runDir: string }): WorkerdProcess[];
+  topologySockets(runDir: string, workers: number): { state: Record<"control" | "sql", { calls: string; health: string }>; events: string[] };
   /** Directories workerd needs to exist before it starts. */
   workerdDirectories(opts: Pick<WorkerdOptions, "dataDir" | "blobDir">): string[];
 }
@@ -86,6 +97,15 @@ export interface ServeOptions {
   appOrigin?: string;
   /** ROOTSTOCK_RETENTION_DAYS. */
   retentionDays?: string;
+  /**
+   * Split the platform into processes: a control process (registry, auth, KV, app state, logs and
+   * rate-limit objects), an SQL process (apps' SQL databases) and `workers` worker processes (the
+   * gateway and app isolates) on ports port … port + workers - 1. Without it (and without
+   * workers), one process.
+   */
+  split?: boolean;
+  /** Worker processes when split. Default 1; more than 1 implies split. */
+  workers?: number;
   /** Inherit workerd's output (default) or keep it quiet. */
   quiet?: boolean;
   /** Each line workerd writes to stdout, except the platform's in-flight lines. Default: write it to stdout (unless quiet). */
@@ -95,27 +115,79 @@ export interface ServeOptions {
 export interface Running {
   url: string;
   operatorKey: string;
+  /** The process, or the first worker process when split. */
   child: ChildProcess;
+  /** Every process, by name ("workerd", or "control", "sql", "worker-0", …). */
+  children: Record<string, ChildProcess>;
   stop(): void;
 }
 
+/** One workerd process to start. */
 interface Prepared {
+  /** "workerd" in one process; else "control", "sql", "worker-0", … */
+  name: string;
   bin: string;
   configFile: string;
-  operatorKey: string;
-  /** Where the platform answers locally (the readiness and watchdog probes). */
-  local: string;
+  /** Unix sockets it listens on, deleted before it starts (a killed process leaves them behind). */
+  sockets: string[];
+  /** Whether it answers (readiness, after a start). */
+  ready(): Promise<boolean>;
+  /** The watchdog's probes. */
+  probes: Probe[];
   /** The platform logs app invocations on stdout (for the watchdog). */
   inflight: boolean;
 }
 
-async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
+interface Platform {
+  operatorKey: string;
+  /** Where the gateway answers locally: one URL, or one per worker process. */
+  locals: string[];
+  /** In start order. */
+  processes: Prepared[];
+}
+
+/** Unix socket paths longer than this do not fit in sockaddr_un on every system. */
+const MAX_SOCKET_PATH = 100;
+
+/** The directory of the processes' Unix sockets: <data>/run, or one under /tmp when that path is too long. */
+async function runDirectory(server: ServerWorkerd, dataDir: string, workers: number): Promise<string> {
+  const fits = (dir: string) => {
+    const s = server.topologySockets(dir, workers);
+    return [...Object.values(s.state).flatMap((p) => [p.calls, p.health]), ...s.events].every((p) => Buffer.byteLength(p) <= MAX_SOCKET_PATH);
+  };
+  let dir = join(dataDir, "run");
+  if (!fits(dir)) dir = join("/tmp", "rootstock-" + createHash("sha256").update(dataDir).digest("hex").slice(0, 16));
+  if (!fits(dir)) throw new CliError("the socket directory " + dir + " is too long", []);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  return dir;
+}
+
+/** GET a path over a Unix socket; resolves to the status. */
+function unixGet(socketPath: string, path: string, signal?: AbortSignal): Promise<number> {
+  return new Promise((ok, fail) => {
+    const req = httpRequest({ socketPath, path, method: "GET", ...(signal ? { signal } : {}) }, (res) => {
+      res.resume();
+      res.once("end", () => ok(res.statusCode ?? 0));
+      res.once("error", fail);
+    });
+    req.once("error", fail);
+    req.end();
+  });
+}
+
+const gatewayUp = async (local: string, signal?: AbortSignal) => {
+  const r = await fetch(local + "/", signal ? { signal } : {});
+  return ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1;
+};
+
+async function prepare(o: ServeOptions, inflight = false): Promise<Platform> {
   const server = await importOptional<ServerWorkerd>("@graftweb/rootstock-server/workerd", "rootstock serve");
   // createRequire rather than import.meta.resolve, which test runners that transform modules lack.
   const workerScript = createRequire(import.meta.url).resolve("@graftweb/rootstock-server/worker.js");
   // A CommonJS module: its exports object is the default export, and the binary's path is its default.
   const wd = await importOptional<{ default: string | { default: string } }>("workerd", "rootstock serve");
-  const workerdBin = typeof wd.default === "string" ? wd.default : wd.default.default;
+  const bin = typeof wd.default === "string" ? wd.default : wd.default.default;
   await mkdir(o.dataDir, { recursive: true });
   const kek = process.env.ROOTSTOCK_KEK ?? (await persisted(join(o.dataDir, "kek"), () => randomBytes(32).toString("base64")));
   const operatorKey = o.operatorKey ?? process.env.ROOTSTOCK_OPERATOR_KEY ?? (await persisted(join(o.dataDir, "operator-key"), () => "op_" + randomBytes(24).toString("base64url")));
@@ -143,17 +215,56 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
   if (process.env.ROOTSTOCK_LARGE_OPS) opts.largeOps = Number(process.env.ROOTSTOCK_LARGE_OPS);
   if (o.appOrigin) opts.appOrigin = o.appOrigin;
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
-  const configFile = join(dataDir, "workerd.capnp");
-  await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
   const h = o.host === "0.0.0.0" || o.host === "::" ? "127.0.0.1" : o.host.includes(":") ? "[" + o.host + "]" : o.host;
-  return { bin: workerdBin, configFile, operatorKey, local: "http://" + h + ":" + o.port, inflight };
+  const localAt = (port: number) => "http://" + h + ":" + port;
+  const workers = o.workers ?? 1;
+  if (!Number.isInteger(workers) || workers < 1) throw new CliError("--workers must be a positive integer", []);
+
+  if (!o.split && workers === 1) {
+    const configFile = join(dataDir, "workerd.capnp");
+    await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
+    const local = localAt(o.port);
+    return { operatorKey, locals: [local], processes: [{ name: "workerd", bin, configFile, sockets: [], ready: () => gatewayUp(local), probes: workerdProbes(local), inflight }] };
+  }
+
+  const runDir = await runDirectory(server, dataDir, workers);
+  const processes: Prepared[] = [];
+  const locals: string[] = [];
+  for (const p of server.workerdTopology({ ...opts, workers, runDir })) {
+    const configFile = join(dataDir, "workerd-" + p.name + ".capnp");
+    await writeFile(configFile, p.config, { mode: 0o600 });
+    const base = { name: p.name, bin, configFile, sockets: p.sockets, inflight };
+    if (p.role === "worker") {
+      const local = localAt(p.port!);
+      locals.push(local);
+      // Only the gateway's own answer: a worker must not be restarted because a state process is stuck.
+      processes.push({ ...base, ready: () => gatewayUp(local), probes: [gatewayProbe(local)] });
+    } else {
+      const health = p.health!;
+      processes.push({
+        ...base,
+        ready: async () => (await unixGet(health, "/health").catch(() => 0)) === 200,
+        probes: [
+          {
+            name: "GET /health (" + p.name + ")",
+            async run(signal) {
+              const status = await unixGet(health, "/health", signal);
+              if (status !== 200) throw new Error("status " + status);
+            },
+          },
+        ],
+      });
+    }
+  }
+  return { operatorKey, locals, processes };
 }
 
 /** What each workerd process had in flight, by process. */
 const trackers = new WeakMap<ChildProcess, InflightTracker>();
 
-/** Spawn workerd and wait until GET / answers { rootstock: 1 }. */
+/** Spawn workerd and wait until it answers. */
 async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): Promise<ChildProcess> {
+  for (const s of p.sockets) await rm(s, { force: true });
   // With the in-flight log or onLine, stdout is read here: the platform's in-flight lines are kept, the rest passed on.
   const read = p.inflight || o.onLine !== undefined;
   const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: ["ignore", read ? "pipe" : o.quiet ? "ignore" : "inherit", o.quiet ? "ignore" : "inherit"] });
@@ -164,44 +275,58 @@ async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): P
   const exited = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 1)));
   const until = Date.now() + 15_000;
   for (;;) {
-    const up = await fetch(p.local + "/").then(
-      async (r) => ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1,
-      () => false,
-    );
+    const up = await p.ready().catch(() => false);
     if (up) return child;
     if (child.exitCode !== null || Date.now() > until) {
       child.kill("SIGKILL");
-      throw new CliError("workerd did not start" + (child.exitCode !== null ? " (exit " + (await exited) + ")" : ""), [], "Its output is above; the configuration is " + p.configFile + ".");
+      const which = p.name === "workerd" ? "workerd" : "workerd (" + p.name + ")";
+      throw new CliError(which + " did not start" + (child.exitCode !== null ? " (exit " + (await exited) + ")" : ""), [], "Its output is above; the configuration is " + p.configFile + ".");
     }
     await new Promise((r) => setTimeout(r, 150));
   }
 }
 
-/** One workerd process, without a watchdog (tests and tools that manage it themselves). */
+/** The platform's processes in order, without a watchdog (tests and tools that manage them themselves). */
 export async function startWorkerd(o: ServeOptions): Promise<Running> {
-  const p = await prepare(o);
-  const child = await launch(p, o);
-  return { url: o.url, operatorKey: p.operatorKey, child, stop: () => child.kill() };
+  const plat = await prepare(o);
+  const children: Record<string, ChildProcess> = {};
+  const stop = () => {
+    for (const c of Object.values(children).reverse()) c.kill();
+  };
+  try {
+    for (const p of plat.processes) children[p.name] = await launch(p, o);
+  } catch (e) {
+    stop();
+    throw e;
+  }
+  const first = children.workerd ?? children["worker-0"]!;
+  return { url: o.url, operatorKey: plat.operatorKey, child: first, children, stop };
+}
+
+function gatewayProbe(local: string): Probe {
+  return {
+    name: "GET /",
+    async run(signal) {
+      if (!(await gatewayUp(local, signal))) throw new Error("not the gateway's answer");
+    },
+  };
 }
 
 /**
- * The watchdog's probes: the gateway's readiness answer, and the JWKS, which goes through a
- * Durable Object, so a process whose request thread or storage is stuck fails too.
+ * The watchdog's probes of one process: the gateway's readiness answer, and the JWKS, which goes
+ * through a Durable Object, so a process whose request thread or storage is stuck fails too.
  */
 export function workerdProbes(local: string): Probe[] {
-  const check = (path: string, ok: (r: Response) => Promise<boolean>): Probe => ({
-    name: "GET " + path,
-    async run(signal) {
-      const r = await fetch(local + path, { signal });
-      if (!(await ok(r))) throw new Error("status " + r.status);
-    },
-  });
   return [
-    check("/", async (r) => ((await r.json().catch(() => null)) as { rootstock?: number } | null)?.rootstock === 1),
-    check("/.well-known/jwks.json", async (r) => {
-      await r.arrayBuffer();
-      return r.ok;
-    }),
+    gatewayProbe(local),
+    {
+      name: "GET /.well-known/jwks.json",
+      async run(signal) {
+        const r = await fetch(local + "/.well-known/jwks.json", { signal });
+        await r.arrayBuffer();
+        if (!r.ok) throw new Error("status " + r.status);
+      },
+    },
   ];
 }
 
@@ -219,15 +344,32 @@ function crashed(code: number | null, signal: string | null): boolean {
   return code !== null && code !== 0;
 }
 
+/** The operator API's strike, through the first worker process that can be reached. */
+function striker(locals: string[], operatorKey: string): (tenantId: string, appId: string, request: StrikeRequest) => Promise<AppSuspension> {
+  const clients = locals.map((url) => createOperatorClient({ url, operatorKey }));
+  return async (tenantId, appId, request) => {
+    let failure: unknown;
+    for (const c of clients) {
+      try {
+        return await c.strike(tenantId, appId, request);
+      } catch (e) {
+        // An answer is final; only a process that cannot be reached passes the strike on.
+        if (e instanceof RootstockApiError) throw e;
+        failure = e;
+      }
+    }
+    throw failure;
+  };
+}
+
 /**
- * The watchdog's attribution: when workerd is replaced after it stopped answering or crashed, the
- * most recent app invocation that never ended is blamed. Once the next process answers, the
- * restart is reported to the platform as a strike against that app (operator API), whose circuit
- * breaker takes the app offline when it keeps causing restarts.
+ * The watchdog's attribution: when a process is replaced after it stopped answering or crashed, the
+ * most recent app invocation (or call to an app's objects) that never ended is blamed. Once the next
+ * process answers, the restart is reported to the platform as a strike against that app (operator
+ * API), whose circuit breaker takes the app offline when it keeps causing restarts.
  */
-function attribution(local: string, operatorKey: string, log: (event: WatchdogEvent) => void): WatchdogHooks {
+function attribution(strike: ReturnType<typeof striker>, log: (event: WatchdogEvent) => void): WatchdogHooks {
   let pending: { pid: number; tracker: InflightTracker; reason: string; at: number } | undefined;
-  const operator = createOperatorClient({ url: local, operatorKey });
   return {
     retiring(proc, why) {
       const tracker = trackers.get(proc);
@@ -241,9 +383,10 @@ function attribution(local: string, operatorKey: string, log: (event: WatchdogEv
       const suspect = p?.tracker.suspect();
       if (!p || !suspect) return;
       const runningMs = p.at - suspect.startedAt;
-      log({ event: "attributed", pid: p.pid, tenantId: suspect.tenantId, appId: suspect.appId, deployment: suspect.deployment, requestId: suspect.requestId, kind: suspect.kind, runningMs, inflight: p.tracker.inflight().length });
-      const cause = p.reason + " while " + (suspect.kind === "request" ? "a request" : "a " + suspect.kind + " event") + " had been running for " + Math.round(runningMs / 1000) + " s";
-      operator.strike(suspect.tenantId, suspect.appId, { kind: "restart", deployment: suspect.deployment, ...(suspect.requestId ? { requestId: suspect.requestId } : {}), cause }).then(
+      log({ event: "attributed", pid: p.pid, tenantId: suspect.tenantId, appId: suspect.appId, ...(suspect.deployment ? { deployment: suspect.deployment } : {}), requestId: suspect.requestId, kind: suspect.kind, runningMs, inflight: p.tracker.inflight().length });
+      const what = suspect.kind === "request" ? "a request" : suspect.kind.includes(".") ? "a call to its " + suspect.kind : "a " + suspect.kind + " event";
+      const cause = p.reason + " while " + what + " had been running for " + Math.round(runningMs / 1000) + " s";
+      strike(suspect.tenantId, suspect.appId, { kind: "restart", ...(suspect.deployment ? { deployment: suspect.deployment } : {}), ...(suspect.requestId ? { requestId: suspect.requestId } : {}), cause }).then(
         (state) => {
           if (state.suspended) log({ event: "suspended", tenantId: suspect.tenantId, appId: suspect.appId, deployment: state.suspended.deployment, restarts: state.strikes.filter((s) => s.kind === "restart").length });
         },
@@ -253,17 +396,39 @@ function attribution(local: string, operatorKey: string, log: (event: WatchdogEv
   };
 }
 
-/** workerd under the watchdog (rootstock serve and dev). `watchdog: false` only restarts nothing. */
+/**
+ * workerd under the watchdog (rootstock serve and dev), each process with its own: a stuck process
+ * is restarted alone. `watchdog: false` only restarts nothing.
+ */
 export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<WatchdogOptions> | false; log?: (event: WatchdogEvent) => void }): Promise<SupervisedWorkerd> {
-  const p = await prepare(o, o.watchdog !== false);
   if (o.watchdog === false) {
-    const child = await launch(p, o);
-    const done = new Promise<number>((r) => child.once("exit", (code) => r(code ?? 0)));
-    return { url: o.url, operatorKey: p.operatorKey, done, stop: async () => (child.kill(), done) };
+    const run = await startWorkerd(o);
+    const exits = Object.values(run.children).map((c) => new Promise<number>((r) => (c.exitCode !== null ? r(c.exitCode) : c.once("exit", (code) => r(code ?? 0)))));
+    const done = Promise.all(exits).then((codes) => Math.max(...codes));
+    return { url: o.url, operatorKey: run.operatorKey, done, stop: async () => (run.stop(), done) };
   }
+  const plat = await prepare(o, true);
   const log = o.log ?? logWatchdog;
-  const sup = await supervise({ start: () => launch(p, o), probes: workerdProbes(p.local), options: o.watchdog ?? {}, log, hooks: attribution(p.local, p.operatorKey, log) });
-  return { url: o.url, operatorKey: p.operatorKey, done: sup.done, stop: () => sup.stop() };
+  const strike = striker(plat.locals, plat.operatorKey);
+  const sups: Supervised[] = [];
+  const stopAll = async () => {
+    // Workers first: nothing reaches the state processes once they are gone.
+    const codes: number[] = [];
+    for (const s of [...sups].reverse()) codes.push(await s.stop());
+    return Math.max(0, ...codes);
+  };
+  try {
+    for (const p of plat.processes) {
+      const tagged = p.name === "workerd" ? log : (e: WatchdogEvent) => log({ ...e, process: p.name });
+      sups.push(await supervise({ start: () => launch(p, o), probes: p.probes, options: o.watchdog ?? {}, log: tagged, hooks: attribution(strike, tagged) }));
+    }
+  } catch (e) {
+    await stopAll();
+    throw e;
+  }
+  // When the watchdog gives up on one process, the platform stops.
+  const done = Promise.race(sups.map((s) => s.done)).then(async (code) => Math.max(code, await stopAll()));
+  return { url: o.url, operatorKey: plat.operatorKey, done, stop: async () => (await stopAll(), done) };
 }
 
 const json = (res: ServerResponse, status: number, body: unknown) => {
@@ -392,6 +557,9 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       "backup-dir": { type: "string" },
       "backup-every": { type: "string", default: "24" },
       "backup-keep": { type: "string", default: "7" },
+      workers: { type: "string" },
+      "single-process": { type: "boolean", default: false },
+      split: { type: "boolean", default: false },
     },
   });
   const origins = v["app-origin"] ?? process.env.ROOTSTOCK_APP_ORIGIN;
@@ -420,6 +588,12 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const dir = resolve(positionals[0] ?? ".");
   const dataDir = resolve(v.data ?? (cmd === "dev" ? join(dir, ".rootstock", "dev") : ".rootstock/data"));
   const url = v.url ?? process.env.ROOTSTOCK_URL ?? "http://localhost:" + port;
+  // serve splits the platform into processes unless told not to; dev runs one unless told to split.
+  if (v["single-process"] && (v.split || v.workers !== undefined)) throw new CliError("--single-process cannot be combined with --split or --workers", []);
+  const workers = v.workers === undefined ? 1 : Number(v.workers);
+  if (!Number.isInteger(workers) || workers < 1) throw new CliError("--workers must be a positive integer", []);
+  const split = cmd === "serve" ? !v["single-process"] : v.split || workers > 1;
+  const topology = { split, workers };
   const backups = v["backup-dir"]
     ? scheduleBackups({
         dataDir,
@@ -430,8 +604,9 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
     : undefined;
   if (cmd === "serve") {
     const adminKeys = process.env.ROOTSTOCK_ADMIN_KEYS;
-    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
-    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)") + (backups ? "  backups " + v["backup-dir"] : ""));
+    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...topology, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
+    const ports = workers > 1 ? "  workers on ports " + port + "–" + (port + workers - 1) : "";
+    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (split ? ports : "  (one process)") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)") + (backups ? "  backups " + v["backup-dir"] : ""));
     // Generated on the first run when not given: say where, since registering a tenant needs it.
     if (!process.env.ROOTSTOCK_OPERATOR_KEY) console.error("  operator key (registers tenants): " + relative(process.cwd(), join(dataDir, "operator-key")));
     const stop = () => {
@@ -456,7 +631,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   // The app's log lines, readable; the id of the app in dir is left out.
   let appId: string | undefined;
   const onLine = (line: string) => console.log(formatLogLine(line, appId));
-  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine, ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
+  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...topology, adminKeys: tenant + ":" + adminKey, onLine, ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
   const stop = () => {
     backups?.stop();
     void run.stop().then(() => process.exit(0));

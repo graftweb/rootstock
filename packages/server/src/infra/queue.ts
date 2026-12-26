@@ -1,8 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type DeadLetter, type PlatformEvent, type PlatformEventOutcome, type QueueInfo } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, EVENTS_ENTRYPOINT, OFFLINE_CODES, OFFLINE_RETRY_MS, type Events } from "../internal.js";
+import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, OFFLINE_CODES, OFFLINE_RETRY_MS } from "../internal.js";
 import { logObject } from "../observe/index.js";
+import { deliverEvent } from "./delivery.js";
 import { capture, type Result } from "./result.js";
 
 /*
@@ -385,21 +386,7 @@ export class QueueObject extends DurableObject<PlatformEnv> {
   private async deliver(event: PlatformEvent): Promise<PlatformEventOutcome> {
     const who = this.identity();
     if (!who) return { status: 0, error: "the queue has no identity yet" };
-    const events = (this.ctx.exports as unknown as Record<string, Events>)[EVENTS_ENTRYPOINT];
-    if (!events) return { status: 0, error: "the runtime has no events entrypoint" };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        events.deliver(who.tenantId, who.appId, event),
-        new Promise<PlatformEventOutcome>((resolve) => {
-          timer = setTimeout(() => resolve({ status: 0, error: "timeout" }), DELIVERY_TIMEOUT_MS);
-        }),
-      ]);
-    } catch (error) {
-      return { status: 0, error: error instanceof Error ? error.message : String(error) };
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
+    return deliverEvent(this.env, this.ctx, who.tenantId, who.appId, event, DELIVERY_TIMEOUT_MS);
   }
 
   /** The next time there may be work: a batch due now, a partial batch's wait, a later message, an expired lease. */

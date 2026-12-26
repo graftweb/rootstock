@@ -5,6 +5,7 @@
  */
 import { METRICS, RootstockError, type UsageAlertRule, type UsageAlerts, type UsageAlertsInput } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { objectStub } from "../objects.js";
 import type { RegistryObject, StoredUsageAlerts } from "../control/registry.js";
 import { openSecret, sealSecret } from "../infra/crypto.js";
 import { isBlockedHost } from "../runtime/egress.js";
@@ -20,8 +21,7 @@ export interface WebhookConfig {
 }
 
 function registry(env: PlatformEnv, tenantId: string): DurableObjectStub<RegistryObject> {
-  const ns = env.REGISTRY as unknown as DurableObjectNamespace<RegistryObject>;
-  return ns.get(ns.idFromName(tenantId));
+  return objectStub<RegistryObject>(env, "REGISTRY", tenantId);
 }
 
 const b64 = (bytes: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(bytes)));

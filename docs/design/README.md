@@ -6,7 +6,7 @@
 
 Rootstock 的平台部分（网关、控制面、基础设施服务、调度器）本身就是一组 Worker 与 Durable Object，用 `workerd` 与 Cloudflare 共同支持的能力写成。同一份构建产物：
 
-- **自部署**：一个 `workerd` 进程 + 一个数据目录。`rootstock serve` 生成 workerd 配置并启动它；`rootstock dev` 是同一路径的开发模式。
+- **自部署**：一个数据目录，`rootstock serve` 生成 workerd 配置并启动它：默认把平台拆成几个 `workerd` 进程（控制进程、SQL 进程、`--workers N` 个工作进程，见 §5），`--single-process` 为一个进程；`rootstock dev` 是同一路径的开发模式（默认一个进程）。
 - **Cloudflare**：同一组 Worker 用 wrangler 部署到 Cloudflare 账户。
 
 已在 workerd 1.20261223（单进程）与 Cloudflare（Workers Paid 账户，wrangler 4.177，2026-12）上用 `packages/conformance/probe` 验证的积木：
@@ -98,7 +98,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `grant show` | `GET /grant` 与 `GET /auth-requests`：当前授权，以及活动版本申请而授权缺少的部分（无活动部署时只显示授权） |
 | `logs` | `GET /logs`（§8.6）：先打印最新的 `--limit`（默认 50）条，每条一行（`--json` 为条目原样）；`--follow`/`-f` 之后每秒以上次的 `cursor` 为 `after` 取新条目，网络错误时提示并继续，Ctrl-C 结束；`--type`、`--request` 过滤 |
 | `metrics` | `GET /metrics`（§8.6）：`--since`（默认 `24h`）内每 `--step`（默认 `1h`）一行：请求、4xx、5xx、平均墙钟、事件、各绑定调用、egress 次数与字节，末行合计；`--json` 为 `MetricsSeries` 原样 |
-| `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600）。`--retention-days`（或 `ROOTSTOCK_RETENTION_DAYS`）设卸载后数据的保留期（§10.9）。workerd 在看门狗下运行（见下） |
+| `serve` | 用 `@graftweb/rootstock-server/workerd` 生成配置并启动 npm 包 `workerd` 的二进制：默认拆成多进程（`workerdTopology()`，每个进程一份 `<data>/workerd-<名字>.capnp`，见下「进程拆分」），`--single-process` 为一个进程（`workerdConfig()`，`<data>/workerd.capnp`）。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600）。`--retention-days`（或 `ROOTSTOCK_RETENTION_DAYS`）设卸载后数据的保留期（§10.9）。每个进程各在一个看门狗下运行（见下） |
 | `export` / `import <file>` | `GET /export` 写到 `--out`（默认 `<app>.rsdata.zip`）；`import` 按 §10.8 把导出送回一个已卸载或从未部署的 App（`src/data.ts`），之后照常 `deploy` |
 | `backup` | `--data` 的一致副本写到新目录 `--out`，workerd 运行时也可以：每个 DO 的 SQLite 文件（WAL 模式）用 `VACUUM INTO` 快照，然后复制 blob 内容与数据目录里的密钥文件（§10.10）。`serve --backup-dir <dir> [--backup-every <h>] [--backup-keep <n>]` 定期备份到 `<dir>/<时间>` 并只保留最新 n 份 |
 | `dev [dir]` | `serve` + 本地租户（默认 `dev`），启动时打印管理命令所需的 `ROOTSTOCK_URL`/`ROOTSTOCK_TENANT`/`ROOTSTOCK_ADMIN_KEY`：用 operator key 登记租户（issuer 为本地 Host 的地址，Ed25519 密钥存于数据目录），源目录变化时重建并部署；部署后把应用申请的权限与资源全部授予，`.dev.vars`（`KEY=VALUE`）写为 secrets。本地 Host（默认 `:8788`，仅监听回环地址）：`POST /token` 签断言并换取访问令牌，`/apps/<appId>/<path>` 以默认用户转发请求。部署因 `E_MIGRATION_CHANGED` 失败时提示两条出路：新增迁移，或 `--reset` 重启；`--reset` 在启动 workerd 前删除数据目录中的 `do/` 与 `blobs/`（`workerdDirectories()`），密钥文件保留。dev 接管 workerd 的 stdout（`ServeOptions.onLine`）：`{"rootstock":"log",…}` 行由 `formatLogLine()` 格式化为与 `logs` 相同的一行（时间只到时分秒毫秒；源目录之外的 App 带上 App id），其余行原样输出 |
@@ -108,6 +108,24 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 管理命令（`src/manage.ts`）共用 `src/admin.ts` 的 `ADMIN_OPTIONS` 与 `adminTarget()`：`--url`、`--key`、`--tenant`、`--private-key`，缺省取 `ROOTSTOCK_URL`、`ROOTSTOCK_ADMIN_KEY`、`ROOTSTOCK_TENANT`、`ROOTSTOCK_PRIVATE_KEY`；`--app` 缺省为当前目录 `rootstock.json` 的 `id`；`--json` 输出网关的原始答复。网关错误变成带 `code` 的 `CliError`。测试：`test/manage.workerd.test.ts`、`test/logs.test.ts`（真实 workerd；需先 `npm run build`）。
 
 **看门狗**（`src/watchdog.ts`，`serve` 与 `dev`）：workerd 不强制 CPU 限额（§1、§8.4），App 的死循环或无界 SQL 查询（§10.3）会占住整个进程。看门狗每 `--watchdog-interval`（默认 5 s）并行探测 `GET /` 与 `GET /.well-known/jwks.json`（经 `AuthObject`，所以 DO 卡住也能发现），超过 `--watchdog-timeout`（默认 5 s）或答复不对即本轮失败，连续 `--watchdog-failures`（默认 3）轮失败就 SIGTERM、2 s 后 SIGKILL（忙循环中的进程不响应 SIGTERM，实测如此）并立即重启。workerd 自行退出时退避重启：1 s 起倍增至 30 s，连续运行 60 s 后复位；连续 5 次启动失败则放弃并以状态 1 退出。`--no-watchdog` 关闭。事件为 stderr 上每行一个 JSON（`source: "rootstock-watchdog"`，见 cli README）。重启会让在途请求失败，数据在磁盘上不受影响。**归因**：看门狗下 workerd 配置带 `ROOTSTOCK_INFLIGHT_LOG=stdout`，运行时每次调用 App（请求、App→App、事件）前后各向 stdout 写一行 JSON（`source: "rootstock-inflight"`，`phase: start|end`，isolate 内编号的调用 id 与租户、App、部署、请求 id、类型）；serve 用管道读 stdout，吞掉这些行，其余行原样转发（或交给 `onLine`）。死循环或无界查询会让进程停在肇事调用的 end 行之前，此后也不会再有调用开始，所以未结束调用里**最近开始的那个**就是嫌疑者（忙于等待 I/O 的其他调用也会停在途中，因此不按"全部在途"归因）。进程无响应或崩溃（SIGTERM/SIGINT/SIGHUP 以外的信号或非零退出码）被替换时记下嫌疑者，新进程就绪后以 operator key 调 `POST /v1/tenants/{t}/apps/{a}/strikes { kind: "restart" }`，事件 `attributed`、`suspended`、`strike-failed`。同一 App 1 小时内 2 次被归因即被熔断（§8.4），之后它的请求不再进入 Worker，进程不会再被它卡住。测试：`test/watchdog.test.ts`（用会挂起或退出的替身进程，含钩子）、`test/inflight.test.ts`、`test/watchdog.workerd.test.ts`（真实 workerd 中部署一个死循环的 App，确认进程被卡住、被重启、归因到该 App、第二次后被暂停、恢复后可用；需先 `npm run build`）。
+
+**进程拆分**（`serve` 默认；`dev --split`；`src/workerd.ts` 的 `workerdTopology()`、server 的 `src/objects.ts` 与 `src/state.ts`）：单进程时一个死循环或无界查询会卡住所有租户的所有请求，重启也让所有在途请求失败。拆分后：
+
+| 进程 | 内容 | 监听 |
+|---|---|---|
+| 控制进程（`control`） | `REGISTRY`、`AUTH`、`KV`、`APPSTATE`、`QUEUES`、`LOGS`、`RATELIMIT` 的 DO | `<run>/control.sock`（Cap'n Proto RPC）、`<run>/control-health.sock`（HTTP） |
+| SQL 进程（`sql`） | `SQL` 的 DO | `<run>/sql.sock`、`<run>/sql-health.sock` |
+| 工作进程 × N（`worker-0` …，`--workers`，默认 1） | 网关、`LOADER` 与 App isolate、绑定入口；没有 DO | `--port` … `--port`+N−1（HTTP；N>1 时前面放反向代理）、`<run>/events-<i>.sock` |
+
+- 进程之间只经数据目录下 `run/`（权限 700；路径超过 100 字节时改用 `/tmp/rootstock-<数据目录的散列>`）里的 Unix socket，配置里两端都是 `http = (capnpConnectHost = "capnp")`（socket 与 `external` 服务），所以 JSRPC 可以跨进程：结构化数据、字节数组与 `ReadableStream` 都能传，DO stub 不能。被杀掉的进程留下的 socket 文件在启动前删除（否则 workerd 报 `Address already in use`）。
+- **对象调用**：平台代码取 DO stub 一律经 `objectStub(env, binding, name)`。进程持有该命名空间时就是命名空间自己的 stub；否则 `ROOTSTOCK_OBJECTS`（文本绑定，JSON：绑定名 → 持有它的进程的服务绑定 `STATE_CONTROL`/`STATE_SQL`）给出去处，返回的代理把每次方法调用按名字转给 `StateEntrypoint.call(binding, name, method, args)`，由那个进程取本地 stub 调用（代理不是 thenable；`_` 开头的方法与 `constructor` 拒绝）。Cloudflare 与单进程不设 `ROOTSTOCK_OBJECTS`，行为不变。
+- **事件投递**：调度与队列由控制进程里的 DO alarm 驱动，投递经 `ROOTSTOCK_EVENTS` 列出的 `EVENTS_<i>`（各工作进程的 `EventsEntrypoint`）轮流进行，连不上的（正在重启）交给下一个（`src/infra/delivery.ts`）；没有 `ROOTSTOCK_EVENTS` 时用本 Worker 的 `ctx.exports`。
+- **数据目录兼容**：各进程共用 `<data>/do`（每个命名空间在自己的 `uniqueKey` 子目录，各进程持有的命名空间不相交）与 `<data>/blobs`（内容 id 随机），与单进程同一布局，两种方式可以来回切换。
+- **看门狗**：每个进程各自一个看门狗，只重启卡住的那个；事件多一个 `process` 字段。工作进程只探测 `GET /`（不探测 JWKS，否则控制进程卡住时会连带重启所有工作进程）；控制与 SQL 进程探测 health socket 上的 `GET /health`（对其每个命名空间的一个保留名对象做一次只读调用）。启动顺序：控制、SQL、各工作进程；任一进程的看门狗放弃时整体退出。
+- **归因**：工作进程沿用在途日志。控制与 SQL 进程对每次转发来的调用写同样的 start/end 行，租户与 App 从对象名（`app:`、`appstate:`、`logs:` 开头）解析，没有部署 id（strike 缺省计到活动部署）、`kind` 为 `sql.query` 这样的「命名空间.方法」。无界查询卡住 SQL 进程时，它最后开始的调用就是肇事者；strike 经任一可达的工作进程的 operator API 记入。
+- **一致性**：熔断与全局限流在控制进程的 DO 里，跨工作进程一致；指针、权限缓存与每调用方的限流桶在各工作进程的 isolate 里（≤1 s、5 s，与 Cloudflare 多 isolate 相同；每调用方最多 N 倍）。
+- **隔离到哪一步**：死循环只卡住它所在的工作进程（N>1 时其他工作进程照常服务，包括它们的 SQL 与 KV）；无界查询只卡住 SQL 进程（KV、令牌交换、管理 API 照常，所有 App 的 SQL 暂停直到重启）。SQL 进程内仍是所有租户共用一个线程；按租户把 SQL 分到多个进程留待以后。
+- 测试：server `test/split.test.ts`（对象代理、对象名归属、拓扑配置）；cli `test/split.workerd.test.ts`（真实 workerd：两个工作进程时一个被死循环卡住，另一个继续为其他租户读写 SQL 与 KV，被卡住的那个被重启并归因；无界递归 CTE 卡住 SQL 进程时 KV、令牌与管理 API 照常，SQL 进程被重启、归因，第二次后 App 被暂停）；conformance `CONFORMANCE_TOPOLOGY=split`（控制 + SQL + 两个工作进程，前面一个轮转代理，整套 suite）。
 
 ## 6. Graft 集成
 
@@ -190,7 +208,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - 墙钟：请求 30 s（到响应头为止），事件 10 min（调度方等 10.5 min，运行时的超时总是先到；CF 上 alarm 处理函数最多 15 min），超时 `E_LIMIT_EXCEEDED`。平台自身的限额错误（子请求数、CPU、内存、并发；按两端的错误消息识别）无论是 App 未捕获地抛出、还是 isolate 被终止，都变为 503 `E_LIMIT_EXCEEDED`（`detail.cause` 为原消息）。CPU：Worker Loader 的 `cpuMs` 在 workerd 与 CF 上都不强制；workerd 上一个死循环会占住它所在的线程，自部署由进程级看门狗重启并归因（§5）。
 - **熔断**（`src/control/breaker.ts`，记录在 `RegistryObject`）：运行时每次调用 App 遇到墙钟超时（`timeout`）或平台限额错误（`limit`：isolate 被终止，或 App 代码看到的限额错误——包装模块的 `E_LIMIT_EXCEEDED` 响应带内部头 `Rootstock-Limit-Exceeded`，运行时去掉它）时，调用 `control.strike`，对当时的活动部署记一次；看门狗归因的重启（`restart`）经 operator API 记入。默认 5 分钟内 `timeout`+`limit` 达 10 次，或 1 小时内 `restart` 达 2 次，即在同一事务中写入暂停：此后 `runtime` 在加载前拒绝该 App 的请求、App→App 调用与事件（503 `E_APP_SUSPENDED`，`detail` 带 `since`、`reason`），事件投递返回 `status: 0` 与 `code: "E_APP_SUSPENDED"`（队列消息不计尝试次数，每 15 s 再试，恢复后照常投递；调度的这次运行记为跳过）。新部署、回滚（`activate`）与卸载清空记录，`DELETE /v1/apps/{id}/suspension` 手动恢复。自动暂停记入审计（`app.suspend`，actor `platform`；恢复与 operator strike 由网关记为 `app.resume`、`app.strike`）。暂停随活动指针传播：触发的 isolate 立即生效，其他 isolate 在指针 TTL（约 1 s）内生效。针对旧部署的 strike 忽略。记录失败（DO 出错）不改变调用方得到的响应。`ROOTSTOCK_BREAKER`（JSON：`strikes`、`windowSeconds`、`restarts`、`restartWindowSeconds`，0 关闭该组；无效值记日志并用默认值）覆盖策略；`rootstock serve` 从同名环境变量传入。App→App：被调方超时也会让等待它的调用方超时，两者各记一次。
 - egress：`isBlockedHost` 拒绝非 http(s)、`localhost`/`.localhost`/`.local`/`.internal`/`.home.arpa`、私网/回环/链路本地/CGNAT/组播等 IPv4 字面量与 `::`、`::1`、`fc00::/7`、`fe80::/10`、`ff00::/8`，以及内嵌 IPv4 的 IPv6（IPv4 映射、IPv4 兼容、NAT64 `64:ff9b::/96`、6to4 `2002::/16`）按内嵌地址判断；其余要求 Grant 的 `appPermissions` 有 `{ resource: "net:<origin>", access: ["fetch"] }`（isolate 内缓存 5 s）。重定向由 egress 入口自己逐跳跟随（最多 5 跳），每一跳重新检查；`redirect: "manual"` 原样返回 3xx；带请求体的 307/308 交还给 App；跨源时去掉 `Authorization`。解析到私网的域名由下层网络拦截：workerd 上 `PUBLIC_NET` 是只允许公网地址的 network 服务；CF 本身不路由到私网（wrangler 配置 `ROOTSTOCK_EGRESS: "direct"`，允许直接用平台的 fetch）。两者都没有时 egress 一律拒绝。
-- workerd 配置：`@graftweb/rootstock-server/workerd` 的 `workerdConfig(opts)` 生成 capnp 文本，`workerdDirectories(opts)` 是启动前须存在的目录；传 `configDir` 时 embed 用相对路径（capnp 的 embed 只认相对配置文件的路径，否则需 `--import-path=/`）。平台 Worker 的单文件 bundle 是 `@graftweb/rootstock-server/worker.js`。
+- workerd 配置：`@graftweb/rootstock-server/workerd` 的 `workerdConfig(opts)` 生成单进程的 capnp 文本，`workerdTopology({ ...opts, workers, runDir })` 生成拆分后每个进程的配置（§5），`workerdDirectories(opts)` 是启动前须存在的目录；传 `configDir` 时 embed 用相对路径（capnp 的 embed 只认相对配置文件的路径，否则需 `--import-path=/`）。平台 Worker 的单文件 bundle 是 `@graftweb/rootstock-server/worker.js`。
 
 ### 8.5 Worker SDK
 
@@ -222,7 +240,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 ## 9. 一致性测试（`packages/conformance`）
 
 - **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
-- **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
+- **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_TOPOLOGY=split` 改为拆分的多进程（控制 + SQL + 两个工作进程，前面一个轮转的反向代理；只有单 isolate 才成立的每调用方限流检查跳过）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
 - **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、批量（`maxWaitMs` 后投递不满的批、攒满即投）与积压告警（`alerting`、usage、`alert` 日志）、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、扇出（同时调 8 个不同 App）、子请求限额的 `E_LIMIT_EXCEEDED`（两端都测）、墙钟超时的 `E_LIMIT_EXCEEDED`（只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、KV 跨分片按页 list、共享资源管理（用量、授权方、资源自己的配额、有 grant 时拒绝删除与强制删除）、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）、熔断（fixture `stall` 等待计时器而不忙等，10 个并发请求一起超时后被暂停、恢复、再经 operator strike 暂停后由重新部署清除；两端都测，约 30 s）、部署安全网（fixture `safety` 以 `vars.MODE` 切换行为，`tenant.deploy` 的 `manifest` 选项在 fixture 旁的临时副本中改写清单：健康检查失败时 `E_DEPLOY_CHECK_FAILED` 且活动部署不变；失败的金丝雀被回滚、正常的被提升，期间两个版本都出现；期限到达由 alarm 提升；手动中止）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
 - **Cloudflare staging**（`.github/workflows/cloudflare-conformance.yml`，每晚与手动触发）：用仓库 secrets `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 把当前提交部署为 `rootstock-staging`，每次运行换一个新的 operator key（`ROOTSTOCK_OPERATOR_KEY` 环境变量交给部署脚本），以 `CONFORMANCE_SLOW=1` 跑远端 suite。suite 把登记的租户 id 追加到 `CONFORMANCE_TENANT_LOG`，最后一步无论成败都按该文件删除这些租户。staging 地址默认是 `https://rootstock-staging.<账户子域>.workers.dev`，可用仓库变量 `ROOTSTOCK_STAGING_URL` 覆盖。
@@ -242,7 +260,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
   | blob get 1 MiB | 50 | 4.2 | 3.8 | 5.9 | 11.1 |
   | App → App 一跳 | 200 | 3.0 | 2.9 | 3.5 | 6.7 |
 
-  解读：平台本身（网关 + 认证 + 加载好的 App）约 2 ms；一次绑定调用（入口 → DO）加约 0.3–0.8 ms；App → App 一跳约 1 ms；冷加载约 7 ms（App 很小，加载以模块编译为主）。1 MiB blob 写入要经过 shim → 入口 → disk 服务三段流式传输加元数据提交。这些数字只说明本地 workerd 的量级，不代表 Cloudflare 上的延迟（那里还有网络与 DO 的地理位置）。
+  解读：平台本身（网关 + 认证 + 加载好的 App）约 2 ms；一次绑定调用（入口 → DO）加约 0.3–0.8 ms；App → App 一跳约 1 ms；冷加载约 7 ms（App 很小，加载以模块编译为主）。1 MiB blob 写入要经过 shim → 入口 → disk 服务三段流式传输加元数据提交。这些数字只说明本地 workerd 的量级，不代表 Cloudflare 上的延迟（那里还有网络与 DO 的地理位置）。拆分的多进程（`CONFORMANCE_TOPOLOGY=split`，`BENCH_N=100`，含前面轮转代理的一跳）：热请求约 3.9 ms，SQL 读写、KV 约 4–4.7 ms，App → App 一跳约 5.4 ms，即每次跨进程调用约多 1.5–2 ms（单进程同次运行：2.5–3.2 ms）。
 
 ## 10. 基础设施服务（`src/infra`）
 
@@ -273,7 +291,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 - 接口是 D1 子集。唯一的事务是 `batch()`（`transactionSync`）。执行前用一个小词法器检查语句：`BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE` → `E_SQL_TX_UNSUPPORTED`；`ATTACH/DETACH/VACUUM`、白名单外的 PRAGMA、以 `_rootstock_` 或 `_cf_` 开头的名字 → `E_SQL`；`prepare()` 只接受一条语句。触发器的 `BEGIN … END` 与 `CASE … END` 不会被当作事务语句。
 - 平台自己的记录（已执行迁移、用量计数）存在 DO 的同步 KV（`ctx.storage.kv`）里而不是表里，App 的 schema 里只有 App 自己的对象（`sqlite_master` 还会列出运行时的 `_cf_` 表）。
 - 用量计数在内存中累计、至多每 10 s 落盘一次，读请求不因此变成写。
-- 已知限制（来自 SQLite DO）：单行或单个 BLOB 最大 2 MB；单库大小受平台限制。查询没有时间上限：无界查询（如不终止的递归 CTE）在 Cloudflare 上由 DO 自身的 CPU 上限终止，在 workerd 上会占住它所在的线程，影响同一进程的所有租户——与 §8.4 的 CPU 限额一样，自部署需要进程级看门狗（workerd 不暴露 SQLite 的 progress 回调）。
+- 已知限制（来自 SQLite DO）：单行或单个 BLOB 最大 2 MB；单库大小受平台限制。查询没有时间上限：无界查询（如不终止的递归 CTE）在 Cloudflare 上由 DO 自身的 CPU 上限终止，在 workerd 上会占住它所在的线程，影响同一进程的所有租户——与 §8.4 的 CPU 限额一样，自部署需要进程级看门狗（workerd 不暴露 SQLite 的 progress 回调）。`rootstock serve` 默认把 SQL 放在单独的进程里（§5），这样的查询只暂停 SQL，不影响其余服务。
 
 ### 10.4 迁移
 

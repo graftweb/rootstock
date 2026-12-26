@@ -31,7 +31,8 @@ export const DEFAULT_WATCHDOG: WatchdogOptions = {
   maxStartFailures: 5,
 };
 
-export type WatchdogEvent =
+/** `process`: which process of the platform, when rootstock serve splits it into processes. */
+export type WatchdogEvent = { process?: string } & (
   | { event: "started"; pid: number; restarts: number }
   | { event: "probe-failed"; probe: string; failures: number; error: string }
   | { event: "unresponsive"; pid: number; failures: number }
@@ -40,9 +41,10 @@ export type WatchdogEvent =
   | { event: "start-failed"; error: string; attempt: number }
   | { event: "gave-up"; error: string }
   | { event: "stopped" }
-  | { event: "attributed"; pid: number; tenantId: string; appId: string; deployment: string; requestId: string; kind: string; runningMs: number; inflight: number }
+  | { event: "attributed"; pid: number; tenantId: string; appId: string; deployment?: string; requestId: string; kind: string; runningMs: number; inflight: number }
   | { event: "suspended"; tenantId: string; appId: string; deployment: string; restarts: number }
-  | { event: "strike-failed"; tenantId: string; appId: string; error: string };
+  | { event: "strike-failed"; tenantId: string; appId: string; error: string }
+);
 
 export interface Probe {
   name: string;
