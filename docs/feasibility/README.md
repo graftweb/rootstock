@@ -1,6 +1,7 @@
 # Rootstock 可行性分析与设计报告
 
 > 状态：**可行性分析 v1（待评审）**。日期：2026-12-25。
+> 这是立项前的历史文档，其中的接口名与错误码是当时的草案（例如 `E_INVALID_REQUEST`、`E_QUOTA`、`appPermissions`），以 [docs/guide](../guide/README.md) 与 `api/` 为准。
 > 标【核实】/⚠ 的平台限额、价格、beta 状态来自调研时的公开资料，立项前须按最新文档与 PoC 复核。
 
 ## 文档结构

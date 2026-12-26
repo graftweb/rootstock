@@ -61,6 +61,8 @@ These are the names 1.x keeps (see [Compatibility](compatibility.md)). Data stor
 | `ScheduleInfo` | `nextRun`, `lastRun` | `nextRunAt`, `lastRunAt` |
 | `SharedResourceInfo.grantees[].access` | `["r"]` or `["r", "w"]` | `"r"` or `"rw"`, as in resource decisions |
 
+Kept on purpose: `MetricsPoint.at` (the start of a metrics step, not an event time) and `UsageAlertEvent.windowStart`/`windowEnd` (the bounds of the alert's window); in the bindings and events, the Cloudflare names `QueueMessage.timestamp`, `ScheduledEvent.scheduledTime`, blob `uploaded`, `delaySeconds` and `ttlSeconds`.
+
 **`@graftweb/rootstock-host`**: every method starts with what it does. List methods resolve to the page.
 
 | 0.1.0 | Now |
