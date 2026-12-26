@@ -11,7 +11,7 @@ import type { StoredConsent } from "./store.js";
 const SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app", "host", "anonymous"];
 
 function invalid(message: string, detail?: Record<string, unknown>): RootstockError {
-  return new RootstockError("E_INVALID_REQUEST", message, detail);
+  return new RootstockError("E_REQUEST_INVALID", message, detail);
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -254,11 +254,13 @@ function grantRoute(method: string, rawAppId: string): Handler {
       const body = await jsonBody(request);
       if (!isObject(body)) throw invalid("the body must be an object");
       if (body.offline !== undefined && typeof body.offline !== "boolean") throw invalid("offline must be a boolean");
+      // Before 0.2.0 the fields were appPermissions and delegable: refuse them rather than read an empty grant.
+      if ("appPermissions" in body || "delegable" in body) throw invalid("appPermissions and delegable are now app and delegate");
       const grant: Omit<AppGrant, "grantId" | "revision"> = {
         tenantId,
         appId,
-        appPermissions: parsePermissions(body.appPermissions, "appPermissions"),
-        delegable: parsePermissions(body.delegable, "delegable"),
+        app: parsePermissions(body.app, "app"),
+        delegate: parsePermissions(body.delegate, "delegate"),
         offline: body.offline === true,
       };
       for (const k of ["basedOnManifest", "note", "decidedBy"] as const) {

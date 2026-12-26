@@ -7,7 +7,7 @@ Rootstock keeps no accounts. The host backend is the only source of identity: it
 | `kind` | Who | `appId` | `userId` | Scopes |
 |---|---|---|---|---|
 | `host` | the host backend, with an admin JWT | — | — | `["*"]` |
-| `app` | an app's backend with its own permissions: cron, queues, `env.RS.app(x, { as: "app" })` | the acting app | — | its grant's `appPermissions` on the target |
+| `app` | an app's backend with its own permissions: cron, queues, `env.RS.app(x, { as: "app" })` | the acting app | — | its grant's `app` on the target |
 | `user-delegated` | a backend acting for a user: the host backend (with a token for the user), or an app's backend (propagating a user's request, or `env.RS.asUser`) | the acting app; none for the host backend | the user | see below |
 | `client` | a front end with a token: the app's own front end, another app's, the host page's | the source app, if any | the user; none for an anonymous client | see below |
 | `anonymous` | no credentials, on a public path the app declared and the host granted | — | — | `[]` |
@@ -39,7 +39,7 @@ The gateway computes, in this order:
 
 1. the target's declared scopes for the principal type (`user`, `anonymous` or `app`);
 2. ∩ the user's ceiling: the `scope` the host signed in its assertion (not for `app`);
-3. ∩ the source or acting app's grant: `delegable` when it acts for a user, `appPermissions` when it acts as itself. An app reaching its own backend needs no grant for its own scopes;
+3. ∩ the source or acting app's grant: `delegate` when it acts for a user, `app` when it acts as itself. An app reaching its own backend needs no grant for its own scopes;
 4. ∩ the user's consent, when one is required: always for offline use; for clients too when the tenant's policy sets `requireConsentForClient` and the source app is not the target.
 
 Steps 3 and 4 read the grant and the consent at the time of the request, not when the token was issued: changing or deleting them applies to live tokens at once. When nothing is left the request fails: `E_SCOPE_NOT_GRANTED` if the user's ceiling allowed something that the app's grant did not, `E_FORBIDDEN` otherwise.
@@ -47,13 +47,13 @@ Steps 3 and 4 read the grant and the consent at the time of the request, not whe
 | Request | Effective scopes on target `t` |
 |---|---|
 | `t`'s own front end, user `u` | declared(t, user) ∩ ceiling(u) |
-| front end of app `a`, user `u` | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegable |
+| front end of app `a`, user `u` | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegate |
 | host page or a front end without a source app | declared(t, user) ∩ ceiling(u) |
-| anonymous client through `a` | declared(t, anonymous) ∩ ceiling ∩ grant(a).delegable |
+| anonymous client through `a` | declared(t, anonymous) ∩ ceiling ∩ grant(a).delegate |
 | host backend for user `u` | declared(t, user) ∩ ceiling(u) |
-| app `a` as itself | declared(t, app) ∩ grant(a).appPermissions |
-| app `a` for user `u`, propagating | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegable |
-| app `a` for user `u`, offline | declared(t, user) ∩ consent(u, a) ∩ grant(a).delegable |
+| app `a` as itself | declared(t, app) ∩ grant(a).app |
+| app `a` for user `u`, propagating | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegate |
+| app `a` for user `u`, offline | declared(t, user) ∩ consent(u, a) ∩ grant(a).delegate |
 
 ## Tokens
 
@@ -72,7 +72,7 @@ The host signs a **user assertion** (EdDSA or ES256, a kid of its registered key
 | `target` | optional: binds the assertion to one target app |
 | `claims` | passed to the app as `principal.claims` |
 
-The access token is a JWT (`typ: "at+jwt"`) for one app (`aud: "app:<appId>"`) of one tenant, five minutes by default (`policy.accessTokenTtl`, 30 s to one hour). Rootstock does not issue refresh tokens: a front end asks the host for a new token, which is one signature and one request.
+The access token is a JWT (`typ: "at+jwt"`) for one app (`aud: "app:<appId>"`) of one tenant, five minutes by default (`policy.accessTokenTtlSeconds`, 30 s to one hour). Rootstock does not issue refresh tokens: a front end asks the host for a new token, which is one signature and one request.
 
 ## Sources: who vouches for the app
 
@@ -85,14 +85,14 @@ The access token is a JWT (`typ: "at+jwt"`) for one app (`aud: "app:<appId>"`) o
 | `allowAnonymousClients` | `false` | accept client tokens with no `sub` (hosts without users, public APIs) |
 | `requireConsentForClient` | `false` | intersect clients through another app with the user's consent |
 | `offlineConsentMaxDays` | `90` | lifetime of offline consents without `expiresAt` |
-| `accessTokenTtl` | `300` | seconds |
+| `accessTokenTtlSeconds` | `300` | seconds |
 
 ## App to app
 
 Inside a worker, `env.RS.app("com.acme.mail").fetch(…)` calls another app's backend through the gateway, which computes the principal the target sees:
 
-- **While handling a user's request, the user's delegation propagates by default**: the target sees `user-delegated` with the same user and `appId` set to the caller, within the user's ceiling and the caller's `delegable` grant. An app cannot turn a user's request into more than the user may do.
-- `{ as: "app" }` uses the caller's own `appPermissions` instead. It is explicit on purpose: using an app's own, broader rights on behalf of someone is the confused-deputy mistake.
+- **While handling a user's request, the user's delegation propagates by default**: the target sees `user-delegated` with the same user and `appId` set to the caller, within the user's ceiling and the caller's `delegate` grant. An app cannot turn a user's request into more than the user may do.
+- `{ as: "app" }` uses the caller's own `app` instead. It is explicit on purpose: using an app's own, broader rights on behalf of someone is the confused-deputy mistake.
 - In cron and queue handlers, and in requests from the host or anonymous callers, there is no user to propagate: the caller acts as itself.
 - `principal.chain` lists the apps a request went through, earliest first; a chain longer than four fails with `E_CHAIN_TOO_LONG`.
 
@@ -109,7 +109,7 @@ The consent's permissions are the ceiling. No credential ever leaves Rootstock: 
 
 ## Public paths and anonymous callers
 
-Webhooks and public APIs have no user and no host token. An app lists path prefixes in `auth.public`; the host grants each one (`{ resource: "public:/webhooks/", access: ["anonymous"] }` in `appPermissions`). Requests without credentials under a granted prefix get `kind: "anonymous"` and no scopes; the app checks a webhook's signature itself, with a secret. A prefix ending in `/` matches by string; otherwise by path segment (`/status` matches `/status` and `/status/x`, not `/statusx`).
+Webhooks and public APIs have no user and no host token. An app lists path prefixes in `auth.public`; the host grants each one (`{ resource: "public:/webhooks/", access: ["anonymous"] }` in `app`). Requests without credentials under a granted prefix get `kind: "anonymous"` and no scopes; the app checks a webhook's signature itself, with a secret. A prefix ending in `/` matches by string; otherwise by path segment (`/status` matches `/status` and `/status/x`, not `/statusx`).
 
 ## Revocation
 

@@ -145,7 +145,7 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
         const now = ticket.suspension ?? s;
         throw new RootstockError("E_APP_SUSPENDED", "the app is suspended after repeated failures; redeploy or resume it" + (now.retryAt !== null ? ", or wait for its probes" : ""), {
           appId: app.deployment.appId,
-          since: now.since,
+          suspendedAt: now.suspendedAt,
           reason: now.reason,
           level: now.level,
           retryAt: now.retryAt,
@@ -358,7 +358,7 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       }
       served = {
         observe: m.observe,
-        entry: { type: "request", at: started, requestId, deployment: app.deployment.id, method: request.method, path: url.pathname, status: 0, wallMs: 0, via: props.appId },
+        entry: { type: "request", occurredAt: started, requestId, deployment: app.deployment.id, method: request.method, path: url.pathname, status: 0, wallMs: 0, callerApp: props.appId },
       };
       const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: app.manifest }, options);
       served.entry.principal = principal.kind;
@@ -479,7 +479,7 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
       if (!app) return { status: 0, error: "the app has no active deployment", code: "E_NO_DEPLOYMENT" };
       const principal = m.auth.appPrincipal(tenantId, appId, crypto.randomUUID());
       const started = Date.now();
-      const entry: Extract<NewLogEntry, { type: "event" }> = { type: "event", at: started, requestId: principal.requestId, deployment: app.deployment.id, event: event.type, status: 0, wallMs: 0 };
+      const entry: Extract<NewLogEntry, { type: "event" }> = { type: "event", occurredAt: started, requestId: principal.requestId, deployment: app.deployment.id, event: event.type, status: 0, wallMs: 0 };
       let res: Response;
       try {
         res = await m.runtime.deliver(app, event, principal);

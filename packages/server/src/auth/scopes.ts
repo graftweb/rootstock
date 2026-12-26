@@ -143,8 +143,8 @@ export interface EffectiveInput {
   /** The user's ceiling (user, anonymous). */
   ceiling?: readonly string[];
   /**
-   * The app the request comes through and its permissions: AppGrant.delegable for user and
-   * anonymous, AppGrant.appPermissions for app. `self`: the app is the target (its own scopes need no grant).
+   * The app the request comes through and its permissions: AppGrant.delegate for user and
+   * anonymous, AppGrant.app for app. `self`: the app is the target (its own scopes need no grant).
    */
   via?: { permissions: readonly Permission[] | undefined; self: boolean };
   /** Also intersect with these consented permissions; null when a consent is required but there is none. */
@@ -232,7 +232,7 @@ export function underPrefix(path: string, prefix: string): boolean {
 
 /** The public prefix of the manifest that covers `path` and that the grant allows, if any. */
 export function publicPrefixFor(path: string, manifest: RootstockManifest, grant: AppGrant | undefined): string | undefined {
-  return (manifest.auth?.public ?? []).find((p) => underPrefix(path, p) && permissionsAllow(grant?.appPermissions, `public:${p}`, "anonymous"));
+  return (manifest.auth?.public ?? []).find((p) => underPrefix(path, p) && permissionsAllow(grant?.app, `public:${p}`, "anonymous"));
 }
 
 function canonical(value: unknown): unknown {
@@ -266,11 +266,11 @@ export async function authRequests(manifest: RootstockManifest, grant: AppGrant 
     manifestHash: await manifestAuthHash(manifest),
     requested: { app, delegate, offline, egress, public: pub },
     missing: {
-      app: missingPermissions(app, grant?.appPermissions),
-      delegate: missingPermissions(delegate, grant?.delegable),
+      app: missingPermissions(app, grant?.app),
+      delegate: missingPermissions(delegate, grant?.delegate),
       offline: offline && grant?.offline !== true,
-      egress: egress.filter((o) => !permissionsAllow(grant?.appPermissions, `net:${o}`, "fetch")),
-      public: pub.filter((p) => !permissionsAllow(grant?.appPermissions, `public:${p}`, "anonymous")),
+      egress: egress.filter((o) => !permissionsAllow(grant?.app, `net:${o}`, "fetch")),
+      public: pub.filter((p) => !permissionsAllow(grant?.app, `public:${p}`, "anonymous")),
     },
     ...(grant ? { grant } : {}),
   };

@@ -15,10 +15,10 @@ const dep = (id: string, digest: string, status: Deployment["status"]): Deployme
 
 describe("previousDeployment", () => {
   it("is the newest superseded deployment older than the active one, with other code", () => {
-    const h: DeploymentHistory = { active: "d4", deployments: [dep("d5", "z", "failed"), dep("d4", "a", "active"), dep("d3", "a", "superseded"), dep("d2", "b", "superseded"), dep("d1", "a", "superseded")] };
+    const h: DeploymentHistory = { active: "d4", items: [dep("d5", "z", "failed"), dep("d4", "a", "active"), dep("d3", "a", "superseded"), dep("d2", "b", "superseded"), dep("d1", "a", "superseded")] };
     expect(previousDeployment(h)?.id).toBe("d2");
-    expect(previousDeployment({ active: null, deployments: [] })).toBeUndefined();
-    expect(previousDeployment({ active: "d1", deployments: [dep("d1", "a", "active")] })).toBeUndefined();
+    expect(previousDeployment({ active: null, items: [] })).toBeUndefined();
+    expect(previousDeployment({ active: "d1", items: [dep("d1", "a", "active")] })).toBeUndefined();
   });
 });
 
@@ -82,11 +82,11 @@ describe.skipIf(!built)("admin commands with workerd", () => {
     const v2 = await deploy({ ...t, source: await source("2.0.0") });
     let h = (await cli("deployments", "--app", APP)) as DeploymentHistory;
     expect(h.active).toBe(v2.deployment.id);
-    expect(h.deployments.map((d) => d.version)).toEqual(["2.0.0", "1.0.0"]);
+    expect(h.items.map((d) => d.version)).toEqual(["2.0.0", "1.0.0"]);
     const back = (await cli("rollback", "--app", APP)) as Deployment;
     expect(back).toMatchObject({ version: "1.0.0", digest: v1.digest, status: "active" });
     h = (await cli("deployments", "--app", APP, "--limit", "1")) as DeploymentHistory;
-    expect(h).toEqual({ active: back.id, deployments: [expect.objectContaining({ id: back.id })] });
+    expect(h).toEqual({ active: back.id, items: [expect.objectContaining({ id: back.id })] });
     const forward = (await cli("rollback", "--app", APP, "--to", v2.deployment.id)) as Deployment;
     expect(forward.version).toBe("2.0.0");
   }, 60_000);
@@ -100,9 +100,9 @@ describe.skipIf(!built)("admin commands with workerd", () => {
   it("deploys a canary, and promotes or aborts it", async () => {
     const t = { url, key: "key1", tenant: "t1" };
     const first = await deploy({ ...t, source: await source("3.1.0"), canary: { percent: 1 } });
-    expect(first.deployment).toMatchObject({ version: "3.1.0", status: "canary", canary: { percent: 1, requests: 100, maxErrorRate: 0.05, minutes: 30 } });
+    expect(first.deployment).toMatchObject({ version: "3.1.0", status: "canary", canary: { percent: 1, requests: 100, maxErrorRate: 0.05, durationMinutes: 30 } });
     const h = (await cli("deployments", "--app", APP)) as DeploymentHistory;
-    expect(h.deployments[0]).toMatchObject({ id: first.deployment.id, status: "canary" });
+    expect(h.items[0]).toMatchObject({ id: first.deployment.id, status: "canary" });
     expect(await cli("canary", "abort", "--app", APP)).toMatchObject({ id: first.deployment.id, status: "failed", canary: { outcome: "aborted" } });
     const second = await deploy({ ...t, source: await source("3.2.0"), canary: { percent: 10, requests: 5 } });
     expect(await cli("canary", "promote", "--app", APP)).toMatchObject({ id: second.deployment.id, status: "active", canary: { outcome: "promoted" } });
@@ -111,8 +111,8 @@ describe.skipIf(!built)("admin commands with workerd", () => {
   it("describes the app, sets and lists secrets, and shows the grant", async () => {
     expect(await cli("describe", "--app", APP)).toMatchObject({ appId: APP, version: "3.2.0", scopes: { "notes.read": { description: "read notes" } } });
     expect(await cli("secrets", "set", "API_KEY", "s3cret", "--app", APP)).toMatchObject({ name: "API_KEY", set: true });
-    const list = (await cli("secrets", "list", "--app", APP)) as { name: string; set: boolean }[];
-    expect(list).toEqual([expect.objectContaining({ name: "API_KEY", set: true })]);
+    const list = (await cli("secrets", "list", "--app", APP)) as { items: { name: string; set: boolean }[] };
+    expect(list.items).toEqual([expect.objectContaining({ name: "API_KEY", set: true })]);
     expect(JSON.stringify(list)).not.toContain("s3cret");
     const g = (await cli("grant", "show", "--app", APP)) as { grant: unknown; missing: { egress: string[] } };
     expect(g.grant).toBeNull();
@@ -120,10 +120,10 @@ describe.skipIf(!built)("admin commands with workerd", () => {
   }, 60_000);
 
   it("lists shared resources, sets their quota and deletes them", async () => {
-    await createAdminClient({ url, tenantId: "t1", apiKey: "key1" }).putGrant(APP, { appPermissions: [{ resource: "infra:kv:acme.crm/contacts", access: ["r"] }], delegable: [], offline: false });
-    expect(await cli("shared", "list")).toEqual([
-      expect.objectContaining({ resource: "infra:kv:acme.crm/contacts", bytes: 0, quotaSet: false, grantees: [{ appId: APP, access: ["r"] }] }),
-    ]);
+    await createAdminClient({ url, tenantId: "t1", apiKey: "key1" }).putGrant(APP, { app: [{ resource: "infra:kv:acme.crm/contacts", access: ["r"] }], delegate: [], offline: false });
+    expect(await cli("shared", "list")).toEqual({
+      items: [expect.objectContaining({ resource: "infra:kv:acme.crm/contacts", bytes: 0, quotaSet: false, grantees: [{ appId: APP, access: "r" }] })],
+    });
     expect(await cli("shared", "quota", "kv", "acme.crm/contacts", "1MiB")).toMatchObject({ quota: 1024 * 1024, quotaSet: true });
     expect(await cli("shared", "show", "kv", "acme.crm/contacts")).toMatchObject({ quota: 1024 * 1024 });
     await expect(runManage("shared", ["delete", "kv", "acme.crm/contacts", "--url", url, "--key", "key1", "--tenant", "t1"])).rejects.toMatchObject({ code: "E_CONFLICT" });

@@ -103,17 +103,17 @@ export async function importKv(env: PlatformEnv, tenantId: string, appId: string
     try {
       e = JSON.parse(line) as typeof e;
     } catch {
-      throw new RootstockError("E_INVALID_REQUEST", `line ${n} is not JSON`, { line: n });
+      throw new RootstockError("E_REQUEST_INVALID", `line ${n} is not JSON`, { line: n });
     }
     if (typeof e.key !== "string" || typeof e.value !== "string" || (e.expiration != null && typeof e.expiration !== "number")) {
-      throw new RootstockError("E_INVALID_REQUEST", `line ${n} must be { key, value (base64), metadata?, expiration? }`, { line: n });
+      throw new RootstockError("E_REQUEST_INVALID", `line ${n} must be { key, value (base64), metadata?, expiration? }`, { line: n });
     }
     checkKey(e.key, KV_LIMITS.keyBytes);
     let value: ArrayBuffer;
     try {
       value = fromBase64(e.value);
     } catch {
-      throw new RootstockError("E_INVALID_REQUEST", `line ${n}: value is not base64`, { line: n });
+      throw new RootstockError("E_REQUEST_INVALID", `line ${n}: value is not base64`, { line: n });
     }
     if (value.byteLength > KV_LIMITS.valueBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", `line ${n}: a KV value is at most ${KV_LIMITS.valueBytes} bytes`, { line: n });
     if (bytes + value.byteLength > KV_BATCH_BYTES) await flush();

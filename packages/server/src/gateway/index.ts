@@ -80,7 +80,7 @@ export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: Exec
   }
   const app = served.app;
   if (app) {
-    const entry: NewLogEntry = { type: "request", at: started, requestId, deployment: app.deployment, method: request.method, path: app.path, status: response.status, wallMs: Date.now() - started };
+    const entry: NewLogEntry = { type: "request", occurredAt: started, requestId, deployment: app.deployment, method: request.method, path: app.path, status: response.status, wallMs: Date.now() - started };
     if (app.code) entry.code = app.code;
     if (app.principal) entry.principal = app.principal;
     app.observe.record(ctx, app.tenantId, app.appId, [entry]);

@@ -21,14 +21,14 @@ export const ERRORS = {
   E_SECRET_MISSING: { status: 422, hint: "A required secret is not set; set it with PUT /v1/apps/{id}/secrets/{name} before deploying." },
   E_SQL_TX_UNSUPPORTED: { status: 400, hint: "Interactive transactions are not supported; put the statements in one db.batch([...]) and use conditional updates (UPDATE … WHERE version = ?)." },
   E_SQL: { status: 400, hint: "The SQL statement failed; detail.cause has SQLite's message." },
-  E_QUOTA: { status: 507, hint: "The resource is over its quota; delete data or ask the host for a larger quota." },
+  E_QUOTA_EXCEEDED: { status: 507, hint: "The resource is over its quota; delete data or ask the host for a larger quota." },
   E_RATE_LIMITED: { status: 429, hint: "Too many requests for this app or tenant; retry after the Retry-After header." },
   E_LIMIT_EXCEEDED: { status: 503, hint: "The worker exceeded its CPU, memory or subrequest limit." },
   E_EGRESS_DENIED: { status: 403, hint: "Outbound fetch to this origin is not granted; add it to egress in rootstock.json and have the host grant it." },
   E_PAYLOAD_TOO_LARGE: { status: 413, hint: "The request body is over the tenant's limit." },
   E_UPGRADE_REQUIRED: { status: 426, hint: "The backend no longer supports this front-end version; the host should update the app." },
   E_UNSUPPORTED: { status: 501, hint: "The platform Rootstock runs on cannot do this; point-in-time restore needs Cloudflare, self-hosted deployments restore from backups." },
-  E_INVALID_REQUEST: { status: 400, hint: "The request body or parameters are malformed; detail lists what is wrong." },
+  E_REQUEST_INVALID: { status: 400, hint: "The request body or parameters are malformed; detail lists what is wrong." },
   E_INTERNAL: { status: 500, hint: "An internal error; the request id identifies it in the logs." },
 } as const satisfies Record<string, { status: number; hint: string }>;
 

@@ -23,7 +23,7 @@ export const FOLLOW_MS = 1000;
 
 /** One entry as one line (the id is not shown). time "iso" (logs) or "clock" (dev, local time of day). */
 export function formatEntry(e: LogEntry, options: { time?: "iso" | "clock"; app?: string } = {}): string {
-  const d = new Date(e.at);
+  const d = new Date(e.occurredAt);
   const time =
     options.time === "clock"
       ? [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":") + "." + String(d.getMilliseconds()).padStart(3, "0")
@@ -32,7 +32,7 @@ export function formatEntry(e: LogEntry, options: { time?: "iso" | "clock"; app?
   const req = e.requestId ? "  #" + e.requestId.slice(0, 8) : "";
   switch (e.type) {
     case "request":
-      return time + " " + app + e.method + " " + e.path + " " + e.status + " " + e.wallMs + "ms" + (e.code ? " " + e.code : "") + (e.via ? " (from " + e.via + ")" : "") + (e.principal ? " " + e.principal : "") + req;
+      return time + " " + app + e.method + " " + e.path + " " + e.status + " " + e.wallMs + "ms" + (e.code ? " " + e.code : "") + (e.callerApp ? " (from " + e.callerApp + ")" : "") + (e.principal ? " " + e.principal : "") + req;
     case "event":
       return time + " " + app + "event " + e.event + " " + e.status + " " + e.wallMs + "ms" + (e.error ? " " + e.error : "") + req;
     case "alert":
@@ -62,7 +62,7 @@ export async function followLogs(
   appId: string,
   options: { query?: LogQuery; follow?: boolean; print: (entry: LogEntry) => void; signal?: AbortSignal; intervalMs?: number; onError?: (e: unknown) => void },
 ): Promise<void> {
-  let page = await client.logs(appId, options.query ?? {});
+  let page = await client.listLogs(appId, options.query ?? {});
   for (const e of page.items) options.print(e);
   if (!options.follow) return;
   const { limit: _limit, before: _before, ...filter } = options.query ?? {};
@@ -74,7 +74,7 @@ export async function followLogs(
     });
     if (options.signal?.aborted) return;
     try {
-      page = await client.logs(appId, { ...filter, limit: 1000, ...(cursor ? { after: cursor } : {}) });
+      page = await client.listLogs(appId, { ...filter, limit: 1000, ...(cursor ? { after: cursor } : {}) });
     } catch (e) {
       if (!options.onError) throw e;
       options.onError(e);

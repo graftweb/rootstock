@@ -207,13 +207,14 @@ async function installRelease(version: string): Promise<string> {
 
 // ---- the apps ----
 
+/** The admin calls the drill makes, with either version's client behind them (fromRelease, fromCurrent). */
 type AnyAdmin = {
   putPackage(appId: string, digest: string, zip: BodyInit): Promise<void>;
   deploy(appId: string, r: { digest: string }): Promise<{ id: string; status: string; error?: { code: string; message: string } }>;
   deployments(appId: string): Promise<unknown>;
   authRequests(appId: string): Promise<{ requested: { app: unknown[]; delegate: unknown[]; offline: boolean; egress: string[]; public: string[] }; manifestHash: string }>;
   getGrant(appId: string): Promise<{ revision: number } | undefined>;
-  putGrant(appId: string, grant: unknown, options?: { ifMatch?: number }): Promise<unknown>;
+  putGrant(appId: string, grant: { app: unknown[]; delegate: unknown[]; offline: boolean; basedOnManifest: string; note: string }, options?: { ifMatch?: number }): Promise<unknown>;
   resources(appId: string): Promise<{ binding: string; access?: string }[]>;
   putResources(appId: string, decisions: unknown[]): Promise<unknown>;
   putSecret(appId: string, name: string, value: string): Promise<unknown>;
@@ -226,9 +227,44 @@ type AnyAdmin = {
   export(appId: string): Promise<Response>;
 };
 
-/** Deployments as either version returns them (0.1.0: a list; later: { active, deployments }). */
+type Client = Record<string, (...args: never[]) => Promise<unknown>>;
+const itemsOf = async <T>(p: Promise<unknown>) => ((await p) as { items: T[] }).items;
+
+/** A released client: 0.1.0 names, and grants with appPermissions and delegable. */
+function fromRelease(old: Client): AnyAdmin {
+  const admin = old as unknown as AnyAdmin;
+  return {
+    ...admin,
+    putGrant: (appId, { app, delegate, ...rest }, options) => admin.putGrant.call(old, appId, { appPermissions: app, delegable: delegate, ...rest } as never, options),
+  };
+}
+
+/** This repository's client: verbs first, and lists as pages. */
+function fromCurrent(c: ReturnType<typeof createAdminClient>): AnyAdmin {
+  return {
+    putPackage: c.putPackage,
+    deploy: c.deploy,
+    deployments: c.listDeployments,
+    authRequests: c.getAuthRequests,
+    getGrant: c.getGrant,
+    putGrant: (appId, grant, options) => c.putGrant(appId, grant as Parameters<typeof c.putGrant>[1], options),
+    resources: (appId) => itemsOf(c.listResources(appId)),
+    putResources: (appId, decisions) => c.putResources(appId, decisions as Parameters<typeof c.putResources>[1]),
+    putSecret: c.putSecret,
+    secrets: (appId) => itemsOf(c.listSecrets(appId)),
+    queues: (appId) => itemsOf(c.listQueues(appId)),
+    deadLetters: (appId, binding) => c.listDeadLetters(appId, binding),
+    replayDeadLetters: (appId, binding) => c.replayDeadLetters(appId, binding),
+    schedules: (appId) => itemsOf(c.listSchedules(appId)),
+    usage: c.getUsage,
+    export: c.export,
+  };
+}
+
+/** Deployments as any version returns them (a list, { active, deployments }, or { items, active }). */
 function deploymentList(r: unknown): { id: string; status: string; error?: { code: string; message: string } }[] {
-  return (Array.isArray(r) ? r : (r as { deployments: unknown[] }).deployments) as { id: string; status: string }[];
+  const h = r as { items?: unknown[]; deployments?: unknown[] };
+  return (Array.isArray(r) ? r : (h.items ?? h.deployments)) as { id: string; status: string }[];
 }
 
 async function deploy(admin: AnyAdmin, appId: string, pkg: { digest: string; zip: Uint8Array }): Promise<string> {
@@ -248,7 +284,7 @@ async function grantAll(admin: AnyAdmin, appId: string): Promise<void> {
   const grant = await admin.getGrant(appId).catch(() => undefined);
   await admin.putGrant(
     appId,
-    { appPermissions: ar.requested.app, delegable: ar.requested.delegate, offline: ar.requested.offline, basedOnManifest: ar.manifestHash, note: "upgrade drill" },
+    { app: ar.requested.app, delegate: ar.requested.delegate, offline: ar.requested.offline, basedOnManifest: ar.manifestHash, note: "upgrade drill" },
     grant ? { ifMatch: grant.revision } : {},
   );
   const states = await admin.resources(appId);
@@ -375,7 +411,7 @@ async function seed(o: { url: string; operatorKey: string; tenantId: string; sta
   const issuer = "https://upgrade.invalid/" + tenantId;
   const { key, publicJwk, privateJwk } = await old.host.generateSigningKey("EdDSA");
   await old.host.createOperatorClient({ url, operatorKey: o.operatorKey }).putTenant(tenantId, { issuer, jwks: { keys: [publicJwk] } });
-  const admin = old.host.createAdminClient({ url, tenantId, key }) as AnyAdmin;
+  const admin = fromRelease(old.host.createAdminClient({ url, tenantId, key }) as Client);
   const tokens = old.host.createTokenClient({ url, issuer, key }) as Tokens;
   const build = async (name: string) => (await old.cli.build({ dir: fixture(name), write: false, sourcemap: false })) as { digest: string; zip: Uint8Array };
   await deploy(admin, PEER, await build("peer"));
@@ -419,7 +455,7 @@ async function seed(o: { url: string; operatorKey: string; tenantId: string; sta
 
 async function clientsOf(s: State) {
   const key = await importSigningKey(s.privateJwk);
-  const admin = createAdminClient({ url: s.url, tenantId: s.tenantId, key }) as unknown as AnyAdmin;
+  const admin = fromCurrent(createAdminClient({ url: s.url, tenantId: s.tenantId, key }));
   const tokens = createTokenClient({ url: s.url, issuer: s.issuer, key }) as unknown as Tokens;
   return { admin, app: appCalls(s.url, s.tenantId, () => tokens) };
 }

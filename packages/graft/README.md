@@ -35,7 +35,7 @@ import { describeInstall } from "@graftweb/rootstock-graft/host";
 
 const d = describeInstall({
   graft: manifest,                                        // graft.json, or Graft's resolved manifest
-  rootstock: await admin.authRequests(manifest.id),       // absent when the app has no backend
+  rootstock: await admin.getAuthRequests(manifest.id),       // absent when the app has no backend
   graftGrant: previous?.grant,                            // to mark what is new
   backends: [await admin.describe("com.example.contacts")], // scope descriptions of other backends it asks for
 });

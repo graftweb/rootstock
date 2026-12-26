@@ -200,7 +200,7 @@ describe("an app's own limits", () => {
   it("have a ceiling: ROOTSTOCK_RATE_LIMITS's, else the limits themselves, unless the operator set one for the app", () => {
     expect(describeAppLimits(env, "a.b", undefined)).toMatchObject({ appId: "a.b", overrides: {}, ceiling: { app: { ratePerSecond: 500, burst: 1000 }, caller: { ratePerSecond: 50, burst: 100 } } });
     expect(describeAppLimits(env, "a.b", { ceiling: { app: { rate: 2000, burst: 4000 } } }).ceiling.app).toEqual({ ratePerSecond: 2000, burst: 4000 });
-    expect(() => checkWithinCeiling(env, undefined, { app: { rate: 600, burst: 100 } })).toThrow(expect.objectContaining({ code: "E_INVALID_REQUEST", detail: { name: "app", limit: { ratePerSecond: 600, burst: 100 }, ceiling: { ratePerSecond: 500, burst: 1000 } } }));
+    expect(() => checkWithinCeiling(env, undefined, { app: { rate: 600, burst: 100 } })).toThrow(expect.objectContaining({ code: "E_REQUEST_INVALID", detail: { name: "app", limit: { ratePerSecond: 600, burst: 100 }, ceiling: { ratePerSecond: 500, burst: 1000 } } }));
     expect(() => checkWithinCeiling(env, undefined, { caller: { rate: 51, burst: 100 } })).toThrow(/above the app's ceiling/);
     expect(() => checkWithinCeiling(env, { ceiling: { app: { rate: 2000, burst: 4000 } } }, { app: { rate: 600, burst: 1200 } })).not.toThrow();
   });

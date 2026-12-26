@@ -46,7 +46,7 @@ export function formatShared(list: SharedResourceInfo[]): string {
   if (!list.length) return "no shared resources in grants";
   const rows = [["RESOURCE", "BYTES", "OBJECTS", "QUOTA", "GRANTEES"]];
   for (const r of list) {
-    rows.push([r.resource, String(r.bytes), String(r.objects), r.quota + (r.quotaSet ? "" : " (default)"), r.grantees.map((g) => g.appId + " [" + g.access.join(",") + "]").join(", ") || "-"]);
+    rows.push([r.resource, String(r.bytes), String(r.objects), r.quota + (r.quotaSet ? "" : " (default)"), r.grantees.map((g) => g.appId + " [" + g.access + "]").join(", ") || "-"]);
   }
   return table(rows);
 }
@@ -68,10 +68,10 @@ async function readStdin(): Promise<string> {
 
 /** The deployment that was active before the current one: the newest superseded one older than it, with other code. */
 export function previousDeployment(history: DeploymentHistory): Deployment | undefined {
-  const i = history.deployments.findIndex((d) => d.id === history.active);
+  const i = history.items.findIndex((d) => d.id === history.active);
   if (i < 0) return undefined;
-  const current = history.deployments[i]!;
-  return history.deployments.slice(i + 1).find((d) => d.status === "superseded" && d.digest !== current.digest);
+  const current = history.items[i]!;
+  return history.items.slice(i + 1).find((d) => d.status === "superseded" && d.digest !== current.digest);
 }
 
 /** "; served n requests, m failed" for a deployment that had a canary. */
@@ -80,9 +80,9 @@ export function canaryCounts(d: Deployment): string {
 }
 
 export function formatDeployments(history: DeploymentHistory): string {
-  if (!history.deployments.length) return "no deployments";
+  if (!history.items.length) return "no deployments";
   const rows = [["", "ID", "VERSION", "SCHEMA", "STATUS", "CREATED", "ERROR"]];
-  for (const d of history.deployments) {
+  for (const d of history.items) {
     const status = d.status === "canary" && d.canary ? "canary " + d.canary.percent + "% (" + d.canary.served + "/" + d.canary.requests + ", " + d.canary.failed + " failed)" : d.status;
     rows.push([d.id === history.active ? "*" : "", d.id, d.version, String(d.schemaVersion), status, time(d.createdAt), d.error ? d.error.code + " " + d.error.message : ""]);
   }
@@ -127,14 +127,14 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
 
   if (cmd === "shared") {
     if (sub === "list") {
-      const list = await call("shared", client.sharedResources());
-      print(list, () => formatShared(list));
+      const list = await call("shared", client.listSharedResources());
+      print(list, () => formatShared(list.items));
       return 0;
     }
     const [type, name, size] = args;
     if ((type !== "kv" && type !== "blob") || !name) throw new CliError("shared " + sub + " needs a type (kv or blob) and a name", [], "rootstock shared " + sub + " <kv|blob> <name>");
     if (sub === "show") {
-      const r = await call("shared " + name, client.sharedResource(type, name));
+      const r = await call("shared " + name, client.getSharedResource(type, name));
       print(r, () => formatShared([r]));
     } else if (sub === "quota") {
       if (size === undefined) throw new CliError("shared quota needs a size, or default", [], "rootstock shared quota <kv|blob> <name> <size|default>");
@@ -157,14 +157,14 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
     case "deployments": {
       const limit = v.limit === undefined ? 20 : Number(v.limit);
       if (!Number.isInteger(limit) || limit < 1) throw new CliError("--limit must be a positive integer");
-      const h = await call("deployments", client.deployments(app, { limit }));
+      const h = await call("deployments", client.listDeployments(app, { limit }));
       print(h, () => formatDeployments(h));
       return 0;
     }
     case "rollback": {
       let to = v.to;
       if (!to) {
-        const h = await call("deployments", client.deployments(app, { limit: 200 }));
+        const h = await call("deployments", client.listDeployments(app, { limit: 200 }));
         if (!h.active) throw new CliError(app + " has no active deployment");
         const prev = previousDeployment(h);
         if (!prev) throw new CliError(app + " has no earlier deployment to roll back to", [], "rootstock deployments lists them; pass --to <deployment>.");
@@ -175,7 +175,7 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
       return 0;
     }
     case "canary": {
-      const d = await call("canary " + sub, client.canary(app, sub as "promote" | "abort"));
+      const d = await call("canary " + sub, client.endCanary(app, sub as "promote" | "abort"));
       print(d, () => (sub === "promote" ? "promoted the canary " + d.id + ": " + d.appId + "@" + d.version + " is active" : "aborted the canary " + d.id + " (" + d.version + "); the active deployment stays") + canaryCounts(d));
       return 0;
     }
@@ -194,8 +194,8 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
     }
     case "secrets": {
       if (sub === "list") {
-        const list = await call("secrets", client.secrets(app));
-        print(list, () => (list.length ? table([["NAME", "SET", "UPDATED", "FINGERPRINT"], ...list.map((s) => [s.name, s.set ? "yes" : "no", time(s.updatedAt), s.fingerprint ?? "-"])]) : "no secrets"));
+        const list = await call("secrets", client.listSecrets(app));
+        print(list, () => (list.items.length ? table([["NAME", "SET", "UPDATED", "FINGERPRINT"], ...list.items.map((s) => [s.name, s.set ? "yes" : "no", time(s.updatedAt), s.fingerprint ?? "-"])]) : "no secrets"));
         return 0;
       }
       const name = args[0];
@@ -209,7 +209,7 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
     case "grant": {
       const [grant, requests] = await Promise.all([
         call("grant", client.getGrant(app)),
-        call("auth-requests", client.authRequests(app)).catch((e: unknown) => {
+        call("auth-requests", client.getAuthRequests(app)).catch((e: unknown) => {
           if (e instanceof CliError && e.code === "E_NO_DEPLOYMENT") return undefined;
           throw e;
         }),
@@ -219,8 +219,8 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
         if (!grant) lines.push(app + " has no grant");
         else {
           lines.push(app + " grant revision " + grant.revision + (grant.decidedBy ? " by " + grant.decidedBy : "") + (grant.note ? "  (" + grant.note + ")" : ""));
-          lines.push("  app:       " + perms(grant.appPermissions).replace(/\n {4}/g, "\n             "));
-          lines.push("  delegable: " + perms(grant.delegable).replace(/\n {4}/g, "\n             "));
+          lines.push("  app:       " + perms(grant.app).replace(/\n {4}/g, "\n             "));
+          lines.push("  delegate:  " + perms(grant.delegate).replace(/\n {4}/g, "\n             "));
           lines.push("  offline:   " + (grant.offline ? "yes" : "no"));
         }
         if (!requests) lines.push("no active deployment: nothing is asked for");

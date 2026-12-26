@@ -25,7 +25,7 @@ export interface Tenant {
    */
   deploy(fixture: string, options?: DeployFixtureOptions): Promise<Deployment>;
   /** Grant an app every permission and resource its active deployment asks for. */
-  grantAll(appId: string, extra?: { appPermissions?: Permission[]; delegable?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
+  grantAll(appId: string, extra?: { app?: Permission[]; delegate?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
   /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
   call(appId: string, path: string, init?: RequestInit & { as?: { userId?: string; scope?: string } | "anonymous" | "none" }): Promise<Response>;
   /** The same as call, on the app's own origin (the target must serve app origins). */
@@ -81,28 +81,28 @@ export async function createTenant(target: Target): Promise<Tenant> {
     while (d.status !== "active" && d.status !== "failed" && d.status !== "canary") {
       if (Date.now() > until) throw new Error(`deployment ${d.id} still ${d.status}`);
       await new Promise((r) => setTimeout(r, 250));
-      d = (await admin.deployments(appId)).deployments.find((x) => x.id === d.id) ?? d;
+      d = (await admin.listDeployments(appId)).items.find((x) => x.id === d.id) ?? d;
     }
     if (d.status === "failed") throw Object.assign(new Error(`deployment failed: ${d.error?.code} ${d.error?.message}`), { code: d.error?.code });
     return d;
   }
 
   async function grantAll(appId: string, extra: Parameters<Tenant["grantAll"]>[1] = {}): Promise<void> {
-    const ar = await admin.authRequests(appId);
+    const ar = await admin.getAuthRequests(appId);
     const net: Permission[] = ar.requested.egress.map((o) => ({ resource: "net:" + o, access: ["fetch"] }));
     const pub: Permission[] = ar.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] }));
     await admin.putGrant(
       appId,
       {
-        appPermissions: [...ar.requested.app, ...net, ...pub, ...(extra.appPermissions ?? [])],
-        delegable: [...ar.requested.delegate, ...(extra.delegable ?? [])],
+        app: [...ar.requested.app, ...net, ...pub, ...(extra.app ?? [])],
+        delegate: [...ar.requested.delegate, ...(extra.delegate ?? [])],
         offline: ar.requested.offline,
         basedOnManifest: ar.manifestHash,
         note: "conformance",
       },
       ar.grant ? { ifMatch: ar.grant.revision } : {},
     );
-    const states = await admin.resources(appId);
+    const states = (await admin.listResources(appId)).items;
     const overrides = new Map((extra.resources ?? []).map((r) => [r.binding, r]));
     const decisions: ResourceDecision[] = states.map((s) => ({ binding: s.binding, granted: true, ...(s.access ? { access: s.access } : {}), ...overrides.get(s.binding) }));
     if (decisions.length) await admin.putResources(appId, decisions);

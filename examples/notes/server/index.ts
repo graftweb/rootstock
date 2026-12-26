@@ -29,7 +29,7 @@ const notes = router<Env>()
   })
   .post("/notes", { scope: "notes.write", user: true }, async (request, env, ctx) => {
     const body = (await request.json().catch(() => null)) as { text?: unknown } | null;
-    if (typeof body?.text !== "string" || !body.text.trim() || body.text.length > MAX_TEXT) throw new RootstockError("E_INVALID_REQUEST", "text: 1–10 000 characters");
+    if (typeof body?.text !== "string" || !body.text.trim() || body.text.length > MAX_TEXT) throw new RootstockError("E_REQUEST_INVALID", "text: 1–10 000 characters");
     const row = await env.DB.prepare("INSERT INTO notes (user_id, text, created_at) VALUES (?, ?, ?) RETURNING id, text, created_at").bind(requireUser(ctx), body.text.trim(), Date.now()).first();
     return Response.json(row, { status: 201 });
   })
@@ -52,7 +52,7 @@ const notes = router<Env>()
   // Notes from an NDJSON body ({"text": "..."} per line), read as it arrives; at most 5 000 per request.
   .post("/notes/import", { scope: "notes.write", user: true }, async (request, env, ctx) => {
     const userId = requireUser(ctx);
-    if (!request.body) throw new RootstockError("E_INVALID_REQUEST", 'send NDJSON lines of {"text": "..."}');
+    if (!request.body) throw new RootstockError("E_REQUEST_INVALID", 'send NDJSON lines of {"text": "..."}');
     let bytes = 0;
     const texts: string[] = [];
     for await (const line of lines(request.body, (n) => (bytes += n))) {
@@ -61,8 +61,8 @@ const notes = router<Env>()
       try {
         note = JSON.parse(line) as { text?: unknown } | null;
       } catch {}
-      if (typeof note?.text !== "string" || !note.text.trim() || note.text.length > MAX_TEXT) throw new RootstockError("E_INVALID_REQUEST", "line " + (texts.length + 1) + ': {"text": 1–10 000 characters}');
-      if (texts.length === MAX_IMPORT) throw new RootstockError("E_INVALID_REQUEST", "at most " + MAX_IMPORT + " notes per import");
+      if (typeof note?.text !== "string" || !note.text.trim() || note.text.length > MAX_TEXT) throw new RootstockError("E_REQUEST_INVALID", "line " + (texts.length + 1) + ': {"text": 1–10 000 characters}');
+      if (texts.length === MAX_IMPORT) throw new RootstockError("E_REQUEST_INVALID", "at most " + MAX_IMPORT + " notes per import");
       texts.push(note.text.trim());
     }
     const now = Date.now();

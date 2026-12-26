@@ -65,7 +65,7 @@ describe.skipIf(!built)("packages and check --against active with workerd", () =
     expect((await client.getPackage(APP, digest)).digest).toBe(digest);
     await expect(client.getPackage("com.test.other", digest)).rejects.toMatchObject({ code: "E_NOT_FOUND" });
     await expect(client.getPackage("com.test.other", "active")).rejects.toMatchObject({ code: "E_NO_DEPLOYMENT" });
-    await expect(client.getPackage(APP, "nope")).rejects.toMatchObject({ code: "E_INVALID_REQUEST" });
+    await expect(client.getPackage(APP, "nope")).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
   });
 
   it("compares the source with the active deployment", async () => {

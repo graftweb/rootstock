@@ -194,7 +194,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   async function decideCanary(tenantId: string, appId: string, body: CanaryRequest): Promise<Deployment> {
-    if (body?.action !== "promote" && body?.action !== "abort") throw new RootstockError("E_INVALID_REQUEST", 'the canary needs { action: "promote" | "abort" }');
+    if (body?.action !== "promote" && body?.action !== "abort") throw new RootstockError("E_REQUEST_INVALID", 'the canary needs { action: "promote" | "abort" }');
     const end = unwrap((await registry(tenantId).decideCanary(appId, body.action)) as Result<CanaryEnd>);
     await ended(tenantId, end);
     return end.deployment;
@@ -246,7 +246,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         : "the circuit breaker suspended the app" +
           (s?.reason.probe ? " again: a probe failed (" + s.reason.kind + ")" : ": " + s?.reason.strikes + " " + s?.reason.kind + " strikes within " + Math.round((s?.reason.windowMs ?? 0) / 1000) + " s") +
           (s?.retryAt ? "; probes from " + new Date(s.retryAt).toISOString() : "; until it is redeployed or resumed");
-    const event: BreakerAlertEvent = { id: crypto.randomUUID(), type: change.type, tenantId, appId: change.appId, deployment: change.deployment, at: change.at, ...(s ? { suspension: s } : {}) };
+    const event: BreakerAlertEvent = { id: crypto.randomUUID(), type: change.type, tenantId, appId: change.appId, deployment: change.deployment, occurredAt: change.at, ...(s ? { suspension: s } : {}) };
     console.warn(JSON.stringify({ rootstock: "alert", tenantId, appId: change.appId, resource: "breaker", type: change.type, deployment: change.deployment, message }));
     try {
       await logObject(env, tenantId, change.appId).breakerAlert(event, message);
@@ -274,7 +274,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (c) {
       const tenantId = safeDecode(c[1]!) ?? "";
       const appId = safeDecode(c[2]!) ?? "";
-      if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid tenant or app id");
+      if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid tenant or app id");
       if (request.method === "PUT") return setRateLimits(tenantId, appId, "ceiling", parseAppLimitSettings(await json(request)));
       if (request.method === "DELETE") return setRateLimits(tenantId, appId, "ceiling", null);
       return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "PUT, DELETE" } });
@@ -284,11 +284,11 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (request.method !== "POST") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "POST" } });
     const tenantId = safeDecode(m[1]!) ?? "";
     const appId = safeDecode(m[2]!) ?? "";
-    if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid tenant or app id");
+    if (!TENANT_ID_PATTERN.test(tenantId) || !isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid tenant or app id");
     const body = await json<StrikeRequest>(request);
-    if (!STRIKE_KINDS.includes(body?.kind)) throw new RootstockError("E_INVALID_REQUEST", "a strike needs { kind: " + STRIKE_KINDS.map((k) => JSON.stringify(k)).join(" | ") + " }");
+    if (!STRIKE_KINDS.includes(body?.kind)) throw new RootstockError("E_REQUEST_INVALID", "a strike needs { kind: " + STRIKE_KINDS.map((k) => JSON.stringify(k)).join(" | ") + " }");
     for (const key of ["deployment", "requestId", "cause"] as const) {
-      if (body[key] !== undefined && typeof body[key] !== "string") throw new RootstockError("E_INVALID_REQUEST", key + " must be a string");
+      if (body[key] !== undefined && typeof body[key] !== "string") throw new RootstockError("E_REQUEST_INVALID", key + " must be a string");
     }
     const deployment = body.deployment ?? (await pointer(tenantId, appId, true))?.deployment.id;
     if (!deployment) throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
@@ -298,7 +298,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   async function upload(request: Request, tenantId: string, appId: string, digest: string): Promise<Response> {
-    if (!DIGEST_PATTERN.test(digest)) throw new RootstockError("E_INVALID_REQUEST", "the digest must be 64 lowercase hex digits");
+    if (!DIGEST_PATTERN.test(digest)) throw new RootstockError("E_REQUEST_INVALID", "the digest must be 64 lowercase hex digits");
     const reg = registry(tenantId);
     const existing = (await reg.hasPackage(digest)) as StoredPackage | null;
     if (existing) {
@@ -430,7 +430,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   async function rollback(tenantId: string, appId: string, body: RollbackRequest): Promise<Deployment> {
-    if (typeof body?.to !== "string") throw new RootstockError("E_INVALID_REQUEST", "rollback needs { to: <deployment id> }");
+    if (typeof body?.to !== "string") throw new RootstockError("E_REQUEST_INVALID", "rollback needs { to: <deployment id> }");
     const reg = registry(tenantId);
     const target = (await reg.deployment(appId, body.to)) as Deployment | null;
     if (!target) throw new RootstockError("E_NOT_FOUND", "no such deployment of this app", { deployment: body.to });
@@ -469,7 +469,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
    * as a new deployment. Blobs, queues and secrets keep their current state.
    */
   async function restore(tenantId: string, appId: string, body: RestoreRequest): Promise<Deployment> {
-    if (typeof body?.before !== "string") throw new RootstockError("E_INVALID_REQUEST", "restore needs { before: <deployment id> }");
+    if (typeof body?.before !== "string") throw new RootstockError("E_REQUEST_INVALID", "restore needs { before: <deployment id> }");
     const reg = registry(tenantId);
     const target = (await reg.deployment(appId, body.before)) as Deployment | null;
     if (!target) throw new RootstockError("E_NOT_FOUND", "no such deployment of this app", { deployment: body.before });
@@ -489,7 +489,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
 
   async function promote(tenantId: string, draftId: string, body: { expectedActive?: string | null }): Promise<Deployment> {
     const base = draftBase(draftId);
-    if (!base) throw new RootstockError("E_INVALID_REQUEST", draftId + " is not a draft id (<appId>--draft-<n>)");
+    if (!base) throw new RootstockError("E_REQUEST_INVALID", draftId + " is not a draft id (<appId>--draft-<n>)");
     const draft = await pointer(tenantId, draftId, true);
     if (!draft) throw new RootstockError("E_NO_DEPLOYMENT", "the draft has no active deployment to promote");
     return deploy(tenantId, base, draft.deployment.digest, { expectedActive: body?.expectedActive, migrate: true, dryRunFirst: true, check: true });
@@ -546,10 +546,10 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (u) {
       if (request.method !== "POST") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "POST" } });
       const userId = safeDecode(u[1]!) ?? "";
-      if (userId === "" || userId.length > 256) throw new RootstockError("E_INVALID_REQUEST", "a user id has 1–256 characters");
+      if (userId === "" || userId.length > 256) throw new RootstockError("E_REQUEST_INVALID", "a user id has 1–256 characters");
       const body = await json<{ apps?: unknown }>(request, true);
       if (body.apps !== undefined && (!Array.isArray(body.apps) || !body.apps.every((a) => typeof a === "string" && isAppId(a)))) {
-        throw new RootstockError("E_INVALID_REQUEST", "apps must be a list of app ids");
+        throw new RootstockError("E_REQUEST_INVALID", "apps must be a list of app ids");
       }
       return Response.json(await purgeUser(tenantId, userId, body.apps as string[] | undefined));
     }
@@ -561,13 +561,13 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
     const known = rest === "" || rest === "/data" || rest === "/import" || rest.startsWith("/import/") || rest === "/deployments" || rest === "/rollback" || rest === "/restore" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/rate-limits" || rest === "/canary" || rest.startsWith("/packages/");
     if (!known) return undefined;
-    if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
+    if (!isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid app id: " + appId);
 
     if (route(/^\/packages\/[^/]+$/, "PUT")) return upload(request, tenantId, appId, rest.slice("/packages/".length));
     if (route(/^\/packages\/[^/]+$/, "GET")) return download(tenantId, appId, rest.slice("/packages/".length));
     if (route("/deployments", "POST")) {
       const body = await json<DeployRequest>(request);
-      if (typeof body.digest !== "string") throw new RootstockError("E_INVALID_REQUEST", "a deployment needs { digest }");
+      if (typeof body.digest !== "string") throw new RootstockError("E_REQUEST_INVALID", "a deployment needs { digest }");
       const canary = body.canary === undefined ? undefined : canaryOptions(body.canary);
       return Response.json(await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true, check: true, ...(canary ? { canary } : {}) }), { status: 201 });
     }
@@ -618,7 +618,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       const p = await pointer(tenantId, appId, true);
       if (!p) throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment");
       digest = p.deployment.digest;
-    } else if (!DIGEST_PATTERN.test(which)) throw new RootstockError("E_INVALID_REQUEST", "a package is named by its digest (64 lowercase hex digits) or \"active\"");
+    } else if (!DIGEST_PATTERN.test(which)) throw new RootstockError("E_REQUEST_INVALID", "a package is named by its digest (64 lowercase hex digits) or \"active\"");
     const reg = registry(tenantId);
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
     // Another app's package is as absent as one never uploaded.
@@ -659,13 +659,13 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     }
     const allowed = unwrap((await reg.touchImport(appId)) as Result<{ type: string; binding: string }[]>);
     if (!allowed.some((r) => r.type === type && r.binding === binding)) {
-      throw new RootstockError("E_INVALID_REQUEST", "the import did not declare " + type + " " + binding, { type, binding });
+      throw new RootstockError("E_REQUEST_INVALID", "the import did not declare " + type + " " + binding, { type, binding });
     }
     const body = request.body ?? new Response("").body!;
     if (type === "sql") return Response.json(await deps.infra.importSql(tenantId, appId, binding, body));
     if (type === "kv") return Response.json(await deps.infra.importKv(tenantId, appId, binding, body));
     const key = url.searchParams.get("key");
-    if (!key) throw new RootstockError("E_INVALID_REQUEST", "a blob import needs ?key=");
+    if (!key) throw new RootstockError("E_REQUEST_INVALID", "a blob import needs ?key=");
     // The object's size: ?size= (a streamed body has no Content-Length), else Content-Length.
     const length = url.searchParams.get("size") ?? request.headers.get("content-length");
     const size = length !== null && /^\d+$/.test(length) ? Number(length) : undefined;
@@ -676,10 +676,10 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       try {
         meta = JSON.parse(rawMeta) as Record<string, string>;
       } catch {
-        throw new RootstockError("E_INVALID_REQUEST", "meta must be a JSON object of strings");
+        throw new RootstockError("E_REQUEST_INVALID", "meta must be a JSON object of strings");
       }
       if (typeof meta !== "object" || meta === null || Array.isArray(meta) || !Object.values(meta).every((v) => typeof v === "string")) {
-        throw new RootstockError("E_INVALID_REQUEST", "meta must be a JSON object of strings");
+        throw new RootstockError("E_REQUEST_INVALID", "meta must be a JSON object of strings");
       }
     }
     return Response.json(
@@ -699,15 +699,16 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant };
 }
 
-/** DeployRequest.canary with its defaults; E_INVALID_REQUEST when out of bounds. */
+/** DeployRequest.canary with its defaults; E_REQUEST_INVALID when out of bounds. */
 export function canaryOptions(input: CanaryOptions): Required<CanaryOptions> {
-  if (!input || typeof input !== "object") throw new RootstockError("E_INVALID_REQUEST", "canary must be { percent, requests?, maxErrorRate?, minutes? }");
-  const out = { percent: input.percent, requests: input.requests ?? CANARY.requests, maxErrorRate: input.maxErrorRate ?? CANARY.maxErrorRate, minutes: input.minutes ?? CANARY.minutes };
-  const bad = (field: string, rule: string) => new RootstockError("E_INVALID_REQUEST", "canary." + field + " must be " + rule, { [field]: (input as unknown as Record<string, unknown>)[field] });
+  if (!input || typeof input !== "object") throw new RootstockError("E_REQUEST_INVALID", "canary must be { percent, requests?, maxErrorRate?, durationMinutes? }");
+  if ("minutes" in input) throw new RootstockError("E_REQUEST_INVALID", "canary.minutes is now canary.durationMinutes");
+  const out = { percent: input.percent, requests: input.requests ?? CANARY.requests, maxErrorRate: input.maxErrorRate ?? CANARY.maxErrorRate, durationMinutes: input.durationMinutes ?? CANARY.minutes };
+  const bad = (field: string, rule: string) => new RootstockError("E_REQUEST_INVALID", "canary." + field + " must be " + rule, { [field]: (input as unknown as Record<string, unknown>)[field] });
   if (typeof out.percent !== "number" || !(out.percent >= 1 && out.percent <= 99)) throw bad("percent", "a number from 1 to 99");
   if (!Number.isInteger(out.requests) || out.requests < 1 || out.requests > CANARY.maxRequests) throw bad("requests", "an integer from 1 to " + CANARY.maxRequests);
   if (typeof out.maxErrorRate !== "number" || !(out.maxErrorRate >= 0 && out.maxErrorRate <= 1)) throw bad("maxErrorRate", "a number from 0 to 1");
-  if (typeof out.minutes !== "number" || !(out.minutes > 0 && out.minutes <= CANARY.maxMinutes)) throw bad("minutes", "a number above 0 and at most " + CANARY.maxMinutes);
+  if (typeof out.durationMinutes !== "number" || !(out.durationMinutes > 0 && out.durationMinutes <= CANARY.maxMinutes)) throw bad("durationMinutes", "a number above 0 and at most " + CANARY.maxMinutes);
   return out;
 }
 
@@ -715,11 +716,11 @@ export function canaryOptions(input: CanaryOptions): Required<CanaryOptions> {
 function parseDataExport(body: unknown): DataExport["resources"] {
   const e = body as Partial<DataExport> | null;
   if (!e || typeof e !== "object" || e.format !== 1 || !Array.isArray(e.resources)) {
-    throw new RootstockError("E_INVALID_REQUEST", "the body must be rootstock-export.json of an export (format 1)");
+    throw new RootstockError("E_REQUEST_INVALID", "the body must be rootstock-export.json of an export (format 1)");
   }
   const seen = new Set<string>();
   return e.resources.map((r, i) => {
-    const issue = (what: string) => new RootstockError("E_INVALID_REQUEST", "resources[" + i + "]: " + what, { index: i });
+    const issue = (what: string) => new RootstockError("E_REQUEST_INVALID", "resources[" + i + "]: " + what, { index: i });
     if (!r || typeof r.binding !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(r.binding)) throw issue("binding must be a binding name");
     if (r.type !== "sql" && r.type !== "kv" && r.type !== "blob" && r.type !== "queue") throw issue("type must be sql, kv, blob or queue");
     if (seen.has(r.type + ":" + r.binding)) throw issue(r.binding + " appears twice");
@@ -750,7 +751,7 @@ async function json<T>(request: Request, optional = false): Promise<T> {
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new RootstockError("E_INVALID_REQUEST", "the request body must be JSON");
+    throw new RootstockError("E_REQUEST_INVALID", "the request body must be JSON");
   }
 }
 

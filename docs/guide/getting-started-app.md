@@ -137,6 +137,8 @@ export default defineWorker<Env>({
 
 A resource the host did not grant is absent from `env`; `env.RS.resources[name]` says why. `@graftweb/rootstock` exports the interfaces' types.
 
+The bindings follow Cloudflare's closely but are not identical, so code written for both should stay inside what they share. KV `list` answers `{ keys, list_complete, cursor? }`, as on Cloudflare. A blob's custom metadata is `meta` (R2: `customMetadata`) and its `uploaded` time is epoch milliseconds (R2: a `Date`).
+
 ## 5. Migrations
 
 `migrations/0001_init.sql`:

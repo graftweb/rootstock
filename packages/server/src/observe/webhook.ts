@@ -43,7 +43,7 @@ export async function sign(secret: string, data: string): Promise<string> {
 }
 
 function invalid(message: string, detail?: Record<string, unknown>): RootstockError {
-  return new RootstockError("E_INVALID_REQUEST", message, detail);
+  return new RootstockError("E_REQUEST_INVALID", message, detail);
 }
 
 /** https anywhere public; http only to the local machine (development). */

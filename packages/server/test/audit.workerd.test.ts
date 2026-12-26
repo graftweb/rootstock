@@ -71,7 +71,7 @@ describe("the audit log on workerd", () => {
     // private_key_jwt through auth's own routes: the JWT (and its jti) is checked once.
     const jwt = createAdminClient({ url: base, tenantId: "acme", key });
     await jwt.putPolicy({ allowDirectClients: true });
-    const grant = await jwt.putGrant(APP, { appPermissions: [], delegable: [], offline: false });
+    const grant = await jwt.putGrant(APP, { app: [], delegate: [], offline: false });
     await jwt.revokeUser("u1");
 
     const { items } = await audit();
@@ -103,7 +103,7 @@ describe("the audit log on workerd", () => {
     expect((await audit("?appId=" + APP)).items.every((e) => e.appId === APP)).toBe(true);
     expect((await audit("?action=secret.put")).items.map((e) => e.action)).toEqual(["secret.put"]);
     const client = createAdminClient({ url: base, tenantId: "acme", apiKey: ADMIN });
-    const page = await client.audit({ action: "deployment.create" });
+    const page = await client.listAudit({ action: "deployment.create" });
     expect(page.items).toHaveLength(1);
     expect(page.cursor).toBe(page.items[0]!.id);
     expect((await admin("/v1/audit?limit=0")).status).toBe(400);

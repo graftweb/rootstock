@@ -31,7 +31,7 @@ async function fakeGateway() {
     }
     const d = { id: "dep1", appId: "com.example.notes", digest: "x", version: "0.1.0", schemaVersion: 1, createdAt: 1 };
     if (req.method === "POST" && req.url!.endsWith("/deployments")) return json(202, { ...d, status: "migrating" });
-    if (req.method === "GET" && req.url!.endsWith("/deployments")) return json(200, { active: polls > 0 ? d.id : null, deployments: [{ ...d, status: ++polls > 1 ? "active" : "activating" }] });
+    if (req.method === "GET" && req.url!.endsWith("/deployments")) return json(200, { active: polls > 0 ? d.id : null, items: [{ ...d, status: ++polls > 1 ? "active" : "activating" }] });
     // Like Cloudflare: zstd when the request offers it.
     if (req.url === "/dev/com.example.notes/encoded") {
       if (/zstd/.test(req.headers["accept-encoding"] ?? "")) return res.writeHead(200, { "content-type": "application/json", "content-encoding": "zstd" }).end(Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0, 0]));

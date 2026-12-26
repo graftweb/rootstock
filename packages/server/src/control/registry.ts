@@ -19,6 +19,7 @@ import {
   type CanaryState,
   type Deployment,
   type DeploymentCheck,
+  type DeploymentHistory,
   type DeploymentStatus,
   type ErrorCode,
   type RootstockManifest,
@@ -31,6 +32,7 @@ import type { PlatformEnv } from "../env.js";
 import type { AppLimitSettings, StoredAppRateLimits } from "../ratelimit.js";
 import { createInfra } from "../infra/index.js";
 import { cooldownMs, type BreakerPolicy } from "./breaker.js";
+import { currentCode, withLegacyCanary, withOccurredAt, withSuspendedAt } from "../legacy.js";
 
 /** Audit entries kept per tenant, and for how long. */
 export const AUDIT_MAX_ENTRIES = 100_000;
@@ -234,7 +236,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   // ---- audit (append only: nothing changes or deletes an entry but its age) ----
 
   appendAudit(entry: NewAuditEntry): void {
-    this.sql.exec("INSERT INTO audit (at, action, app_id, data) VALUES (?, ?, ?, ?)", entry.at, entry.action, entry.appId ?? null, JSON.stringify(entry));
+    this.sql.exec("INSERT INTO audit (at, action, app_id, data) VALUES (?, ?, ?, ?)", entry.occurredAt, entry.action, entry.appId ?? null, JSON.stringify(entry));
     const last = this.sql.exec<{ seq: number }>("SELECT max(seq) AS seq FROM audit").one().seq;
     // Two range deletes on indexes: one with OR would scan the table.
     this.sql.exec("DELETE FROM audit WHERE seq <= ?", last - AUDIT_MAX_ENTRIES);
@@ -253,7 +255,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       .exec<{ seq: number; data: string }>(`SELECT seq, data FROM audit ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY seq ${order} LIMIT ?`, ...args, q.limit)
       .toArray();
     if (order === "DESC") rows.reverse();
-    const items = rows.map((r) => ({ id: String(r.seq), ...(JSON.parse(r.data) as NewAuditEntry) }));
+    const items = rows.map((r) => ({ id: String(r.seq), ...withOccurredAt(JSON.parse(r.data) as NewAuditEntry) }));
     const last = items.length ? items[items.length - 1]!.id : q.after !== undefined ? String(q.after) : this.sql.exec<{ seq: number | null }>("SELECT max(seq) AS seq FROM audit").one().seq?.toString();
     return { items, ...(last ? { cursor: last } : {}) };
   }
@@ -375,13 +377,13 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return row ? toDeployment(row) : null;
   }
 
-  deployments(appId: string, limit = 50): { active: string | null; deployments: Deployment[] } {
+  deployments(appId: string, limit = 50): DeploymentHistory {
     const active = (this.sql.exec<Row>("SELECT active FROM apps WHERE app_id = ?", appId).toArray()[0]?.active as string | null | undefined) ?? null;
-    const deployments = this.sql
+    const items = this.sql
       .exec<Row>("SELECT * FROM deployments WHERE app_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", appId, limit)
       .toArray()
       .map(toDeployment);
-    return { active, deployments };
+    return { items, active };
   }
 
   /**
@@ -508,7 +510,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
         return err("E_CONFLICT", "a canary needs an active deployment to run next to; deploy without canary first");
       }
       const now = Date.now();
-      const state: CanaryState = { ...options, startedAt: now, deadline: now + options.minutes * 60_000, served: 0, failed: 0 };
+      const state: CanaryState = { ...options, startedAt: now, deadlineAt: now + options.durationMinutes * 60_000, served: 0, failed: 0 };
       this.sql.exec("UPDATE deployments SET status = 'canary', check_result = ?, canary = ? WHERE id = ?", JSON.stringify(check), JSON.stringify(state), id);
       // The alarm that decides canaries at their deadline runs without a request, so it needs to know its tenant.
       this.sql.exec("INSERT INTO meta (key, value) VALUES ('tenant', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", tenantId);
@@ -525,7 +527,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     return this.thenSchedule((): CanaryEnd | null => {
       const row = this.sql.exec<Row>("SELECT * FROM deployments WHERE app_id = ? AND id = ? AND status = 'canary'", appId, id).toArray()[0];
       if (!row) return null;
-      const state = JSON.parse(row.canary as string) as CanaryState;
+      const state = canaryOf(row);
       state.served++;
       if (failed) state.failed++;
       if (state.failed > state.maxErrorRate * state.requests) return this.endCanary(row, state, "failed", { kind: "platform" });
@@ -551,7 +553,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       this.sql
         .exec<Row>("SELECT * FROM deployments WHERE status = 'canary'")
         .toArray()
-        .filter((row) => canaryOf(row).deadline <= now)
+        .filter((row) => canaryOf(row).deadlineAt <= now)
         .map((row) => {
           const s = canaryOf(row);
           return this.endCanary(row, s, s.failed > s.maxErrorRate * Math.max(s.served, 1) ? "failed" : "promoted", { kind: "platform" });
@@ -735,7 +737,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     for (const appId of due) {
       const result = await this.purgeData(appId, tenantId);
       if (!result.ok) this.sql.exec("UPDATE lifecycle SET purge_at = ? WHERE app_id = ? AND purge_at IS NOT NULL", Date.now() + PURGE_RETRY_MS, appId);
-      else this.appendAudit({ at: result.value.purgedAt, action: "data.purge", actor: { kind: "platform" }, appId, detail: { reason: "retention" } });
+      else this.appendAudit({ occurredAt: result.value.purgedAt, action: "data.purge", actor: { kind: "platform" }, appId, detail: { reason: "retention" } });
     }
   }
 
@@ -880,7 +882,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   }
 
   private suspendedChange(appId: string, input: StrikeInput, detail: Record<string, unknown>, policy: BreakerPolicy, now: number): BreakerChange {
-    const entry: NewAuditEntry = { at: now, action: "app.suspend", actor: { kind: "platform" }, appId, detail: { deployment: input.deployment, ...detail } };
+    const entry: NewAuditEntry = { occurredAt: now, action: "app.suspend", actor: { kind: "platform" }, appId, detail: { deployment: input.deployment, ...detail } };
     if (input.requestId) entry.requestId = input.requestId;
     this.appendAudit(entry);
     return { type: "app.suspended", appId, deployment: input.deployment, suspension: this.suspended(appId, policy, now)!, at: now };
@@ -922,7 +924,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
         return null;
       }
       this.clearBreaker(appId);
-      this.appendAudit({ at: now, action: "app.resume", actor: { kind: "platform" }, appId, detail: { deployment: row.deployment, level: row.level, probes: count } });
+      this.appendAudit({ occurredAt: now, action: "app.resume", actor: { kind: "platform" }, appId, detail: { deployment: row.deployment, level: row.level, probes: count } });
       return { type: "app.resumed", appId, deployment: row.deployment as string, at: now };
     });
   }
@@ -959,7 +961,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     const level = (row.level as number | null) ?? 1;
     const cooldown = policy.probes > 0 ? cooldownMs(policy, level) : undefined;
     return {
-      since: row.since as number,
+      suspendedAt: row.since as number,
       deployment: row.deployment as string,
       reason: JSON.parse(row.reason as string) as Suspension["reason"],
       level,
@@ -1011,7 +1013,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     }
     if (actor) {
       this.appendAudit({
-        at: now,
+        occurredAt: now,
         action: "canary.end",
         actor,
         appId,
@@ -1036,7 +1038,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     const times = this.sql
       .exec<Row>("SELECT canary FROM deployments WHERE status = 'canary'")
       .toArray()
-      .map((r) => (JSON.parse(r.canary as string) as CanaryState).deadline);
+      .map((r) => canaryOf(r).deadlineAt);
     const purge = this.sql.exec<Row>("SELECT min(l.purge_at) AS t FROM lifecycle l JOIN apps a ON a.app_id = l.app_id WHERE a.active IS NULL").one().t as number | null;
     if (purge !== null) times.push(purge);
     const wake = this.meta("wake_at");
@@ -1059,11 +1061,11 @@ function toPackage(row: Row): StoredPackage {
 }
 
 function canaryOf(row: Row): CanaryState {
-  return JSON.parse(row.canary as string) as CanaryState;
+  return withLegacyCanary(JSON.parse(row.canary as string) as CanaryState);
 }
 
 function toStrike(row: Row): Strike {
-  const s: Strike = { kind: row.kind as StrikeKind, at: row.at as number, deployment: row.deployment as string };
+  const s: Strike = { kind: row.kind as StrikeKind, occurredAt: row.at as number, deployment: row.deployment as string };
   if (row.request_id != null) s.requestId = row.request_id as string;
   if (row.cause != null) s.cause = row.cause as string;
   if (row.caller != null) s.caller = row.caller as string;
@@ -1081,9 +1083,12 @@ function toDeployment(row: Row): Deployment {
     createdAt: row.created_at as number,
   };
   if (row.activated_at != null) d.activatedAt = row.activated_at as number;
-  if (row.error != null) d.error = JSON.parse(row.error as string) as NonNullable<Deployment["error"]>;
+  if (row.error != null) {
+    const error = JSON.parse(row.error as string) as NonNullable<Deployment["error"]>;
+    d.error = { ...error, code: currentCode(error.code) };
+  }
   if (row.check_result != null) d.check = JSON.parse(row.check_result as string) as DeploymentCheck;
-  if (row.canary != null) d.canary = JSON.parse(row.canary as string) as CanaryState;
+  if (row.canary != null) d.canary = canaryOf(row);
   if (row.restored_before != null) d.restoredBefore = row.restored_before as string;
   return d;
 }

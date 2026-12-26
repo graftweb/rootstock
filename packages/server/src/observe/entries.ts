@@ -24,7 +24,7 @@ export function consoleEntries(raw: unknown, deployment: string, now = Date.now(
       type,
       level: level as ConsoleLevel,
       message: message.length > MAX_MESSAGE ? message.slice(0, MAX_MESSAGE) + "…" : message,
-      at: typeof at === "number" && Number.isFinite(at) ? Math.min(at, now) : now,
+      occurredAt: typeof at === "number" && Number.isFinite(at) ? Math.min(at, now) : now,
       deployment,
       ...(typeof requestId === "string" && requestId.length <= 64 ? { requestId } : {}),
     });

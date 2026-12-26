@@ -143,7 +143,7 @@ the upgrade ([conformance README](../../packages/conformance/README.md#upgrade-d
   - self-hosted, the watchdog's events on stderr (`"source":"rootstock-watchdog"`): `restarting`, `attributed`,
     `suspended`, `gave-up`;
   - `{"rootstock":"tenant-deleted",…}`, the operator's record of a tenant deletion.
-- **Metrics**: per app with `admin.metrics()` or `rootstock metrics`, kept per 5 minutes for 35 days and per day for
+- **Metrics**: per app with `admin.getMetrics()` or `rootstock metrics`, kept per 5 minutes for 35 days and per day for
   400. On Cloudflare the same counts go to the Analytics Engine dataset `rootstock_usage` (index `<tenant>/<app>`),
   for dashboards across apps and tenants. They are operational numbers, not a billing ledger.
 - **Usage alerts**: each tenant can register a signed webhook with thresholds per hour or day
@@ -188,10 +188,10 @@ Every suspension and resumption is written to the app's log as an alert (`type: 
 
 When an app is suspended:
 
-1. `admin.suspension(appId)` lists the level, `retryAt`, probe progress and the strikes (kind, caller, deployment,
-   request id). Read those requests in the app's log (`admin.logs(appId, { requestId })`).
+1. `admin.getSuspension(appId)` lists the level, `retryAt`, probe progress and the strikes (kind, caller, deployment,
+   request id). Read those requests in the app's log (`admin.listLogs(appId, { requestId })`).
 2. Fix it and deploy, or roll back: any new deployment or rollback clears the record. To resume it unchanged without
-   waiting for the probes, `admin.resume(appId)` (`DELETE /v1/apps/{id}/suspension`).
+   waiting for the probes, `admin.deleteSuspension(appId)` (`DELETE /v1/apps/{id}/suspension`).
 3. Queue messages wait meanwhile without using up their attempts and are delivered once the app is back; scheduled
    runs that fell in the suspension were skipped.
 

@@ -265,7 +265,7 @@ describe("gateway, control and runtime on workerd", () => {
     const grant = await admin("/v1/apps/com.acme.hello/grant", {
       method: "PUT",
       headers: { "if-match": "0" },
-      body: JSON.stringify({ appPermissions: [{ resource: "public:/public/", access: ["anonymous"] }], delegable: [], offline: false }),
+      body: JSON.stringify({ app: [{ resource: "public:/public/", access: ["anonymous"] }], delegate: [], offline: false }),
     });
     expect(grant.status, await grant.clone().text()).toBeLessThan(300);
     const res = await fetch(base + "/acme/com.acme.hello/public/ping");
@@ -390,7 +390,7 @@ describe("gateway, control and runtime on workerd", () => {
     // Above the platform's ceiling (by default, its limits) until the operator raises it for the app.
     const above = await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 300, burst: 600 } }) });
     expect(above.status).toBe(400);
-    expect(await above.json()).toMatchObject({ error: { code: "E_INVALID_REQUEST", detail: { name: "app", ceiling: { ratePerSecond: 100, burst: 200 } } } });
+    expect(await above.json()).toMatchObject({ error: { code: "E_REQUEST_INVALID", detail: { name: "app", ceiling: { ratePerSecond: 100, burst: 200 } } } });
     expect((await operator("PUT", { app: { ratePerSecond: 1000, burst: 2000 } })).status).toBe(200);
     expect(await (await admin(limits, { method: "PUT", body: JSON.stringify({ app: { ratePerSecond: 300, burst: 600 } }) })).json()).toMatchObject({ limits: { app: { ratePerSecond: 300, burst: 600 } } });
     // Lower than the default: the app's total takes effect at once.
@@ -453,9 +453,9 @@ describe("gateway, control and runtime on workerd", () => {
     expect(back.status).toBe(201);
     expect(await (await asHost("/acme/com.acme.hello/x")).text()).toBe("v1.0.0 /x");
 
-    const history = (await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string; deployments: { id: string; status: string }[] };
-    expect(history.deployments.map((d) => d.status)).toEqual(["active", "superseded", "superseded"]);
-    expect(history.active).toBe(history.deployments[0]!.id);
+    const history = (await (await admin("/v1/apps/com.acme.hello/deployments")).json()) as { active: string; items: { id: string; status: string }[] };
+    expect(history.items.map((d) => d.status)).toEqual(["active", "superseded", "superseded"]);
+    expect(history.active).toBe(history.items[0]!.id);
   });
 
   it("describes the active deployment", async () => {
@@ -509,8 +509,8 @@ describe("gateway, control and runtime on workerd", () => {
     const failed = await admin("/v1/apps/com.acme.db/deployments", { method: "POST", body: JSON.stringify({ digest: d2 }) });
     expect(failed.status).toBe(422);
     expect(((await failed.json()) as { error: { code: string } }).error.code).toBe("E_MIGRATION_FAILED");
-    const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { deployments: { status: string; digest: string }[] };
-    expect(history.deployments.map((d) => d.status)).toEqual(["failed", "active"]);
+    const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { items: { status: string; digest: string }[] };
+    expect(history.items.map((d) => d.status)).toEqual(["failed", "active"]);
   });
 
   it("refuses a deployment whose required secrets are not set, before migrating", async () => {
@@ -524,8 +524,8 @@ describe("gateway, control and runtime on workerd", () => {
     expect((await admin("/v1/apps/com.acme.secret/packages/" + digest, { method: "PUT", body: storedZip(files) })).status).toBe(201);
     const refused = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });
     expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("E_SECRET_MISSING");
-    const history = (await (await admin("/v1/apps/com.acme.secret/deployments")).json()) as { deployments: unknown[] };
-    expect(history.deployments).toEqual([]);
+    const history = (await (await admin("/v1/apps/com.acme.secret/deployments")).json()) as { items: unknown[] };
+    expect(history.items).toEqual([]);
     const put = await admin("/v1/apps/com.acme.secret/secrets/API_KEY", { method: "PUT", body: JSON.stringify({ value: "k" }) });
     expect(put.ok, await put.text()).toBe(true);
     const dep = await admin("/v1/apps/com.acme.secret/deployments", { method: "POST", body: JSON.stringify({ digest }) });

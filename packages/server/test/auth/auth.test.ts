@@ -5,8 +5,8 @@ import { AuthImpl } from "../../src/auth/auth.js";
 import { ISSUER, URL_BASE, errorCode, hostKey, manifests, memoryBackend, setup, testEnv } from "./helpers.js";
 
 const crmGrant = {
-  appPermissions: [{ resource: "app:com.acme.mail", access: ["send"] }, { resource: "host:profile.read", access: ["call"] }, { resource: "public:/webhooks/", access: ["anonymous"] }],
-  delegable: [{ resource: "app:com.acme.mail", access: ["send", "outbox.read"] }, { resource: "host:*", access: ["call"] }],
+  app: [{ resource: "app:com.acme.mail", access: ["send"] }, { resource: "host:profile.read", access: ["call"] }, { resource: "public:/webhooks/", access: ["anonymous"] }],
+  delegate: [{ resource: "app:com.acme.mail", access: ["send", "outbox.read"] }, { resource: "host:*", access: ["call"] }],
   offline: true,
 };
 
@@ -15,7 +15,7 @@ describe("tenant registration", () => {
     const s = await setup();
     expect((await s.call("GET", "/v1/tenants/acme")).status).toBe(401);
     const t = await (await s.call("GET", "/v1/tenants/acme", { token: "op-key" })).json();
-    expect(t).toMatchObject({ tenantId: "acme", issuer: ISSUER, hostUrl: "https://erp.acme.test/api", policy: { accessTokenTtl: 300 } });
+    expect(t).toMatchObject({ tenantId: "acme", issuer: ISSUER, hostUrl: "https://erp.acme.test/api", policy: { accessTokenTtlSeconds: 300 } });
     const other = await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: ISSUER, jwks: { keys: [s.host.publicJwk] } } });
     expect(other.status).toBe(409);
     const bad = await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: "x", jwks: { keys: [s.host.publicJwk] }, jwksUri: "https://x/jwks" } });
@@ -79,8 +79,8 @@ describe("token exchange", () => {
     expect(await code(await post(form(await s.assertion({ sub: "u1", aud: "someone-else" }))))).toBe("E_ASSERTION_INVALID");
     expect(await code(await post(form(await s.assertion({ sub: "u1", target: "com.acme.mail" }))))).toBe("E_ASSERTION_INVALID");
     // request shape
-    expect(await code(await post(form(await s.assertion({ sub: "u1" }), "com.acme.crm")))).toBe("E_INVALID_REQUEST");
-    expect(await code(await post("grant_type=password"))).toBe("E_INVALID_REQUEST");
+    expect(await code(await post(form(await s.assertion({ sub: "u1" }), "com.acme.crm")))).toBe("E_REQUEST_INVALID");
+    expect(await code(await post("grant_type=password"))).toBe("E_REQUEST_INVALID");
     expect(await code(await post(form("not-a-jwt")))).toBe("E_ASSERTION_INVALID");
     // no deployment
     expect(await code(await post(form(await s.assertion({ sub: "u1" }), "app:com.acme.none")))).toBe("E_NO_DEPLOYMENT");
@@ -266,17 +266,17 @@ describe("admin API", () => {
     expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant, { "if-match": '"2"' })).status).toBe(409);
     const second = (await (await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, note: "ok" }, { "if-match": '"1"' })).json()) as AppGrant;
     expect(second).toMatchObject({ revision: 2, grantId: g.grantId, note: "ok" });
-    expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { appPermissions: "all" }, { "if-match": "2" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { app: "all" }, { "if-match": "2" })).status).toBe(400);
     expect((await s.admin("PUT", "/v1/apps/Not%20An%20App/grant", crmGrant)).status).toBe(400);
-    expect(await s.auth.appPermissions("acme", "com.acme.crm")).toEqual(crmGrant.appPermissions);
+    expect(await s.auth.appPermissions("acme", "com.acme.crm")).toEqual(crmGrant.app);
     expect(await s.auth.appPermissions("acme", "com.acme.mail")).toEqual([]);
   });
 
   it("lists every grant's permissions on shared infra resources", async () => {
     const s = await setup();
     const shared = { resource: "infra:kv:acme.crm/contacts", access: ["r", "w"] };
-    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, appPermissions: [...crmGrant.appPermissions, shared] });
-    await s.admin("PUT", "/v1/apps/com.acme.mail/grant", { appPermissions: [{ ...shared, access: ["r"] }], delegable: [], offline: false });
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, app: [...crmGrant.app, shared] });
+    await s.admin("PUT", "/v1/apps/com.acme.mail/grant", { app: [{ ...shared, access: ["r"] }], delegate: [], offline: false });
     expect(await s.auth.infraGrants("acme")).toEqual([
       { appId: "com.acme.crm", ...shared },
       { appId: "com.acme.mail", resource: shared.resource, access: ["r"] },
@@ -301,9 +301,9 @@ describe("admin API", () => {
     expect(await (await s.admin("PUT", "/v1/host-scopes", { "profile.read": { description: "Profile" } })).json()).toEqual({ "profile.read": { description: "Profile" } });
     expect((await s.admin("PUT", "/v1/host-scopes", { "bad scope": {} })).status).toBe(400);
     expect((await s.admin("PUT", "/v1/host-scopes", { ok: { principals: ["root"] } })).status).toBe(400);
-    expect((await s.admin("PUT", "/v1/policy", { accessTokenTtl: "long" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/policy", { accessTokenTtlSeconds: "long" })).status).toBe(400);
     expect((await s.admin("PUT", "/v1/policy", { nope: true })).status).toBe(400);
-    expect(await (await s.admin("PUT", "/v1/policy", { accessTokenTtl: 60 })).json()).toMatchObject({ accessTokenTtl: 60, allowDirectClients: true });
+    expect(await (await s.admin("PUT", "/v1/policy", { accessTokenTtlSeconds: 60 })).json()).toMatchObject({ accessTokenTtlSeconds: 60, allowDirectClients: true });
     expect((await (await s.exchange({ sub: "u1" }, "com.acme.crm")).json()) as object).toMatchObject({ expires_in: 60 });
   });
 

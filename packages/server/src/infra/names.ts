@@ -48,7 +48,7 @@ export function byteLength(text: string): number {
 /** A KV or blob key: a non-empty string within the limit. Keys never become storage paths. */
 export function checkKey(key: unknown, maxBytes: number): string {
   if (typeof key !== "string" || key.length === 0) {
-    throw new RootstockError("E_INVALID_REQUEST", "a key must be a non-empty string");
+    throw new RootstockError("E_REQUEST_INVALID", "a key must be a non-empty string");
   }
   if (byteLength(key) > maxBytes) {
     throw new RootstockError("E_PAYLOAD_TOO_LARGE", `key longer than ${maxBytes} bytes`, { maxBytes });

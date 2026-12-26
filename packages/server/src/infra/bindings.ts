@@ -133,7 +133,7 @@ export class BlobBinding extends KvBacked {
       const allow = await this.allow();
       requireWrite(allow, this.props);
       if (!(body instanceof ReadableStream) && !(body instanceof ArrayBuffer)) {
-        throw new RootstockError("E_INVALID_REQUEST", "a blob body must be a stream or bytes");
+        throw new RootstockError("E_REQUEST_INVALID", "a blob body must be a stream or bytes");
       }
       const known = body instanceof ArrayBuffer ? body.byteLength : options.size;
       if (known !== undefined && known > MAX_BLOB_BYTES) throw tooLarge();
@@ -177,7 +177,7 @@ export class QueueBinding extends Binding {
 function checkRange(range: { offset: number; length?: number }, size: number): { offset: number; length?: number } {
   const { offset, length } = range;
   if (!Number.isInteger(offset) || offset < 0 || (length !== undefined && (!Number.isInteger(length) || length < 0))) {
-    throw new RootstockError("E_INVALID_REQUEST", "range offset and length must be non-negative integers");
+    throw new RootstockError("E_REQUEST_INVALID", "range offset and length must be non-negative integers");
   }
   const start = Math.min(offset, size);
   const end = length === undefined ? size : Math.min(size, start + length);

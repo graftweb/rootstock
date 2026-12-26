@@ -139,7 +139,7 @@ describe("kv and blob shards", () => {
     const puts = [];
     for (const key of ["a", "b", "c", "d"]) puts.push(await one.app(`/kv/put?binding=SMALL&key=${key}&size=300`));
     expect(puts.slice(0, 3).every((p) => p.ok)).toBe(true);
-    expect(puts[3]).toMatchObject({ ok: false, code: "E_QUOTA" });
+    expect(puts[3]).toMatchObject({ ok: false, code: "E_QUOTA_EXCEEDED" });
     expect((await one.json("/admin/usage")).resources.SMALL).toMatchObject({ bytes: 903, objects: 3, quota: 1024 });
     expect((await one.app("/kv/delete?binding=SMALL&key=a")).ok).toBe(true);
     expect((await one.app("/kv/put?binding=SMALL&key=d&size=300")).ok).toBe(true);
@@ -184,14 +184,14 @@ describe("shared resources", () => {
       objects: 1,
       quota: 100 * 1024 * 1024,
       quotaSet: false,
-      grantees: [{ appId: "com.test.one", access: ["r", "w"] }],
+      grantees: [{ appId: "com.test.one", access: "rw" }],
     });
-    expect(await one.json("/shared")).toEqual([info]);
+    expect(await one.json("/shared")).toEqual({ items: [info] });
 
     const set = await one.json(PATH, { method: "PUT", body: JSON.stringify({ quota: 10 }) });
     expect(set).toMatchObject({ quota: 10, quotaSet: true });
-    expect(await one.app("/kv/put?binding=SHARED&key=big&size=20")).toMatchObject({ ok: false, code: "E_QUOTA" });
-    expect((await one.json("/admin/resources")).find((s: any) => s.binding === "SHARED")).toMatchObject({ quota: 10 });
+    expect(await one.app("/kv/put?binding=SHARED&key=big&size=20")).toMatchObject({ ok: false, code: "E_QUOTA_EXCEEDED" });
+    expect((await one.json("/admin/resources")).items.find((s: any) => s.binding === "SHARED")).toMatchObject({ quota: 10 });
     expect(await one.json(PATH, { method: "PUT", body: JSON.stringify({ quota: null }) })).toMatchObject({ quota: 100 * 1024 * 1024, quotaSet: false });
     expect((await one.app("/kv/put?binding=SHARED&key=big&size=20")).ok).toBe(true);
 

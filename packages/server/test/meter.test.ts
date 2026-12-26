@@ -13,7 +13,7 @@ const code = (fn: () => unknown) => {
 
 describe("meter", () => {
   it("counts requests by status class and events by outcome", () => {
-    const base = { at: 0, deployment: "d", requestId: "r" };
+    const base = { occurredAt: 0, deployment: "d", requestId: "r" };
     const c = countEntries([
       { ...base, type: "request", method: "GET", path: "/", status: 200, wallMs: 5 },
       { ...base, type: "request", method: "GET", path: "/", status: 404, wallMs: 1 },
@@ -33,7 +33,7 @@ describe("meter", () => {
     expect(parseStep("5m")).toBe(300_000);
     expect(parseStep("1h")).toBe(3_600_000);
     expect(parseStep("7d")).toBe(7 * 86_400_000);
-    for (const bad of ["7m", "0m", "1s", "h", "1.5h", ""]) expect(code(() => parseStep(bad))).toBe("E_INVALID_REQUEST");
+    for (const bad of ["7m", "0m", "1s", "h", "1.5h", ""]) expect(code(() => parseStep(bad))).toBe("E_REQUEST_INVALID");
   });
 
   it("counts the bytes of a body as it is read", async () => {
@@ -49,7 +49,7 @@ describe("usage alert settings", () => {
     expect(checkWebhookUrl("https://hooks.example.com/rootstock")).toBe("https://hooks.example.com/rootstock");
     expect(checkWebhookUrl("http://127.0.0.1:9000/x")).toBe("http://127.0.0.1:9000/x");
     expect(checkWebhookUrl("http://localhost/x")).toBe("http://localhost/x");
-    for (const bad of ["http://example.com/", "https://10.0.0.1/", "https://localhost./", "ftp://example.com/", "not a url", 7]) expect(code(() => checkWebhookUrl(bad))).toBe("E_INVALID_REQUEST");
+    for (const bad of ["http://example.com/", "https://10.0.0.1/", "https://localhost./", "ftp://example.com/", "not a url", 7]) expect(code(() => checkWebhookUrl(bad))).toBe("E_REQUEST_INVALID");
   });
 
   it("checks rules", () => {
@@ -62,7 +62,7 @@ describe("usage alert settings", () => {
       [{ id: "a", metric: "requests", window: "1h", threshold: 1 }, { id: "a", metric: "errors", window: "1h", threshold: 1 }],
       "rules",
     ]) {
-      expect(code(() => parseRules(bad))).toBe("E_INVALID_REQUEST");
+      expect(code(() => parseRules(bad))).toBe("E_REQUEST_INVALID");
     }
   });
 

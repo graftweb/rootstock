@@ -111,10 +111,10 @@ describe("queue objects in workerd", () => {
 
   it("alerts when the backlog reaches backlogAlert, in the queue list and in usage", async () => {
     expect((await wd.fetch(base + "/app/send?q=ALERT&n=1&delay=3600")).status).toBe(200);
-    let alert = ((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "ALERT");
+    let alert = (((await getJson("/admin/queues")) as { items: any[] }).items).find((q) => q.binding === "ALERT");
     expect(alert).toMatchObject({ backlog: 1, backlogAlert: 2, alerting: false });
     expect((await wd.fetch(base + "/app/send?q=ALERT&n=1&delay=3600")).status).toBe(200);
-    alert = ((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "ALERT");
+    alert = (((await getJson("/admin/queues")) as { items: any[] }).items).find((q) => q.binding === "ALERT");
     expect(alert).toMatchObject({ backlog: 2, backlogAlert: 2, alerting: true });
     expect(alert.oldestAgeMs).toBeGreaterThanOrEqual(0);
     const usage = await getJson("/admin/usage");
@@ -123,7 +123,7 @@ describe("queue objects in workerd", () => {
   });
 
   it("lists every queue with its settings", async () => {
-    const queues = (await getJson("/admin/queues")) as any[];
+    const queues = ((await getJson("/admin/queues")) as { items: any[] }).items;
     expect(queues.map((q) => q.binding).sort()).toEqual(["ALERT", "BATCH", "JOBS", "PAR"]);
     expect(queues.find((q) => q.binding === "BATCH")).toMatchObject({ maxBatchSize: 2, maxWaitMs: 1500, maxConcurrency: 1, maxRetries: 3, deadLetterEnabled: true });
     expect(queues.find((q) => q.binding === "PAR")).toMatchObject({ maxBatchSize: 1, maxWaitMs: 0, maxConcurrency: 3 });
@@ -142,33 +142,33 @@ describe("queue objects in workerd", () => {
     // The state object's alarm hands them over; the queue object delivers them.
     const jobs = await eventually(() => getJson("/app/results?prefix=job:"), (v) => Object.keys(v).length >= 2);
     expect(jobs).toEqual({ "job:1": { attempts: 1 }, "job:2": { attempts: 2 } });
-    const queues = (await getJson("/admin/queues")) as any[];
+    const queues = ((await getJson("/admin/queues")) as { items: any[] }).items;
     expect(queues.find((q) => q.binding === "JOBS")).toMatchObject({ backlog: 0, deadLetter: 1 });
     const dead = await getJson("/admin/queues/JOBS/dead-letter");
     expect(dead.items).toEqual([expect.objectContaining({ id: "legacy-dead", body: { n: 9 }, attempts: 4, error: "seeded" })]);
     // Moved once: asking again finds nothing more to move.
-    expect(((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "JOBS").deadLetter).toBe(1);
+    expect((((await getJson("/admin/queues")) as { items: any[] }).items).find((q) => q.binding === "JOBS").deadLetter).toBe(1);
   });
 
   it("keeps messages while the app is offline, without counting attempts", async () => {
     expect((await post("/offline", {})).status).toBe(200);
     expect((await wd.fetch(base + "/app/send?q=JOBS&n=1&from=100")).status).toBe(200);
     await new Promise((r) => setTimeout(r, 1000));
-    let jobs = ((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "JOBS");
+    let jobs = (((await getJson("/admin/queues")) as { items: any[] }).items).find((q) => q.binding === "JOBS");
     expect(jobs).toMatchObject({ backlog: 1, deadLetter: 1 });
     expect((await wd.fetch(base + "/offline?on=false", { method: "POST" })).status).toBe(200);
     const done = await eventually(() => getJson("/app/results?prefix=job:"), (v) => v["job:100"] !== undefined, 30_000);
     // Delivered once the app was back, as its first attempt.
     expect(done["job:100"]).toEqual({ attempts: 1 });
-    jobs = ((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "JOBS");
+    jobs = (((await getJson("/admin/queues")) as { items: any[] }).items).find((q) => q.binding === "JOBS");
     expect(jobs).toMatchObject({ backlog: 0, deadLetter: 1 });
   }, 40_000);
 
   it("stops a queue that leaves the manifest and keeps its messages", async () => {
     const { ALERT: _, ...rest } = manifest.resources;
     expect((await post("/install", { manifest: { ...manifest, resources: rest }, code: APP })).status).toBe(200);
-    expect(((await getJson("/admin/queues")) as any[]).map((q) => q.binding).sort()).toEqual(["BATCH", "JOBS", "PAR"]);
+    expect((((await getJson("/admin/queues")) as { items: any[] }).items).map((q) => q.binding).sort()).toEqual(["BATCH", "JOBS", "PAR"]);
     expect((await post("/install", { manifest, code: APP })).status).toBe(200);
-    expect(((await getJson("/admin/queues")) as any[]).find((q) => q.binding === "ALERT")).toMatchObject({ backlog: 2 });
+    expect((((await getJson("/admin/queues")) as { items: any[] }).items).find((q) => q.binding === "ALERT")).toMatchObject({ backlog: 2 });
   });
 });

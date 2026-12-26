@@ -2,7 +2,7 @@
 
 This page says what Rootstock promises to keep working from 1.0.0 on, what counts as a breaking change, and how something is deprecated and removed. It covers the npm packages, the HTTP protocol between hosts, apps and the gateway, the manifest and package format, and the data a deployment stores.
 
-Before 1.0.0, minor releases may break any of this; each release's notes say how to upgrade.
+Before 1.0.0, minor releases may break any of this; each release's notes say how to upgrade. 0.2.0 does: it renames error codes and fields to the names 1.x keeps ([Renamed for 1.0](upgrading.md#renamed-for-10)). Among them, the error codes that bindings throw change for apps that are already deployed, as soon as the platform is upgraded.
 
 ## Versions
 
@@ -35,7 +35,7 @@ Not public: log message texts, error `message` and `hint` texts (match on `code`
 Each of these needs a major release:
 
 - **TypeScript**: removing or renaming an export, a parameter, a property or a method; making an optional parameter or input property required; narrowing what a function accepts or widening what it returns, for example adding a member to a union that callers receive. Adding optional input properties and new exports is not breaking. Neither is adding members to a type that only Rootstock implements and callers only read.
-- **HTTP**: removing or renaming an endpoint, a field or a query parameter; changing a field's type or unit; making an optional request field required; changing the status code of a response or an error; removing an error code; changing what an existing request does when it succeeds. Adding endpoints, optional request fields, response fields, headers and error codes is not breaking. **Clients must ignore response fields they do not know, and must handle an unknown error code by its HTTP status.**
+- **HTTP**: removing or renaming an endpoint, a field or a query parameter; changing a field's type or unit; making an optional request field required; changing the status code of a response or an error; removing an error code; changing what an existing request does when it succeeds. Adding endpoints, optional request fields, response fields, headers and error codes is not breaking. Every list is answered as a page (`{ items, cursor? }`), so a list that gains paging, or a page that gains a field, keeps its shape. **Clients must ignore response fields they do not know, and must handle an unknown error code by its HTTP status.**
 - **Manifest v1**: rejecting a manifest that a 1.x platform accepts, or changing what a field means. A minor release may add optional fields. The schema rejects unknown fields (`additionalProperties: false`), so a manifest that uses a new field needs a platform at least as new as that field, and the release notes say which version that is. Anything incompatible gets `"rootstock": 2`, and the platform keeps accepting `1` for the whole of the next major.
 - **Packages and exports**: a 1.x platform deploys every package a 1.x CLI built, and reads every export file a 1.x platform wrote.
 - **Worker runtime**: removing a binding method or event field, or changing the semantics of a documented behaviour. The `compatibilityDate` in the manifest pins the underlying workerd semantics. Rootstock never changes the runtime behaviour for an existing `compatibilityDate`.

@@ -156,7 +156,7 @@ function sqlError(e: unknown): RootstockError {
 }
 
 function param(v: SqlValue): unknown {
-  if (v === undefined) throw new RootstockError("E_INVALID_REQUEST", "a bound value is undefined; use null");
+  if (v === undefined) throw new RootstockError("E_REQUEST_INVALID", "a bound value is undefined; use null");
   if (v instanceof ArrayBuffer) return new Uint8Array(v);
   return v;
 }
@@ -229,7 +229,7 @@ function sqlDatabase(db: NodeDatabase): SqlDatabase {
       try {
         const out = list.map((s) => {
           const run = runners.get(s);
-          if (!run) throw new RootstockError("E_INVALID_REQUEST", "batch() takes statements of this database");
+          if (!run) throw new RootstockError("E_REQUEST_INVALID", "batch() takes statements of this database");
           return run() as SqlResult<T>;
         });
         db.exec("COMMIT");
@@ -286,7 +286,7 @@ function kvStore(now: () => number): KvStore {
       return { value: e ? (read(key) as string) : null, metadata: (e?.metadata ?? null) as M | null };
     },
     async put(key, value, options) {
-      if (options?.ttlSeconds !== undefined && options.ttlSeconds < 60) throw new RootstockError("E_INVALID_REQUEST", "ttlSeconds is at least 60");
+      if (options?.ttlSeconds !== undefined && options.ttlSeconds < 60) throw new RootstockError("E_REQUEST_INVALID", "ttlSeconds is at least 60");
       entries.set(key, {
         value: typeof value === "string" ? value : value.slice(0),
         metadata: options?.metadata ?? null,
@@ -304,7 +304,8 @@ function kvStore(now: () => number): KvStore {
         const e = entries.get(name)!;
         return { name, ...(e.expiration !== undefined ? { expiration: e.expiration } : {}), ...(e.metadata !== null ? { metadata: e.metadata as M } : {}) };
       });
-      return { keys, ...(names.length > limit ? { cursor: page[page.length - 1]! } : {}) };
+      const more = names.length > limit;
+      return { keys, list_complete: !more, ...(more ? { cursor: page[page.length - 1]! } : {}) };
     },
   };
 }

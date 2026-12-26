@@ -43,10 +43,10 @@ if (deployment.status !== "active") throw new Error("deployment " + deployment.i
 const admin = createAdminClient({ url, tenantId: tenant, key: await importSigningKey(privateJwk) });
 const bindings = Object.keys(manifest.resources ?? {});
 if (bindings.length) await admin.putResources(manifest.id, bindings.map((binding) => ({ binding, granted: true })));
-const ar = await admin.authRequests(manifest.id);
+const ar = await admin.getAuthRequests(manifest.id);
 await admin.putGrant(manifest.id, {
-  appPermissions: [...ar.requested.app, ...ar.requested.egress.map((o) => ({ resource: "net:" + o, access: ["fetch"] })), ...ar.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] }))],
-  delegable: ar.requested.delegate,
+  app: [...ar.requested.app, ...ar.requested.egress.map((o) => ({ resource: "net:" + o, access: ["fetch"] })), ...ar.requested.public.map((p) => ({ resource: "public:" + p, access: ["anonymous"] }))],
+  delegate: ar.requested.delegate,
   offline: ar.requested.offline,
   basedOnManifest: ar.manifestHash,
   note: "online e2e",

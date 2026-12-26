@@ -115,7 +115,7 @@ export function createObserve(env: PlatformEnv): Observe {
     if (!m) return undefined;
     if (request.method !== "GET") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "GET" } });
     const appId = safeDecode(m[1]!) ?? "";
-    if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
+    if (!isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid app id: " + appId);
     const q = url.searchParams;
     const query: LogQuery = { limit: intParam(q, "limit", 1, MAX_PAGE) ?? 100 };
     const after = intParam(q, "after", 0);
@@ -124,7 +124,7 @@ export function createObserve(env: PlatformEnv): Observe {
     if (before !== undefined) query.before = before;
     const type = q.get("type");
     if (type !== null) {
-      if (!TYPES.has(type)) throw new RootstockError("E_INVALID_REQUEST", "type is one of " + [...TYPES].join(", "), { type });
+      if (!TYPES.has(type)) throw new RootstockError("E_REQUEST_INVALID", "type is one of " + [...TYPES].join(", "), { type });
       query.type = type as LogEntryType;
     }
     const requestId = q.get("requestId");
@@ -135,13 +135,13 @@ export function createObserve(env: PlatformEnv): Observe {
   async function handleMetrics(request: Request, url: URL, tenantId: string, rawAppId: string): Promise<Response> {
     if (request.method !== "GET") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "GET" } });
     const appId = safeDecode(rawAppId) ?? "";
-    if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
+    if (!isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid app id: " + appId);
     const q = url.searchParams;
     const stepMs = parseStep(q.get("step") ?? "1h");
     const to = intParam(q, "to", 0) ?? Date.now();
     const from = intParam(q, "from", 0) ?? to - DAY_MS;
-    if (from >= to) throw new RootstockError("E_INVALID_REQUEST", "from must be before to");
-    if ((to - from) / stepMs > MAX_POINTS) throw new RootstockError("E_INVALID_REQUEST", "at most " + MAX_POINTS + " steps; use a larger step", { steps: Math.ceil((to - from) / stepMs) });
+    if (from >= to) throw new RootstockError("E_REQUEST_INVALID", "from must be before to");
+    if ((to - from) / stepMs > MAX_POINTS) throw new RootstockError("E_REQUEST_INVALID", "at most " + MAX_POINTS + " steps; use a larger step", { steps: Math.ceil((to - from) / stepMs) });
     return Response.json(await logObject(env, tenantId, appId).series(appId, from, to, stepMs));
   }
 
@@ -152,6 +152,6 @@ function intParam(q: URLSearchParams, name: string, min: number, max = Number.MA
   const raw = q.get(name);
   if (raw === null || raw === "") return undefined;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) throw new RootstockError("E_INVALID_REQUEST", name + " must be an integer from " + min + (max < Number.MAX_SAFE_INTEGER ? " to " + max : ""), { [name]: raw });
+  if (!Number.isInteger(n) || n < min || n > max) throw new RootstockError("E_REQUEST_INVALID", name + " must be an integer from " + min + (max < Number.MAX_SAFE_INTEGER ? " to " + max : ""), { [name]: raw });
   return n;
 }

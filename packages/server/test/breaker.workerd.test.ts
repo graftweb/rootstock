@@ -151,7 +151,7 @@ describe("circuit breaker on workerd", () => {
     expect(s.strikes.map((x) => [x.kind, x.caller])).toEqual([["limit", "host"], ["limit", "host"], ["limit", "host"], ["limit", undefined]]);
     const suspended = s.suspended!;
     expect(suspended).toMatchObject({ level: 1, reason: { kind: "limit", strikes: 3 }, probes: { passed: 0, running: 0, needed: 2 } });
-    expect(suspended.retryAt).toBe(suspended.since + 1000);
+    expect(suspended.retryAt).toBe(suspended.suspendedAt + 1000);
     const refused = await call("/");
     expect(refused.status).toBe(503);
     expect(((await refused.json()) as { error: { code: string; detail: Record<string, unknown> } }).error).toMatchObject({ code: "E_APP_SUSPENDED", detail: { level: 1, retryAt: suspended.retryAt } });
@@ -182,7 +182,7 @@ describe("circuit breaker on workerd", () => {
     expect((await call("/limit")).status).toBe(503);
     const again = (await state()).suspended!;
     expect(again).toMatchObject({ level: 2, reason: { kind: "limit", probe: true }, probes: { passed: 0, running: 0 } });
-    expect(again.retryAt).toBe(again.since + 2000);
+    expect(again.retryAt).toBe(again.suspendedAt + 2000);
     expect((await call("/")).status).toBe(503);
     await sleepUntil(again.retryAt!);
     expect(await (await call("/")).text()).toBe("ok");

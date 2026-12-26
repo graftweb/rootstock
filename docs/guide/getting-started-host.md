@@ -75,28 +75,28 @@ await admin.putPackage("com.example.notes", digest, zip);           // idempoten
 const d = await admin.deploy("com.example.notes", { digest });     // migrations, the smoke check, then the switch
 ```
 
-Before the switch the new deployment is loaded and gets the platform event `health` (the app's `health()` handler); if it fails, the deployment fails with `E_DEPLOY_CHECK_FAILED`, the active one stays, and `d.check` says why. With `{ digest, canary: { percent: 10 } }` it becomes a canary instead: it serves 10% of the requests until its numbers promote it (or roll it back with `E_CANARY_FAILED`), or until `admin.canary(appId, "promote" | "abort")`; `deployment.canary` has its settings and counts.
+Before the switch the new deployment is loaded and gets the platform event `health` (the app's `health()` handler); if it fails, the deployment fails with `E_DEPLOY_CHECK_FAILED`, the active one stays, and `d.check` says why. With `{ digest, canary: { percent: 10 } }` it becomes a canary instead: it serves 10% of the requests until its numbers promote it (or roll it back with `E_CANARY_FAILED`), or until `admin.endCanary(appId, "promote" | "abort")`; `deployment.canary` has its settings and counts.
 
-`admin.deployments(appId)` (`{ active, deployments }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
+`admin.listDeployments(appId)` (`{ items, active }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
 
-An app that keeps missing its wall clock or hitting platform limits (10 times within 5 minutes), or that a self-hosted server's watchdog blames for repeated restarts, is suspended: it answers 503 `E_APP_SUSPENDED`. After a cooldown of 5 minutes (15, then 60, when it is suspended again) a few invocations run as probes; when they pass it is resumed on its own, when one fails it is suspended again. The next deployment or rollback, or `admin.resume(appId)`, resumes it at once. `admin.suspension(appId)` shows whether it is suspended, until when, and the strikes that count. Your webhook (§11) hears of each suspension and resumption.
+An app that keeps missing its wall clock or hitting platform limits (10 times within 5 minutes), or that a self-hosted server's watchdog blames for repeated restarts, is suspended: it answers 503 `E_APP_SUSPENDED`. After a cooldown of 5 minutes (15, then 60, when it is suspended again) a few invocations run as probes; when they pass it is resumed on its own, when one fails it is suspended again. The next deployment or rollback, or `admin.deleteSuspension(appId)`, resumes it at once. `admin.getSuspension(appId)` shows whether it is suspended, until when, and the strikes that count. Your webhook (§11) hears of each suspension and resumption.
 
 ## 5. Decide
 
 A manifest asks; the host decides. Nothing an app asks for works until the host records it.
 
 ```ts
-const req = await admin.authRequests("com.example.notes");
+const req = await admin.getAuthRequests("com.example.notes");
 // req.requested: what the active version asks for; req.missing: what the grant lacks; req.grant: the current one
 await admin.putGrant(
   "com.example.notes",
   {
-    appPermissions: [
+    app: [
       ...req.requested.app,                 // with its own identity (cron, queues, { as: "app" })
       ...req.requested.egress.map((origin) => ({ resource: "net:" + origin, access: ["fetch"] })),   // egress
       ...req.requested.public.map((prefix) => ({ resource: "public:" + prefix, access: ["anonymous"] })), // public paths
     ],
-    delegable: req.requested.delegate,      // the most it may do for a user
+    delegate: req.requested.delegate,      // the most it may do for a user
     offline: req.requested.offline,         // whether it may act for users who are away
     basedOnManifest: req.manifestHash,
   },
@@ -113,7 +113,7 @@ A permission is `{ resource, access }`: `app:<appId>` with scope names, `host:<s
 A shared resource (`infra:kv:<name>`, `infra:blob:<name>`) belongs to the tenant, not to an app. Its quota is its own, the same for every app that writes to it (100 MB by default):
 
 ```ts
-await admin.sharedResources();                                             // those in grants: bytes, objects, quota, grantees
+await admin.listSharedResources();                                             // those in grants: bytes, objects, quota, grantees
 await admin.putSharedResource("kv", "acme.crm/contacts", { quota: 1 << 30 }); // null returns to the default
 await admin.deleteSharedResource("kv", "acme.crm/contacts", { force: true }); // empties it; without force, E_CONFLICT while grants name it
 ```
@@ -159,7 +159,9 @@ The proxy runs in the host page and calls the gateway from the browser; app path
 
 `azp` is the calling app as Graft's router saw it; the proxy never takes it from the app. A `scope` an app asks for may only narrow the token: pass it as `narrow`, never as the user's ceiling.
 
-Without Graft, give the front end a token the same way, with `via: "direct"` and the source app if you know it. Tokens last five minutes (`policy.accessTokenTtl`) and are valid for one app.
+`exchange()` takes friendlier names than the wire: `app` is the assertion's `target` and the exchange's `audience` (`app:<id>`), `userId` the assertion's `sub`, `scope` the user's ceiling in the assertion, and `narrow` the exchange's `scope` parameter.
+
+Without Graft, give the front end a token the same way, with `via: "direct"` and the source app if you know it. Tokens last five minutes (`policy.accessTokenTtlSeconds`) and are valid for one app.
 
 ## 7. Your backend calling apps
 
@@ -197,12 +199,12 @@ The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.rea
 
 ## 10. Logs
 
-Each app has a log: every request (method, path without the query, status, wall time, error code, kind of caller), every scheduled or queue event, what the app's worker printed with `console.*` or threw, and platform alerts (`type: "alert"`: a queue's backlog reached the manifest's `backlogAlert`; `admin.queues(appId)` and `admin.usage(appId)` show `alerting` until it falls below). Values of the app's secrets are masked. The log keeps the last 5000 entries, for at most seven days.
+Each app has a log: every request (method, path without the query, status, wall time, error code, kind of caller), every scheduled or queue event, what the app's worker printed with `console.*` or threw, and platform alerts (`type: "alert"`: a queue's backlog reached the manifest's `backlogAlert`; `admin.listQueues(appId)` and `admin.getUsage(appId)` show `alerting` until it falls below). Values of the app's secrets are masked. The log keeps the last 5000 entries, for at most seven days.
 
 ```ts
-const page = await admin.logs("com.acme.notes", { limit: 50 }); // the newest 50, oldest first
-const next = await admin.logs("com.acme.notes", { after: page.cursor }); // what came since
-const one = await admin.logs("com.acme.notes", { requestId }); // everything about one request
+const page = await admin.listLogs("com.acme.notes", { limit: 50 }); // the newest 50, oldest first
+const next = await admin.listLogs("com.acme.notes", { after: page.cursor }); // what came since
+const one = await admin.listLogs("com.acme.notes", { requestId }); // everything about one request
 ```
 
 `requestId` is the `Rootstock-Request-Id` header of the response, and the `requestId` of every error. Whether to show the log to the app's author (or to the AI writing the app) is your decision: it holds the app's own output, which may include user data.
@@ -214,8 +216,8 @@ Rootstock also prints every entry as one JSON line, `{"rootstock":"log","tenantI
 Rootstock meters each app: requests (with 4xx and 5xx answers and wall time), scheduled and queue events, calls of its SQL, KV, blob and queue bindings, and its outbound fetches with their bytes. Counters are kept per 5 minutes for 35 days and per day for 400 days.
 
 ```ts
-const day = await admin.metrics("com.acme.notes", { step: "1h" }); // the last 24 hours, per hour
-const month = await admin.metrics("com.acme.notes", { from: Date.now() - 30 * 86_400_000, step: "1d" });
+const day = await admin.getMetrics("com.acme.notes", { step: "1h" }); // the last 24 hours, per hour
+const month = await admin.getMetrics("com.acme.notes", { from: Date.now() - 30 * 86_400_000, step: "1d" });
 console.log(month.totals.requests, month.totals.egressBytes);
 ```
 
@@ -244,8 +246,8 @@ Each rule calls the webhook once per window and app when the threshold is reache
 Every change made through the admin API is recorded once it succeeded: deployments, rollbacks and promotions, the end of a canary (`canary.end`, also when the platform decided it, as actor `platform`), grants, resource decisions, secrets (the name and a fingerprint, never the value), consents, revocations, dead-letter replays, exports, and the operator's tenant registrations. Each entry says who made it (a static admin key, the tenant key by `kid`, or the operator), when, for which app, and the request id.
 
 ```ts
-const page = await admin.audit({ appId: "com.acme.notes" }); // the newest 100, oldest first
-const secrets = await admin.audit({ action: "secret.put" });
+const page = await admin.listAudit({ appId: "com.acme.notes" }); // the newest 100, oldest first
+const secrets = await admin.listAudit({ action: "secret.put" });
 ```
 
 The log is append-only and keeps the last 100 000 entries of a tenant for at most 400 days; page with `after: page.cursor` or `before: page.items[0].id`.
@@ -254,7 +256,7 @@ The log is append-only and keeps the last 100 000 entries of a tenant for at mos
 
 | To remove | Do |
 |---|---|
-| an app | `admin.uninstall(appId)` — it stops at once; its data (databases, KV, blobs, queues, secrets, its log) is purged when the retention period ends, unless you deploy it again before. `admin.dataStatus(appId)` shows when |
+| an app | `admin.uninstall(appId)` — it stops at once; its data (databases, KV, blobs, queues, secrets, its log) is purged when the retention period ends, unless you deploy it again before. `admin.getDataStatus(appId)` shows when |
 | an uninstalled app's data, now | `admin.purgeData(appId)` — every resource any of its deployments declared. Refused while the app is installed |
 | a user's data in every app | `admin.purgeUser(userId)` — each installed app gets a `purgeUser` event and deletes what it keeps about the user; the result lists `purged`, `unsupported` (the app has no handler) or `failed` per app, so retry the failed ones. Rootstock only stores per-user data as consents: delete those with `deleteConsent`, or `revokeUser` |
 | a tenant | `createOperatorClient(…).deleteTenant(tenantId)` — every app is uninstalled at once; their data and the tenant's shared resources are deleted in the background, and deployments to the tenant id are refused until that is done |

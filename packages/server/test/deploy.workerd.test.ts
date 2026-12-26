@@ -5,7 +5,7 @@
  * decide them.
  */
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,12 +68,41 @@ beforeAll(async () => {
   const config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, operatorKey: OPERATOR, workerScript: script, configDir: dir });
   for (const d of workerdDirectories({ dataDir: dir })) await mkdir(d, { recursive: true });
   await writeFile(join(dir, "workerd.capnp"), config);
+  await start();
+  hostAuth = await hostCredentials(base, OPERATOR, "acme");
+}, 30_000);
+
+async function start(): Promise<void> {
   const workerd = "workerd";
   const bin = ((await import(workerd)) as { default: string }).default;
   child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "ignore", "inherit"] });
   await untilReady(child, base + "/");
-  hostAuth = await hostCredentials(base, OPERATOR, "acme");
-}, 30_000);
+}
+
+/** Stop the server, change the stored rows of deployment id with edit, and start it again. */
+async function editStoredDeployment(id: string, edit: (row: { canary: string | null; error: string | null }) => { canary: string | null; error: string | null }): Promise<void> {
+  const stopped = new Promise((r) => child.once("exit", r));
+  child.kill();
+  await stopped;
+  // Through the builtin: Vite does not resolve node:sqlite.
+  const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
+  let found = 0;
+  for (const f of (await readdir(join(dir, "do"), { recursive: true })).filter((f) => f.endsWith(".sqlite") && !f.endsWith("metadata.sqlite"))) {
+    const db = new DatabaseSync(join(dir, "do", f));
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'deployments'").get()) continue;
+      const row = db.prepare("SELECT canary, error FROM deployments WHERE id = ?").get(id) as { canary: string | null; error: string | null } | undefined;
+      if (!row) continue;
+      const next = edit(row);
+      db.prepare("UPDATE deployments SET canary = ?, error = ? WHERE id = ?").run(next.canary, next.error, id);
+      found++;
+    } finally {
+      db.close();
+    }
+  }
+  expect(found).toBe(1);
+  await start();
+}
 
 afterAll(async () => {
   child?.kill();
@@ -109,13 +138,13 @@ describe("the smoke check on workerd", () => {
     }
     const h = await history();
     expect(h.active).toBe(active);
-    expect(h.deployments.slice(0, 3).map((d) => [d.version, d.status, d.error?.code, d.check?.result])).toEqual([
+    expect(h.items.slice(0, 3).map((d) => [d.version, d.status, d.error?.code, d.check?.result])).toEqual([
       ["3.0.2", "failed", "E_DEPLOY_CHECK_FAILED", "failed"],
       ["3.0.1", "failed", "E_DEPLOY_CHECK_FAILED", "failed"],
       ["3.0.0", "failed", "E_DEPLOY_CHECK_FAILED", "failed"],
     ]);
-    expect(h.deployments[2]!.check!.error).toContain("db unreachable");
-    expect(h.deployments[1]!.check!.error).toContain("broken at load");
+    expect(h.items[2]!.check!.error).toContain("db unreachable");
+    expect(h.items[1]!.check!.error).toContain("broken at load");
     expect(await (await call()).text()).toBe("v2");
     const health = (p: LogPage) => p.items.filter((e) => e.type === "event" && e.event === "health");
     const log = await until(async () => (await (await admin("/v1/apps/" + APP + "/logs?type=event")).json()) as LogPage, (p) => health(p).length >= 6, "the health events in the log");
@@ -161,7 +190,7 @@ describe("canaries on workerd", () => {
       "the canary's promotion",
     );
     expect([...seen].sort()).toEqual(["v5", "v6"]);
-    expect(h.deployments.find((d) => d.id === canary.id)!.canary).toMatchObject({ served: 10, failed: 0, outcome: "promoted" });
+    expect(h.items.find((d) => d.id === canary.id)!.canary).toMatchObject({ served: 10, failed: 0, outcome: "promoted" });
     await sleep(1100); // the pointer's TTL
     expect(await (await call()).text()).toBe("v6");
     const audit = (await (await admin("/v1/audit?action=canary.end")).json()) as { items: AuditEntry[] };
@@ -178,10 +207,10 @@ describe("canaries on workerd", () => {
         await call();
         return history();
       },
-      (h) => h.deployments.find((d) => d.id === canary.id)!.status === "failed",
+      (h) => h.items.find((d) => d.id === canary.id)!.status === "failed",
       "the canary's failure",
     );
-    const d = h.deployments.find((x) => x.id === canary.id)!;
+    const d = h.items.find((x) => x.id === canary.id)!;
     expect(d.error?.code).toBe("E_CANARY_FAILED");
     // More than 10% of 20 cannot be avoided after the third failure.
     expect(d.canary).toMatchObject({ failed: 3, outcome: "failed" });
@@ -203,11 +232,11 @@ describe("canaries on workerd", () => {
           await call();
           return history();
         },
-        (h) => h.deployments.find((d) => d.id === canary.id)!.status === "failed",
+        (h) => h.items.find((d) => d.id === canary.id)!.status === "failed",
         "the canary's failure",
         70_000,
       );
-      return h.deployments.find((d) => d.id === canary.id)!;
+      return h.items.find((d) => d.id === canary.id)!;
     };
     // The platform's limit error, as the app's code would see it.
     const limited = await failedBy(`export default { fetch() { throw new Error("Too many subrequests."); }, health() {} };`);
@@ -239,8 +268,25 @@ describe("canaries on workerd", () => {
     ]);
   });
 
+  it("reads a canary and an error code stored before 0.2.0 with their new names", async () => {
+    const canary = (await (await deploy(await upload("9.0.0", answering("v9")), { canary: { percent: 1, durationMinutes: 60 } })).json()) as Deployment;
+    const deadlineAt = canary.canary!.deadlineAt;
+    await editStoredDeployment(canary.id, (row) => {
+      const { durationMinutes, deadlineAt, ...rest } = JSON.parse(row.canary!) as Record<string, unknown>;
+      return { canary: JSON.stringify({ ...rest, minutes: durationMinutes, deadline: deadlineAt }), error: row.error };
+    });
+    const read = (await history()).items.find((d) => d.id === canary.id)!;
+    expect(read.canary).toMatchObject({ percent: 1, durationMinutes: 60, deadlineAt });
+    expect(read.canary).not.toHaveProperty("minutes");
+    expect(read.canary).not.toHaveProperty("deadline");
+    const aborted = await admin("/v1/apps/" + APP + "/canary", { method: "POST", body: JSON.stringify({ action: "abort" }) });
+    expect(await aborted.json()).toMatchObject({ id: canary.id, status: "failed", canary: { durationMinutes: 60, deadlineAt, outcome: "aborted" } });
+    await editStoredDeployment(canary.id, (row) => ({ canary: row.canary, error: JSON.stringify({ ...(JSON.parse(row.error!) as object), code: "E_QUOTA" }) }));
+    expect((await history()).items.find((d) => d.id === canary.id)!.error?.code).toBe("E_QUOTA_EXCEEDED");
+  }, 30_000);
+
   it("is decided at its deadline", async () => {
-    const res = await deploy(await upload("9.0.0", answering("v9")), { canary: { percent: 1, minutes: 0.05 } });
+    const res = await deploy(await upload("9.0.0", answering("v9")), { canary: { percent: 1, durationMinutes: 0.05 } });
     const canary = (await res.json()) as Deployment;
     expect(canary.status).toBe("canary");
     await until(history, (h) => h.active === canary.id, "the deadline's promotion");
@@ -248,7 +294,7 @@ describe("canaries on workerd", () => {
 
   it("refuses canary settings out of bounds, and a canary without an active deployment", async () => {
     const digest = await upload("10.0.0", answering("v10"));
-    for (const canary of [{ percent: 0 }, { percent: 100 }, { percent: 5, requests: 0 }, { percent: 5, maxErrorRate: 2 }, { percent: 5, minutes: 2000 }, "x"]) {
+    for (const canary of [{ percent: 0 }, { percent: 100 }, { percent: 5, requests: 0 }, { percent: 5, maxErrorRate: 2 }, { percent: 5, durationMinutes: 2000 }, { percent: 5, minutes: 1 }, "x"]) {
       expect((await deploy(digest, { canary })).status, JSON.stringify(canary)).toBe(400);
     }
     expect((await admin("/v1/apps/" + APP, { method: "DELETE" })).status).toBe(204);

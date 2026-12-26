@@ -80,6 +80,8 @@ export interface KvStore {
   delete(key: string): Promise<void>;
   list<M = unknown>(options?: { prefix?: string; cursor?: string; limit?: number }): Promise<{
     keys: { name: string; expiration?: number; metadata?: M }[];
+    /** true on the last page; otherwise pass cursor for the next one. */
+    list_complete: boolean;
     cursor?: string;
   }>;
 }

@@ -171,7 +171,7 @@ describe("sql", () => {
 
   it("rolls back a write that would go over the quota, and lets the app free space", async () => {
     await (await t.call(MAIN, "/sql/free")).text();
-    const bytes = (await t.admin.usage(MAIN)).resources.DB!.bytes!;
+    const bytes = (await t.admin.getUsage(MAIN)).resources.DB!.bytes!;
     await t.grantAll(MAIN, { resources: [{ binding: "DB", quota: bytes + 16 * 1024 }] });
     try {
       // Decisions reach other isolates within 5 s; one that has not seen it yet fills the table, so free it each time.
@@ -183,7 +183,7 @@ describe("sql", () => {
         (v) => !v.outcome.ok,
         15_000,
       );
-      expect(r.outcome).toMatchObject({ ok: false, code: "E_QUOTA" });
+      expect(r.outcome).toMatchObject({ ok: false, code: "E_QUOTA_EXCEEDED" });
       expect(r.rows).toBe(0);
     } finally {
       await t.grantAll(MAIN);
@@ -210,8 +210,8 @@ describe("kv", () => {
     expect(await (await t.call(PEER, "/kv/isolated")).json()).toEqual({ ok: true, value: null });
   });
 
-  it("fails writes over the quota with E_QUOTA", async () => {
-    expect(await outcome(t.call(MAIN, "/small/big", { method: "PUT", body: "x".repeat(4096) }))).toMatchObject({ ok: false, code: "E_QUOTA" });
+  it("fails writes over the quota with E_QUOTA_EXCEEDED", async () => {
+    expect(await outcome(t.call(MAIN, "/small/big", { method: "PUT", body: "x".repeat(4096) }))).toMatchObject({ ok: false, code: "E_QUOTA_EXCEEDED" });
   });
   it("lists many keys in order across pages", async () => {
     // Two requests: binding calls count against the fixture's subrequest limit.
@@ -228,22 +228,22 @@ describe("shared resources", () => {
   const RESOURCE = "infra:kv:" + NAME;
 
   it("reports usage and grantees, holds the resource's own quota, and deletes it", async () => {
-    await t.grantAll(MAIN, { appPermissions: [{ resource: RESOURCE, access: ["r", "w"] }] });
+    await t.grantAll(MAIN, { app: [{ resource: RESOURCE, access: ["r", "w"] }] });
     expect(await eventually(() => outcome(t.call(MAIN, "/shared/k", { method: "PUT", body: "v" })), (o) => o.ok)).toMatchObject({ ok: true });
-    const info = await t.admin.sharedResource("kv", NAME);
-    expect(info).toMatchObject({ resource: RESOURCE, bytes: 2, objects: 1, quotaSet: false, grantees: [{ appId: MAIN, access: ["r", "w"] }] });
-    expect((await t.admin.sharedResources()).map((r) => r.resource)).toContain(RESOURCE);
+    const info = await t.admin.getSharedResource("kv", NAME);
+    expect(info).toMatchObject({ resource: RESOURCE, bytes: 2, objects: 1, quotaSet: false, grantees: [{ appId: MAIN, access: "rw" }] });
+    expect((await t.admin.listSharedResources()).items.map((r) => r.resource)).toContain(RESOURCE);
 
     expect(await t.admin.putSharedResource("kv", NAME, { quota: 10 })).toMatchObject({ quota: 10, quotaSet: true });
     // Isolates that have not seen the grant yet (≤ 5 s) answer E_FORBIDDEN; wait for the quota.
     const over = await eventually(() => outcome(t.call(MAIN, "/shared/big", { method: "PUT", body: "x".repeat(20) })), (o) => !o.ok && o.code !== "E_FORBIDDEN");
-    expect(over).toMatchObject({ ok: false, code: "E_QUOTA" });
+    expect(over).toMatchObject({ ok: false, code: "E_QUOTA_EXCEEDED" });
     await t.admin.putSharedResource("kv", NAME, { quota: null });
 
     await expect(t.admin.deleteSharedResource("kv", NAME)).rejects.toMatchObject({ code: "E_CONFLICT" });
     expect((await t.admin.deleteSharedResource("kv", NAME, { force: true })).deleted).toBeGreaterThanOrEqual(1);
     expect(await eventually(() => value(t.call(MAIN, "/shared/k")), (v) => v === null)).toBeNull();
-    expect(await t.admin.sharedResource("kv", NAME)).toMatchObject({ bytes: 0, objects: 0 });
+    expect(await t.admin.getSharedResource("kv", NAME)).toMatchObject({ bytes: 0, objects: 0 });
   }, 60_000);
 });
 
@@ -303,16 +303,16 @@ describe("events", () => {
     await value(t.call(MAIN, "/slow", { method: "POST", body: JSON.stringify([{ body: 3 }, { body: 4 }, { body: 5 }]) }));
     const both = await eventually(() => value<{ size: number }[]>(t.call(MAIN, "/slow/batches")), (bs) => bs.length >= 2);
     expect(both.map((b) => b.size)).toEqual([2, 3]);
-    const info = (await t.admin.queues(MAIN)).find((q) => q.binding === "SLOW");
+    const info = (await t.admin.listQueues(MAIN)).items.find((q) => q.binding === "SLOW");
     expect(info).toMatchObject({ maxBatchSize: 3, maxWaitMs: 2000, maxConcurrency: 1, backlogAlert: 3 });
   }, 60_000);
 
   it("alerts when a queue's backlog reaches its threshold", async () => {
     await value(t.call(MAIN, "/slow", { method: "POST", body: JSON.stringify([1, 2, 3].map((n) => ({ body: n, delaySeconds: 600 }))) }));
-    const slow = async () => (await t.admin.queues(MAIN)).find((q) => q.binding === "SLOW")!;
+    const slow = async () => (await t.admin.listQueues(MAIN)).items.find((q) => q.binding === "SLOW")!;
     expect(await eventually(slow, (q) => q.backlog === 3, 10_000)).toMatchObject({ backlog: 3, alerting: true });
-    expect((await t.admin.usage(MAIN)).resources.SLOW).toMatchObject({ backlog: 3, alerting: true });
-    const logs = await eventually(() => t.admin.logs(MAIN, { type: "alert" }), (p) => p.items.length > 0);
+    expect((await t.admin.getUsage(MAIN)).resources.SLOW).toMatchObject({ backlog: 3, alerting: true });
+    const logs = await eventually(() => t.admin.listLogs(MAIN, { type: "alert" }), (p) => p.items.length > 0);
     expect(logs.items[0]).toMatchObject({ type: "alert", resource: "SLOW", backlog: 3, threshold: 3 });
   }, 60_000);
 
@@ -343,7 +343,7 @@ describe("app to app", () => {
   it("calls with the app's own identity when asked, needing an app grant", async () => {
     const denied = await outcome(t.call(MAIN, "/peer/as-app"));
     expect(denied).toMatchObject({ ok: false });
-    await t.grantAll(MAIN, { appPermissions: [{ resource: "app:" + PEER, access: ["peer.read"] }] });
+    await t.grantAll(MAIN, { app: [{ resource: "app:" + PEER, access: ["peer.read"] }] });
     const p = await eventually(() => outcome<Principal>(t.call(MAIN, "/peer/as-app")), (o) => o.ok, 10_000);
     expect(p).toMatchObject({ ok: true, value: { kind: "app", appId: MAIN, scopes: ["peer.read"] } });
   });
@@ -356,7 +356,7 @@ describe("app to app", () => {
       await t.deploy("peer", { id });
       await t.grantAll(id);
     }
-    await t.grantAll(MAIN, { appPermissions: [PEER, ...apps].map((id) => ({ resource: "app:" + id, access: ["peer.read"] })) });
+    await t.grantAll(MAIN, { app: [PEER, ...apps].map((id) => ({ resource: "app:" + id, access: ["peer.read"] })) });
     const results = await eventually(
       () => value<{ ok: boolean; appId?: string; code?: string }[]>(t.call(MAIN, "/fanout", { method: "POST", body: JSON.stringify({ apps }) })),
       (r) => r.every((x) => x.ok || x.code !== "E_FORBIDDEN"),
@@ -449,7 +449,7 @@ describe("deployments", () => {
     if (!remote) {
       await expect(t.admin.restore(app, { before: second.id })).rejects.toMatchObject({ code: "E_UNSUPPORTED" });
       expect(await items()).toEqual({ rows: ["after", "before"], keys: ["after", "before"] });
-      const { active, deployments } = await t.admin.deployments(app);
+      const { active, items: deployments } = await t.admin.listDeployments(app);
       expect(active).toBe(second.id);
       expect(deployments.find((d) => d.restoredBefore === second.id)).toMatchObject({ status: "failed", error: { code: "E_UNSUPPORTED" } });
       return;
@@ -464,7 +464,7 @@ describe("deployments", () => {
 describe("deployment safety", () => {
   const SAFE = "conformance.safety";
   const version = async () => ((await (await t.call(SAFE, "/")).json()) as { version: string }).version;
-  const history = () => t.admin.deployments(SAFE);
+  const history = () => t.admin.listDeployments(SAFE);
   const mode = (version: string, MODE: string) => ({ manifest: { version, vars: { MODE } } });
 
   it("checks a deployment before it takes traffic, and keeps the active one when the check fails", async () => {
@@ -474,7 +474,7 @@ describe("deployment safety", () => {
     await expect(t.deploy("safety", mode("1.1.0", "unhealthy"))).rejects.toMatchObject({ code: "E_DEPLOY_CHECK_FAILED" });
     const h = await history();
     expect(h.active).toBe(first.id);
-    expect(h.deployments[0]).toMatchObject({ version: "1.1.0", status: "failed", error: { code: "E_DEPLOY_CHECK_FAILED" }, check: { result: "failed", status: 503 } });
+    expect(h.items[0]).toMatchObject({ version: "1.1.0", status: "failed", error: { code: "E_DEPLOY_CHECK_FAILED" }, check: { result: "failed", status: 503 } });
     expect(await version()).toBe("1.0.0");
   });
 
@@ -484,7 +484,7 @@ describe("deployment safety", () => {
     const failed = await eventually(
       async () => {
         await t.call(SAFE, "/");
-        return (await history()).deployments.find((d) => d.id === bad.id)!;
+        return (await history()).items.find((d) => d.id === bad.id)!;
       },
       (d) => d.status !== "canary",
     );
@@ -506,10 +506,10 @@ describe("deployment safety", () => {
   }, 90_000);
 
   it("decides a canary at its deadline, and lets an admin abort one", async () => {
-    const timed = await t.deploy("safety", { ...mode("4.0.0", "ok"), canary: { percent: 1, minutes: 0.05 } });
+    const timed = await t.deploy("safety", { ...mode("4.0.0", "ok"), canary: { percent: 1, durationMinutes: 0.05 } });
     expect((await eventually(history, (h) => h.active === timed.id)).active).toBe(timed.id);
     const aborted = await t.deploy("safety", { ...mode("5.0.0", "ok"), canary: { percent: 1 } });
-    expect(await t.admin.canary(SAFE, "abort")).toMatchObject({ id: aborted.id, status: "failed", canary: { outcome: "aborted" } });
+    expect(await t.admin.endCanary(SAFE, "abort")).toMatchObject({ id: aborted.id, status: "failed", canary: { outcome: "aborted" } });
     expect((await history()).active).toBe(timed.id);
   }, 60_000);
 });
@@ -595,15 +595,15 @@ describe("limits", () => {
       expect(r.status).toBe(503);
       expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
     }
-    const counted = await t.admin.suspension(STALL);
+    const counted = await t.admin.getSuspension(STALL);
     expect(counted.suspended).toBeNull();
     expect(counted.strikes.filter((s) => s.kind === "timeout")).toHaveLength(10);
     expect(new Set(counted.strikes.map((s) => s.caller))).toEqual(new Set(["user:same", "user:u1", "user:u2", "user:u3"]));
     for (const r of await stall(["u4", "u5", "u6", "u7"])) expect(await errorCode(r)).toBe("E_LIMIT_EXCEEDED");
-    const state = await t.admin.suspension(STALL);
+    const state = await t.admin.getSuspension(STALL);
     expect(state.suspended).toMatchObject({ level: 1, reason: { kind: "timeout", strikes: 10 }, probes: { passed: 0, running: 0, needed: 3 } });
     const suspended = state.suspended!;
-    expect(suspended.retryAt).toBeGreaterThan(suspended.since);
+    expect(suspended.retryAt).toBeGreaterThan(suspended.suspendedAt);
     // Other isolates see the suspension within the active pointer's TTL (about a second).
     const refused = await eventually(() => t.call(STALL, "/"), (r) => r.status === 503);
     expect(await errorCode(refused)).toBe("E_APP_SUSPENDED");
@@ -612,15 +612,15 @@ describe("limits", () => {
       // After the cooldown, three requests run as probes and resume the app.
       await new Promise((r) => setTimeout(r, Math.max(0, suspended.retryAt! - Date.now()) + 1000));
       for (let i = 0; i < 3; i++) expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
-      expect(await t.admin.suspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
-      const audit = await t.admin.audit({ appId: STALL });
+      expect(await t.admin.getSuspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
+      const audit = await t.admin.listAudit({ appId: STALL });
       expect(audit.items.filter((e) => e.actor.kind === "platform").map((e) => e.action)).toEqual(["app.suspend", "app.resume"]);
     } else {
-      await t.admin.resume(STALL);
-      expect((await t.admin.suspension(STALL)).suspended).toBeNull();
+      await t.admin.deleteSuspension(STALL);
+      expect((await t.admin.getSuspension(STALL)).suspended).toBeNull();
     }
     expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
-    const alerts = await eventually(() => t.admin.logs(STALL, { type: "alert" }), (p) => p.items.length >= 1);
+    const alerts = await eventually(() => t.admin.listLogs(STALL, { type: "alert" }), (p) => p.items.length >= 1);
     expect(alerts.items[0]).toMatchObject({ type: "alert", resource: "breaker", suspension: { level: 1 } });
 
     // A redeployment also clears the record (operator strikes stand in for more timeouts).
@@ -628,7 +628,7 @@ describe("limits", () => {
     await operator.strike(t.tenantId, STALL, { kind: "restart" });
     expect((await operator.strike(t.tenantId, STALL, { kind: "restart" })).suspended).toMatchObject({ level: 1, reason: { kind: "restart", strikes: 2 } });
     await t.deploy("stall");
-    expect(await t.admin.suspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
+    expect(await t.admin.getSuspension(STALL)).toEqual({ appId: STALL, suspended: null, strikes: [] });
     expect((await eventually(() => t.call(STALL, "/"), (r) => r.status === 200)).status).toBe(200);
   }, process.env.CONFORMANCE_SLOW ? 600_000 : 180_000);
 });

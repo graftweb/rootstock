@@ -160,7 +160,7 @@ export async function auditRequest(
       return;
     }
   }
-  const entry: NewAuditEntry = { at: Date.now(), action: r.action, actor: who.actor, requestId };
+  const entry: NewAuditEntry = { occurredAt: Date.now(), action: r.action, actor: who.actor, requestId };
   if (r.appId) entry.appId = r.appId;
   if (r.target) entry.target = r.target;
   // The header the deployment trusts for the client's address (ROOTSTOCK_CLIENT_IP_HEADER), not one a client can set.
@@ -197,6 +197,6 @@ function int(q: URLSearchParams, name: string, min: number, max = Number.MAX_SAF
   const raw = q.get(name);
   if (raw === null || raw === "") return undefined;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < min || n > max) throw new RootstockError("E_INVALID_REQUEST", name + " must be an integer from " + min + (max < Number.MAX_SAFE_INTEGER ? " to " + max : ""), { [name]: raw });
+  if (!Number.isInteger(n) || n < min || n > max) throw new RootstockError("E_REQUEST_INVALID", name + " must be an integer from " + min + (max < Number.MAX_SAFE_INTEGER ? " to " + max : ""), { [name]: raw });
   return n;
 }

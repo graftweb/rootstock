@@ -151,19 +151,19 @@ export class QueueObject extends DurableObject<PlatformEnv> {
       }
       let total = 0;
       for (const m of messages) {
-        if (typeof m.body !== "string") throw new RootstockError("E_INVALID_REQUEST", "a message body must be JSON text");
+        if (typeof m.body !== "string") throw new RootstockError("E_REQUEST_INVALID", "a message body must be JSON text");
         const bytes = new TextEncoder().encode(m.body).byteLength;
         total += bytes;
         if (bytes > QUEUE_LIMITS.messageBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a message is at most ${QUEUE_LIMITS.messageBytes} bytes as JSON`);
         const delay = m.delaySeconds ?? 0;
         if (!Number.isFinite(delay) || delay < 0 || delay > QUEUE_LIMITS.maxDelaySeconds) {
-          throw new RootstockError("E_INVALID_REQUEST", `delaySeconds must be between 0 and ${QUEUE_LIMITS.maxDelaySeconds}`);
+          throw new RootstockError("E_REQUEST_INVALID", `delaySeconds must be between 0 and ${QUEUE_LIMITS.maxDelaySeconds}`);
         }
       }
       if (total > QUEUE_LIMITS.batchBytes) throw new RootstockError("E_PAYLOAD_TOO_LARGE", `a batch is at most ${QUEUE_LIMITS.batchBytes} bytes`);
       const backlog = this.backlog();
       if (backlog + messages.length > QUEUE_LIMITS.backlog) {
-        throw new RootstockError("E_QUOTA", "the queue is full", { backlog, limit: QUEUE_LIMITS.backlog });
+        throw new RootstockError("E_QUOTA_EXCEEDED", "the queue is full", { backlog, limit: QUEUE_LIMITS.backlog });
       }
       const now = Date.now();
       this.ctx.storage.transactionSync(() => {
@@ -214,7 +214,7 @@ export class QueueObject extends DurableObject<PlatformEnv> {
         id: r.id,
         body: JSON.parse(r.body) as unknown,
         attempts: r.attempts,
-        timestamp: r.enqueued_at,
+        sentAt: r.enqueued_at,
         failedAt: r.failed_at,
         ...(r.error !== null ? { error: r.error } : {}),
       }));
@@ -423,7 +423,7 @@ export class QueueObject extends DurableObject<PlatformEnv> {
       console.warn(JSON.stringify({ rootstock: "alert", tenantId: who.tenantId, appId: who.appId, resource: who.binding, backlog, threshold, message }));
       this.ctx.waitUntil(
         logObject(this.env, who.tenantId, who.appId)
-          .append([{ type: "alert", at: Date.now(), resource: who.binding, backlog, threshold, message }])
+          .append([{ type: "alert", occurredAt: Date.now(), resource: who.binding, backlog, threshold, message }])
           .catch(() => {}),
       );
     } else if (alerting && backlog < threshold) {

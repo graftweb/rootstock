@@ -246,7 +246,7 @@ describe("infra in workerd", () => {
     expect(out.reserved.code).toBe("E_SQL");
     expect(out.attach.code).toBe("E_SQL");
     expect(out.two.code).toBe("E_SQL");
-    expect(out.undefinedParam.code).toBe("E_INVALID_REQUEST");
+    expect(out.undefinedParam.code).toBe("E_REQUEST_INVALID");
     expect(out.exec.count).toBe(2);
     expect(out.master).toEqual(["notes", "t2"]);
   });
@@ -293,9 +293,9 @@ describe("infra in workerd", () => {
     expect(out.list).toEqual(["big", "bin"]);
     expect(out.page).toEqual({ names: ["big", "bin"], complete: false, more: ["greeting", "n"] });
     expect(out.deleted).toBeNull();
-    expect(out.ttl.code).toBe("E_INVALID_REQUEST");
-    expect(out.emptyKey.code).toBe("E_INVALID_REQUEST");
-    expect(out.small.code).toBe("E_QUOTA");
+    expect(out.ttl.code).toBe("E_REQUEST_INVALID");
+    expect(out.emptyKey.code).toBe("E_REQUEST_INVALID");
+    expect(out.small.code).toBe("E_QUOTA_EXCEEDED");
     expect(out.smallOk).toBeNull();
   });
 
@@ -319,15 +319,15 @@ describe("infra in workerd", () => {
 
   it("delivers queue messages at least once, dedups, and dead-letters after the retries", { timeout: 60_000 }, async () => {
     const sent = await getJson("/app/queue");
-    expect(sent.notJson.code).toBe("E_INVALID_REQUEST");
+    expect(sent.notJson.code).toBe("E_REQUEST_INVALID");
     const results = await eventually(
       () => getJson("/app/results"),
       (v) => v.queue.length === 3 && (v.attempts ?? []).length === 2,
     );
     expect(results.queue).toEqual(["q:1", "q:2", "q:3"]);
     expect(results.attempts).toEqual([1, 2]);
-    const queues = await eventually(() => getJson("/admin/queues"), (v) => v[0]?.deadLetter === 1);
-    expect(queues).toEqual([{ binding: "JOBS", backlog: 0, inFlight: 0, deadLetter: 1, maxRetries: 1, deadLetterEnabled: true, maxBatchSize: 10, maxWaitMs: 0, maxConcurrency: 1, alerting: false }]);
+    const queues = await eventually(() => getJson("/admin/queues"), (v) => v.items[0]?.deadLetter === 1);
+    expect(queues.items).toEqual([{ binding: "JOBS", backlog: 0, inFlight: 0, deadLetter: 1, maxRetries: 1, deadLetterEnabled: true, maxBatchSize: 10, maxWaitMs: 0, maxConcurrency: 1, alerting: false }]);
     const dead = await getJson("/admin/queues/JOBS/dead-letter");
     expect(dead.items).toHaveLength(1);
     expect(dead.items[0]).toMatchObject({ body: { fail: true }, attempts: 2, error: "retried by the app" });
@@ -346,8 +346,8 @@ describe("infra in workerd", () => {
     expect(readOnly.put.code).toBe("E_FORBIDDEN");
     await put("/admin/resources", [{ binding: "FILES", granted: true, quota: 4 }]);
     const over = await getJson("/app/denied");
-    expect(over.files.code).toBe("E_QUOTA");
-    const states = await getJson("/admin/resources");
+    expect(over.files.code).toBe("E_QUOTA_EXCEEDED");
+    const states = (await getJson("/admin/resources")).items;
     expect(states.find((s: any) => s.binding === "FILES")).toMatchObject({ granted: true, quota: 4, decided: true });
     expect(states.find((s: any) => s.binding === "SHARED")).toMatchObject({ shared: "infra:kv:acme.crm/contacts", access: "r", granted: true });
     await put("/admin/resources", [{ binding: "FILES", granted: false, reason: "no files" }]);
@@ -361,9 +361,9 @@ describe("infra in workerd", () => {
     const bytes = (await getJson("/admin/usage")).resources.DB.bytes as number;
     await put("/admin/resources", [{ binding: "DB", granted: true, quota: bytes + 16 * 1024 }]);
     const filled = await eventually(() => getJson("/app/sql-quota?step=fill"), (v) => v.query !== null);
-    expect(filled.query.code).toBe("E_QUOTA");
-    expect(filled.batch.code).toBe("E_QUOTA");
-    expect(filled.exec.code).toBe("E_QUOTA");
+    expect(filled.query.code).toBe("E_QUOTA_EXCEEDED");
+    expect(filled.batch.code).toBe("E_QUOTA_EXCEEDED");
+    expect(filled.exec.code).toBe("E_QUOTA_EXCEEDED");
     expect(filled.afterFill).toBe(0);
     expect(filled.small).toBeNull();
     expect(filled.afterSmall).toBe(1);
@@ -371,7 +371,7 @@ describe("infra in workerd", () => {
     await put("/admin/resources", [{ binding: "DB", granted: true, quota: 1024 }]);
     const freed = await eventually(() => getJson("/app/sql-quota?step=free"), (v) => v.insert !== null);
     expect(freed.delete).toBeNull();
-    expect(freed.insert.code).toBe("E_QUOTA");
+    expect(freed.insert.code).toBe("E_QUOTA_EXCEEDED");
     expect(freed.afterFree).toBe(0);
     await put("/admin/resources", []);
   });
@@ -402,7 +402,7 @@ describe("infra in workerd", () => {
     expect((await post("/install", { manifest, code: APP, migrations: all })).status).toBe(200);
     const out = await getJson("/app/results");
     expect(out.queue).toEqual(["q:1", "q:2", "q:3"]);
-    const schedules = await getJson("/admin/schedules");
+    const schedules = (await getJson("/admin/schedules")).items;
     expect(schedules).toHaveLength(1);
     expect(schedules[0]).toMatchObject({ name: "tick", cron: "* * * * *", timezone: "UTC", running: false });
   }, 30_000);
@@ -410,13 +410,13 @@ describe("infra in workerd", () => {
   it("runs schedules from the alarm", async () => {
     const ticks = await eventually(() => getJson("/app/results"), (v) => Number(v.ticks) >= 1, 70_000);
     expect(Number(ticks.ticks)).toBeGreaterThanOrEqual(1);
-    const schedules = await getJson("/admin/schedules");
+    const schedules = (await getJson("/admin/schedules")).items;
     expect(schedules[0].lastStatus).toBe("ok");
   }, 80_000);
 
   it("stops schedules and deliveries on uninstall", async () => {
     await post("/uninstall", {});
-    const schedules = await getJson("/admin/schedules");
+    const schedules = (await getJson("/admin/schedules")).items;
     expect(schedules[0].running).toBe(false);
   });
 });

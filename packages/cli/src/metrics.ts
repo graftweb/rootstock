@@ -66,7 +66,7 @@ export async function runMetrics(argv: string[]): Promise<number> {
   }
   const to = Date.now();
   duration(v.step!, "--step");
-  const s = await admin("metrics", target.url, client.metrics(app, { from: to - duration(v.since!, "--since"), to, step: v.step! }));
+  const s = await admin("metrics", target.url, client.getMetrics(app, { from: to - duration(v.since!, "--since"), to, step: v.step! }));
   console.log(v.json ? JSON.stringify(s) : formatMetrics(s));
   return 0;
 }

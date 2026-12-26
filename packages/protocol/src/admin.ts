@@ -11,7 +11,7 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent)
  *   GET    /v1/apps/{appId}/packages/{digest|active}    download a stored package (Rootstock-Package-Digest)
  *   POST   /v1/apps/{appId}/deployments                 deploy a digest: migrate, then switch
- *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory, newest first (?limit, ≤ 200)
+ *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory = Page<Deployment> & { active }, newest first (?limit, ≤ 200)
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
  *   POST   /v1/apps/{appId}/restore                     { before, expectedActive? }: data and code as they were before a deployment (Cloudflare)
  *   POST   /v1/apps/{draftId}/promote                   the draft's package becomes the next deployment of its app
@@ -27,16 +27,16 @@ import type { PrincipalKind } from "./principal.js";
  *   DELETE /v1/apps/{appId}/rate-limits                 back to the platform's limits → AppRateLimits
  *   PUT    /v1/apps/{appId}/grant                       If-Match: revision
  *   DELETE /v1/apps/{appId}/grant
- *   PUT    /v1/apps/{appId}/resources                   ResourceDecision[] (replaces all decisions)
- *   GET    /v1/apps/{appId}/resources                   ResourceState[]
- *   GET    /v1/apps/{appId}/secrets                     SecretInfo[]
+ *   PUT    /v1/apps/{appId}/resources                   ResourceDecision[] (replaces all decisions) → Page<ResourceState>
+ *   GET    /v1/apps/{appId}/resources                   Page<ResourceState>
+ *   GET    /v1/apps/{appId}/secrets                     Page<SecretInfo>
  *   PUT    /v1/apps/{appId}/secrets/{name}              { value }; write only; GET returns metadata
  *   DELETE /v1/apps/{appId}/secrets/{name}
- *   GET    /v1/apps/{appId}/queues                      QueueInfo[]
- *   GET    /v1/apps/{appId}/queues/{binding}/dead-letter    DeadLetter[] (?limit, ?cursor)
+ *   GET    /v1/apps/{appId}/queues                      Page<QueueInfo>
+ *   GET    /v1/apps/{appId}/queues/{binding}/dead-letter    DeadLetterPage (?limit, ?cursor)
  *   POST   /v1/apps/{appId}/queues/{binding}/dead-letter/replay   { ids? } → { replayed }
  *   DELETE /v1/apps/{appId}/queues/{binding}/dead-letter   { ids? } → { deleted }
- *   GET    /v1/apps/{appId}/schedules                   ScheduleInfo[]
+ *   GET    /v1/apps/{appId}/schedules                   Page<ScheduleInfo>
  *   GET    /v1/apps/{appId}/usage                       AppUsage
  *   GET    /v1/apps/{appId}/logs                        LogPage (?limit, ?after, ?before, ?type, ?requestId)
  *   GET    /v1/apps/{appId}/metrics                     MetricsSeries (?from, ?to: epoch ms; ?step: 5m, 1h or 1d)
@@ -47,6 +47,10 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/apps/{appId}/import/blob/{binding}?key=&contentType=&meta=   one object's contents, as the body
  *   POST   /v1/apps/{appId}/import/finish               end the import: deployments may start again
  *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action)
+ *   GET    /v1/shared                                   Page<SharedResourceInfo>: the tenant's shared resources
+ *   GET    /v1/shared/{type}/{name}                     SharedResourceInfo
+ *   PUT    /v1/shared/{type}/{name}                     SharedResourceUpdate → SharedResourceInfo
+ *   DELETE /v1/shared/{type}/{name}                     empty it (?force=true while apps hold grants on it) → { deleted }
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
  *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms }
@@ -66,7 +70,7 @@ import type { PrincipalKind } from "./principal.js";
  * The operator API registers tenants (Authorization: Bearer <ROOTSTOCK_OPERATOR_KEY>). In
  * self-hosted and development deployments the operator is the host itself.
  *
- *   PUT    /v1/tenants/{tenantId}                       TenantRegistration; creates or replaces
+ *   PUT    /v1/tenants/{tenantId}                       TenantRegistration; creates or replaces (policy fields left out keep their current values)
  *   GET    /v1/tenants/{tenantId}
  *   DELETE /v1/tenants/{tenantId}                       also deletes every app's data and the tenant's shared resources
  *   POST   /v1/tenants/{tenantId}/apps/{appId}/strikes  StrikeRequest → AppSuspension (the watchdog of rootstock serve reports restarts here)
@@ -76,6 +80,15 @@ import type { PrincipalKind } from "./principal.js";
  * private_key_jwt: Authorization: Bearer <JWT signed with a key of the tenant's JWKS>, claims
  * iss = sub = tenantId, aud = the gateway URL, exp - iat ≤ 300, and a fresh jti.
  */
+
+/**
+ * What a list endpoint answers: the items and, when there are more, the cursor for the next page.
+ * Lists that are not paged have no cursor; a client that reads it is ready for when they are.
+ */
+export interface Page<T> {
+  items: T[];
+  cursor?: string;
+}
 
 /** What the operator registers for a tenant: the host's issuer and keys. */
 export interface TenantRegistration {
@@ -146,13 +159,13 @@ export interface CanaryOptions {
   /** Highest share of failed requests (5xx) that still promotes, 0-1. Default 0.05. */
   maxErrorRate?: number;
   /** When the canary is decided at the latest, on the requests seen by then. Default 30, at most 1440. */
-  minutes?: number;
+  durationMinutes?: number;
 }
 
 export interface CanaryState extends Required<CanaryOptions> {
   /** Epoch ms when the canary started and by when it is decided. */
   startedAt: number;
-  deadline: number;
+  deadlineAt: number;
   /** Requests the canary served, and how many of them failed. */
   served: number;
   failed: number;
@@ -166,12 +179,11 @@ export interface CanaryRequest {
   action: "promote" | "abort";
 }
 
-/** GET /v1/apps/{appId}/deployments: the newest first. */
-export interface DeploymentHistory {
+/** GET /v1/apps/{appId}/deployments: the newest first, and which one is active. */
+export type DeploymentHistory = Page<Deployment> & {
   /** The active deployment's id, null when the app has none. */
   active: string | null;
-  deployments: Deployment[];
-}
+};
 
 export interface DeployRequest {
   digest: string;
@@ -247,12 +259,15 @@ export interface QueueInfo {
   alerting: boolean;
 }
 
+/** GET /v1/apps/{appId}/queues/{binding}/dead-letter: oldest first; cursor is absent on the last page. */
+export type DeadLetterPage = Page<DeadLetter>;
+
 export interface DeadLetter {
   id: string;
   body: unknown;
   attempts: number;
-  /** Epoch milliseconds. */
-  timestamp: number;
+  /** Epoch milliseconds: when the message was sent, and when it failed for good. */
+  sentAt: number;
   failedAt: number;
   error?: string;
 }
@@ -262,8 +277,8 @@ export interface ScheduleInfo {
   cron: string;
   timezone: string;
   /** Epoch milliseconds; absent when the cron never matches again. */
-  nextRun?: number;
-  lastRun?: number;
+  nextRunAt?: number;
+  lastRunAt?: number;
   lastStatus?: "ok" | "failed" | "skipped";
   running: boolean;
 }
@@ -303,7 +318,7 @@ export interface SharedResourceInfo {
   /** Whether the quota was set (PUT), or is the default. */
   quotaSet: boolean;
   /** The apps whose grants include the resource, with the access granted. */
-  grantees: { appId: string; access: string[] }[];
+  grantees: { appId: string; access: "r" | "rw" }[];
 }
 
 /** PUT /v1/shared/{type}/{name} */
@@ -391,7 +406,7 @@ interface LogEntryBase {
   /** Increases with every entry of the app; pass it as ?after or ?before. */
   id: string;
   /** Epoch milliseconds. */
-  at: number;
+  occurredAt: number;
   /** The deployment that ran, when one did. */
   deployment?: string;
   /** The Rootstock-Request-Id of the request (or of the platform event). */
@@ -410,7 +425,7 @@ export interface RequestLogEntry extends LogEntryBase {
   code?: string;
   principal?: PrincipalKind;
   /** The calling app, for app-to-app requests. */
-  via?: string;
+  callerApp?: string;
 }
 
 /** A platform event delivered to the app (health: the smoke check of a new deployment). */
@@ -448,10 +463,7 @@ export interface AlertLogEntry extends LogEntryBase {
 export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry | AlertLogEntry;
 
 /** GET /v1/apps/{appId}/logs: oldest first; cursor is the id of the last item (the next ?after). */
-export interface LogPage {
-  items: LogEntry[];
-  cursor?: string;
-}
+export type LogPage = Page<LogEntry>;
 
 /** Who made an audited change. */
 export type AuditActor =
@@ -472,7 +484,7 @@ export interface AuditEntry {
   /** Increases with every entry of the tenant; pass it as ?after or ?before. */
   id: string;
   /** Epoch milliseconds. */
-  at: number;
+  occurredAt: number;
   /** What happened, such as "deployment.create", "secret.put", "grant.delete", "data.export". */
   action: string;
   actor: AuditActor;
@@ -486,7 +498,6 @@ export interface AuditEntry {
   ip?: string;
 }
 
-/** GET /v1/audit: oldest first; cursor is the id of the last item (the next ?after). */
 /**
  * What the platform meters per app: requests to it (from the gateway and from other apps), with
  * 4xx and 5xx answers and wall time to the response headers; platform events; calls of its
@@ -564,7 +575,7 @@ export interface UsageAlertEvent {
   windowEnd: number;
   /** The metric's value in the window when the threshold was reached. */
   value: number;
-  at: number;
+  occurredAt: number;
 }
 
 /** The circuit breaker suspended or resumed an app. Sent whether or not the tenant has usage alert rules. */
@@ -577,7 +588,7 @@ export interface BreakerAlertEvent {
   deployment: string;
   /** With app.suspended. */
   suspension?: Suspension;
-  at: number;
+  occurredAt: number;
 }
 
 /**
@@ -587,10 +598,8 @@ export interface BreakerAlertEvent {
  */
 export type WebhookEvent = UsageAlertEvent | BreakerAlertEvent;
 
-export interface AuditPage {
-  items: AuditEntry[];
-  cursor?: string;
-}
+/** GET /v1/audit: oldest first; cursor is the id of the last item (the next ?after). */
+export type AuditPage = Page<AuditEntry>;
 
 /**
  * What counts against an app's circuit breaker: a request or event the platform stopped at its wall
@@ -602,7 +611,7 @@ export type StrikeKind = "timeout" | "limit" | "restart";
 export interface Strike {
   kind: StrikeKind;
   /** Epoch milliseconds. */
-  at: number;
+  occurredAt: number;
   /** The deployment that was active. */
   deployment: string;
   requestId?: string;
@@ -618,7 +627,7 @@ export interface Strike {
  */
 export interface Suspension {
   /** Epoch milliseconds: when it was suspended, or suspended again after a failed probe. */
-  since: number;
+  suspendedAt: number;
   /** The deployment that was suspended; a new deployment (or a rollback) ends the suspension. */
   deployment: string;
   /**
@@ -677,7 +686,7 @@ export interface StrikeRequest {
 }
 
 /** PUT /v1/apps/{appId}/grant: the fields the host decides; the rest is Rootstock's. */
-export type AppGrantInput = Pick<AppGrant, "appPermissions" | "delegable" | "offline"> & Partial<Pick<AppGrant, "basedOnManifest" | "note" | "decidedBy">>;
+export type AppGrantInput = Pick<AppGrant, "app" | "delegate" | "offline"> & Partial<Pick<AppGrant, "basedOnManifest" | "note" | "decidedBy">>;
 
 /** PUT /v1/users/{userId}/consents/{appId}. */
 export type UserConsentInput = Pick<UserConsent, "scopes" | "offline"> & Partial<Pick<UserConsent, "expiresAt">>;
