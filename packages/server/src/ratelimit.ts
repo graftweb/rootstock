@@ -251,10 +251,15 @@ export function callerKey(principal: Pick<Principal, "kind" | "userId" | "appId"
  * of a list its last entry, the one the nearest proxy added. IPv6 addresses count by their /64.
  */
 export function clientAddress(request: Request, env: Pick<PlatformEnv, "ROOTSTOCK_CLIENT_IP_HEADER">): string | undefined {
+  const ip = clientIp(request, env);
+  return ip ? addressKey(ip) : undefined;
+}
+
+/** The client's address as the header ROOTSTOCK_CLIENT_IP_HEADER names gives it (its last entry); undefined without one. */
+export function clientIp(request: Request, env: Pick<PlatformEnv, "ROOTSTOCK_CLIENT_IP_HEADER">): string | undefined {
   const name = env.ROOTSTOCK_CLIENT_IP_HEADER;
   if (!name) return undefined;
-  const value = request.headers.get(name)?.split(",").at(-1)?.trim();
-  return value ? addressKey(value) : undefined;
+  return request.headers.get(name)?.split(",").at(-1)?.trim() || undefined;
 }
 
 export function addressKey(address: string): string {
@@ -269,6 +274,22 @@ export function addressKey(address: string): string {
   const prefix = groups.slice(0, 4).map((g) => parseInt(g, 16));
   if (prefix.length < 4 || prefix.some((g) => !(g >= 0 && g <= 0xffff))) return ip;
   return prefix.map((g) => g.toString(16)).join(":") + "::/64";
+}
+
+/**
+ * Rejections that do not count as failed authentications: the credential checked out but its time is over.
+ * Its signature is verified before either, so they cannot be used to guess.
+ */
+const SPENT = new Set(["expired", "revoked"]);
+
+/**
+ * Whether an authentication error counts against the client's address: a credential was sent and was
+ * wrong. A request without one (a link, a CORS preflight) and a token that expired or was revoked do not.
+ */
+export function countsAsFailure(request: Request, e: RootstockError): boolean {
+  if (e.status !== 401 || !request.headers.has("authorization")) return false;
+  const reason = e.detail?.reason;
+  return !(typeof reason === "string" && SPENT.has(reason));
 }
 
 const callers = new Buckets();

@@ -405,6 +405,8 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
   async deliver(tenantId: string, appId: string, event: PlatformEvent): Promise<PlatformEventOutcome> {
     try {
       const m = compose(this.env, this.ctx);
+      // A deleted tenant's apps get no events.
+      if (!(await m.auth.hasTenant(tenantId))) return { status: 0, error: "no such tenant" };
       const app = await m.control.active(tenantId, appId);
       if (!app) return { status: 0, error: "the app has no active deployment" };
       const principal = m.auth.appPrincipal(tenantId, appId, crypto.randomUUID());

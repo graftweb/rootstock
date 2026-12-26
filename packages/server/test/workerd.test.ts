@@ -196,6 +196,13 @@ describe("gateway, control and runtime on workerd", () => {
     expect((await from("192.0.2.2", ADMIN)).status).not.toBe(429);
   });
 
+  it("does not count requests without credentials as failed authentications", async () => {
+    const bare = () => fetch(base + "/v1/apps/com.acme.hello/deployments", { method: "OPTIONS", headers: { "x-test-client": "192.0.2.3" } });
+    for (let i = 0; i < 5; i++) expect((await bare()).status).toBe(401);
+    const res = await fetch(base + "/v1/apps/com.acme.hello/deployments", { headers: { authorization: "Bearer " + ADMIN, "x-test-client": "192.0.2.3" } });
+    expect(res.status).not.toBe(429);
+  });
+
   it("uploads a package idempotently and checks its digest", async () => {
     const a = await upload("1.0.0");
     expect(a.res.status).toBe(201);

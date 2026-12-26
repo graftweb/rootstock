@@ -31,7 +31,7 @@ import { limitBody, safeDecode } from "../http.js";
 import { appRequestUrl, invokeCounted } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
-import { clientAddress, createLimiter, type Limiter } from "../ratelimit.js";
+import { clientAddress, countsAsFailure, createLimiter, type Limiter } from "../ratelimit.js";
 import { appCookies, appForHost, appOriginResponse, onAppOrigins } from "./origins.js";
 
 /** Methods a preflight allows on app paths. */
@@ -132,10 +132,10 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
   limiter.checkFailures(address);
   try {
     const res = await dispatch(request, env, ctx, requestId, served, limiter, address);
-    if (res.platform && res.response.status === 401) limiter.failed(address);
+    if (res.platform && res.response.status === 401 && request.headers.has("authorization")) limiter.failed(address);
     return res.response;
   } catch (e) {
-    if (e instanceof RootstockError && e.status === 401) limiter.failed(address);
+    if (e instanceof RootstockError && countsAsFailure(request, e)) limiter.failed(address);
     throw e;
   }
 }

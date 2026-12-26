@@ -88,6 +88,14 @@ const rings = new Map<string, KeyRing>();
 const tenantKeyCaches = new Map<string, TenantKeys>();
 const contextCaches = new Map<string, ContextCache>();
 
+/** The tenants ROOTSTOCK_ADMIN_KEYS names. */
+function staticTenantIds(env: Pick<PlatformEnv, "ROOTSTOCK_ADMIN_KEYS">): string[] {
+  return (env.ROOTSTOCK_ADMIN_KEYS ?? "").split(",").flatMap((pair) => {
+    const i = pair.indexOf(":");
+    return i > 0 ? [pair.slice(0, i).trim()] : [];
+  });
+}
+
 export function createAuth(env: PlatformEnv, deps: AuthOptions = {}): Auth {
   return new AuthImpl(env, deps);
 }
@@ -191,7 +199,7 @@ export class AuthImpl implements Auth {
     const exp = p.exp;
     if (typeof iat !== "number" || typeof exp !== "number") throw new RootstockError(code, "iat and exp are required");
     if (iat > now + CLOCK_SKEW_SECONDS) throw new RootstockError(code, "iat is in the future");
-    if (exp <= now - CLOCK_SKEW_SECONDS) throw new RootstockError(code, "expired");
+    if (exp <= now - CLOCK_SKEW_SECONDS) throw new RootstockError(code, "expired", { reason: "expired" });
     if (exp - iat > MAX_ASSERTION_SECONDS) throw new RootstockError(code, `exp - iat must be at most ${MAX_ASSERTION_SECONDS} s`);
     const jti = str(p.jti);
     if (!jti || jti.length > 256) throw new RootstockError(code, "a jti of at most 256 characters is required");
@@ -281,7 +289,7 @@ export class AuthImpl implements Auth {
     if (c.iss !== this.url) throw new RootstockError("E_TOKEN_INVALID", "wrong issuer");
     if (c.aud !== aud) throw new RootstockError("E_TOKEN_INVALID", `the token is for ${String(c.aud)}, not ${aud}`);
     if (c.tnt !== tenantId) throw new RootstockError("E_TOKEN_INVALID", "the token is for another tenant");
-    if (typeof c.exp !== "number" || c.exp <= now - CLOCK_SKEW_SECONDS) throw new RootstockError("E_TOKEN_INVALID", "expired");
+    if (typeof c.exp !== "number" || c.exp <= now - CLOCK_SKEW_SECONDS) throw new RootstockError("E_TOKEN_INVALID", "expired", { reason: "expired" });
     if (typeof c.iat !== "number" || c.iat > now + CLOCK_SKEW_SECONDS) throw new RootstockError("E_TOKEN_INVALID", "iat is in the future");
     if (typeof c.scope !== "string") throw new RootstockError("E_TOKEN_INVALID", "no scope");
     return c;
@@ -329,7 +337,10 @@ export class AuthImpl implements Auth {
     const requestId = requestIdOf(request);
     const token = bearer(request);
     if (!token) {
-      const grant = (await this.context(target.tenantId, undefined, [target.appId])).grants[target.appId];
+      const ctx = await this.context(target.tenantId, undefined, [target.appId]);
+      // A deleted tenant's apps serve nothing, their public paths included.
+      if (!ctx.tenant && !staticTenantIds(this.env).includes(target.tenantId)) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
+      const grant = ctx.grants[target.appId];
       if (publicPrefixFor(target.path, manifest, grant) !== undefined) return { tenantId: target.tenantId, kind: "anonymous", scopes: [], requestId };
       throw new RootstockError("E_UNAUTHENTICATED", "credentials are required");
     }
@@ -347,7 +358,7 @@ export class AuthImpl implements Auth {
     const azp = str(c.azp);
     const ctx = await this.context(target.tenantId, sub, azp !== undefined ? [azp] : []);
     if (!ctx.tenant) throw new RootstockError("E_TOKEN_INVALID", "unknown tenant");
-    if (sub !== undefined && ctx.revokedBefore !== undefined && c.iat * 1000 < ctx.revokedBefore) throw new RootstockError("E_TOKEN_INVALID", "revoked");
+    if (sub !== undefined && ctx.revokedBefore !== undefined && c.iat * 1000 < ctx.revokedBefore) throw new RootstockError("E_TOKEN_INVALID", "revoked", { reason: "revoked" });
     const hostDelegated = c.act?.sub === "host";
     const via = c.via ?? "direct";
     if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });
@@ -476,12 +487,12 @@ export class AuthImpl implements Auth {
   }
 
   async tenantIds(): Promise<string[]> {
-    const ids = new Set(await this.backend.platform().tenantIds());
-    for (const pair of (this.env.ROOTSTOCK_ADMIN_KEYS ?? "").split(",")) {
-      const i = pair.indexOf(":");
-      if (i > 0) ids.add(pair.slice(0, i).trim());
-    }
-    return [...ids];
+    return [...new Set([...(await this.backend.platform().tenantIds()), ...staticTenantIds(this.env)])];
+  }
+
+  async hasTenant(tenantId: string): Promise<boolean> {
+    if (staticTenantIds(this.env).includes(tenantId)) return true;
+    return Boolean((await this.context(tenantId, undefined, [])).tenant);
   }
 
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal {
