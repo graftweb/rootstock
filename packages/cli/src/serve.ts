@@ -432,6 +432,8 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
     const adminKeys = process.env.ROOTSTOCK_ADMIN_KEYS;
     const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
     console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)") + (backups ? "  backups " + v["backup-dir"] : ""));
+    // Generated on the first run when not given: say where, since registering a tenant needs it.
+    if (!process.env.ROOTSTOCK_OPERATOR_KEY) console.error("  operator key (registers tenants): " + relative(process.cwd(), join(dataDir, "operator-key")));
     const stop = () => {
       backups?.stop();
       void run.stop();
@@ -494,6 +496,9 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
         console.error((e.issues.length ? formatIssues(e.issues) + "\n" : "") + "error: " + e.message + (e.hint ? "\n  hint: " + e.hint : ""));
         if (e.code === "E_MIGRATION_CHANGED") {
           console.error("  The local database applied the migration before it was edited. Add a new migration instead, or restart with\n  rootstock dev --reset to delete the local data and apply every migration from scratch.");
+        }
+        if (e.code === "E_SECRET_MISSING") {
+          console.error("  In development, secrets come from " + (relative(process.cwd(), join(dir, ".dev.vars")) || ".dev.vars") + " (NAME=value, one per line); rootstock dev deploys again when it changes.");
         }
       } else console.error(e);
     }
