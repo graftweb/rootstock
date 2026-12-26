@@ -346,7 +346,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 ### 10.10 备份与恢复
 
 - **时间点恢复（Cloudflare）**：每次部署在 `begin` 之后、迁移之前记下该 App 每个 SQL 库与 KV 命名空间（base 与每个分片各一个）的书签（`getCurrentBookmark`，资源取部署历史清单的并集，含新清单新增的绑定），存在注册表的 `bookmarks` 表；取书签失败不影响部署。`POST /v1/apps/{id}/restore { before }`：`before` 须曾激活过，且开始时有活动部署（`expected_active`），否则 `E_CONFLICT`。以那个部署的包走一次部署流程（`begin` 加锁与 `expectedActive` 的 CAS，不迁移，也不做冒烟检查）：先把每个资源恢复到书签（`onNextSessionRestoreBookmark` 后 `ctx.abort()`，对象下次启动时生效，再用新 stub 调一次确认），注册表记 `restored_at` 与当时的 schema 高水位（`before` 开始前迁移或激活过的部署的最大 `schemaVersion`），再切换指针、`infra.activate`。没有记下书签的旧部署改用 `getBookmarkForTime(before.createdAt)`。blob 不恢复（内容没有历史，回收后不可恢复），队列、secrets、裁决保持当前状态。workerd 上恢复报 501 `E_UNSUPPORTED`，部署记为 failed，数据与活动部署不变。
-- **自部署备份**（`rootstock backup`，`packages/cli/src/backup.ts`）：workerd 的 DO 存储是数据目录 `do/` 下每个对象一个 WAL 模式的 SQLite 文件，另一个进程可以一致地读；`VACUUM INTO`（`node:sqlite`，Node ≥ 22.13）逐个快照，写入方不停。随后复制 `blobs/`：内容文件写入后不再改变，替换或删除后 60 s 才回收，所以元数据快照引用的内容此时仍在（复制期间消失的文件即无人引用，跳过）。顶层文件（`kek`、`operator-key` 等，不含 `workerd.capnp`）一并复制：没有 KEK 打不开 secrets，备份目录须按密钥保管（权限 700）。各 DO 之间不是同一时刻的快照，与导出一样。恢复：停止 `serve`，以备份目录为 `--data` 启动。Litestream 需要逐个列出数据库文件，而 DO 文件随对象动态产生，因此不作为推荐方案；文件系统快照（ZFS、LVM）同样可用。
+- **自部署备份**（`rootstock backup`，`packages/cli/src/backup.ts`）：workerd 的 DO 存储是数据目录 `do/` 下每个对象一个 WAL 模式的 SQLite 文件，另一个进程可以一致地读；`VACUUM INTO`（`node:sqlite`，Node ≥ 22.13）逐个快照，写入方不停。随后复制 `blobs/`：内容文件写入后不再改变，替换或删除后 60 s 才回收，所以元数据快照引用的内容此时仍在（复制期间消失的文件即无人引用，跳过）。顶层文件（`kek`、`operator-key` 等，不含 workerd 的配置文件 `workerd*.capnp`）一并复制：没有 KEK 打不开 secrets，备份目录须按密钥保管（权限 700）。各 DO 之间不是同一时刻的快照，与导出一样。恢复：停止 `serve`，以备份目录为 `--data` 启动。Litestream 需要逐个列出数据库文件，而 DO 文件随对象动态产生，因此不作为推荐方案；文件系统快照（ZFS、LVM）同样可用。
 
 ### 10.11 测试
 
