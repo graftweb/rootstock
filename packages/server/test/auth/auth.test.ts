@@ -242,6 +242,17 @@ describe("admin API", () => {
     expect(await s.auth.appPermissions("acme", "com.acme.mail")).toEqual([]);
   });
 
+  it("lists every grant's permissions on shared infra resources", async () => {
+    const s = await setup();
+    const shared = { resource: "infra:kv:acme.crm/contacts", access: ["r", "w"] };
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, appPermissions: [...crmGrant.appPermissions, shared] });
+    await s.admin("PUT", "/v1/apps/com.acme.mail/grant", { appPermissions: [{ ...shared, access: ["r"] }], delegable: [], offline: false });
+    expect(await s.auth.infraGrants("acme")).toEqual([
+      { appId: "com.acme.crm", ...shared },
+      { appId: "com.acme.mail", resource: shared.resource, access: ["r"] },
+    ]);
+  });
+
   it("reports auth requests against the grant", async () => {
     const s = await setup();
     const r = (await (await s.admin("GET", "/v1/apps/com.acme.crm/auth-requests")).json()) as { missing: { app: unknown[]; offline: boolean; public: string[] } };

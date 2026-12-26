@@ -161,6 +161,16 @@ export class AuthState {
     return { ok: true, grant: next };
   }
 
+  /** The appPermissions on infra resources of every grant. */
+  infraGrants(): { appId: string; resource: string; access: string[] }[] {
+    const out: { appId: string; resource: string; access: string[] }[] = [];
+    for (const r of this.rows("SELECT v FROM grants ORDER BY app_id")) {
+      const g = JSON.parse(String(r.v)) as AppGrant;
+      for (const p of g.appPermissions) if (p.resource.startsWith("infra:")) out.push({ appId: g.appId, resource: p.resource, access: [...p.access] });
+    }
+    return out;
+  }
+
   deleteGrant(appId: string): boolean {
     const had = this.getGrant(appId) !== undefined;
     this.run("DELETE FROM grants WHERE app_id = ?", appId);
