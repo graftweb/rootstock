@@ -161,4 +161,18 @@ The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.rea
 | everything of a user (sign-out everywhere, leaving) | `admin.revokeUser(userId)` — tokens and offline consents from before now |
 | a leaked signing key | remove it from your JWKS; tokens already issued expire within five minutes |
 
+## 10. Logs
+
+Each app has a log: every request (method, path without the query, status, wall time, error code, kind of caller), every scheduled or queue event, and what the app's worker printed with `console.*` or threw. Values of the app's secrets are masked. The log keeps the last 5000 entries, for at most seven days.
+
+```ts
+const page = await admin.logs("com.acme.notes", { limit: 50 }); // the newest 50, oldest first
+const next = await admin.logs("com.acme.notes", { after: page.cursor }); // what came since
+const one = await admin.logs("com.acme.notes", { requestId }); // everything about one request
+```
+
+`requestId` is the `Rootstock-Request-Id` header of the response, and the `requestId` of every error. Whether to show the log to the app's author (or to the AI writing the app) is your decision: it holds the app's own output, which may include user data.
+
+Rootstock also prints every entry as one JSON line, `{"rootstock":"log","tenantId":…,"appId":…,…}`: on stdout under `rootstock serve`, and in Workers Logs on Cloudflare.
+
 Next: [Identity and authorization](auth.md) for the rules behind all this.

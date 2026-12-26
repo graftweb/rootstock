@@ -121,7 +121,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.1 网关
 
-- 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
+- 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra、observe；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
 - App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
 - App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404，把连续的 `/` 合并、`%2F`/`%5F`（不分大小写）解码后落在其下的也 404（App 自己的路由可能做同样的归一化）；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
 
@@ -152,6 +152,15 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 ### 8.5 Worker SDK
 
 `defineWorker<Env>({ fetch, scheduled, queue })`：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部，缺则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。
+
+### 8.6 观测（`src/observe`）
+
+- 日志条目（`LogEntry`，`@graftweb/rootstock-protocol`）四类：`request`（网关和 `env.RS.app` 的每个请求：方法、App 自己的路径（不含查询串，查询串里常有令牌）、状态、到响应头为止的墙钟、平台错误码 `code`、主体类型 `principal`，App→App 时 `via` 为调用方）、`event`（每次 cron/队列投递：事件类型、状态，未答复为 0，抛出时 `error`）、`console`、`exception`。都带 `at`、`deployment`、`requestId`（与 `Rootstock-Request-Id` 相同；事件为投递时生成的 id）。认证失败、限流等平台答复也记入（App 存在时）；不存在的 App 不建日志。
+- console：包装模块在 isolate 加载时接管 `console.debug/info/log/warn/error/trace`，参数按字符串、`Error.stack`、JSON 依次格式化，单条 ≤ 4096 字符；清单 `secrets` 中长度 ≥ 6 的值替换为 `***`（尽力而为：拆开或编码过的值不在此列）。未捕获的异常记为 `exception`（含队列 handler 抛出的）。isolate 内同时只有一个请求在途时条目带该请求的 `requestId`。每次请求/事件结束、返回响应之前，包装模块用 `rs.log(entries)`（`PlatformEntrypoint.log`）一次送出本次积累的条目，至多 99 条，超出部分记一条"已丢弃 N 行"；响应之后（流式响应体、`waitUntil`）打印的随下一次请求送出。`PlatformEntrypoint.log` 以 props 中的租户、App、部署归属，只接受 `console`/`exception` 且重新校验级别、长度与时间，所以 App 只能写自己的日志。
+- 存储：`LogObject`（绑定 `LOGS`）每 (租户, App) 一个 SQLite DO（名 `logs:<tenant>:<app>`），环形缓冲：保留最近 5000 条且 ≤ 7 天，每次追加时修剪。写入在 isolate 内按 App 合批：某 App 的第一条条目安排 250 ms 后的一次写（挂在该请求的 `waitUntil` 上），其间到来的条目一起写入；每 App 积压 ≤ 1000 条。日志是尽力而为：isolate 被回收时未写入的条目丢失。CF 上新增 DO 类需要迁移标签（wrangler 的 `v2`）。
+- 同时，每条条目以一行 JSON 打到平台的 console：`{"rootstock":"log","tenantId","appId",...条目}`。workerd 打到 stdout，CF 上进入 Workers Logs（`observability`），所以运维可以直接收集，不必轮询 API。
+- `GET /v1/apps/{appId}/logs`：返回 `LogPage { items, cursor }`，`items` 从旧到新。无参数时为最新的 `limit`（默认 100，≤ 1000）条；`after=<id>` 返回其后的条目（跟随日志：每次以上次的 `cursor` 为 `after`）；`before=<id>` 向前翻页；`type`、`requestId` 过滤。`cursor` 是最后一条的 id，没有条目时为当前最新 id，因此空页也能接着跟随。参数非法 `E_INVALID_REQUEST`。host 客户端：`admin.logs(appId, { limit, after, before, type, requestId })`。
+- 测试：`test/observe.workerd.test.ts`（真实 workerd：请求、console 与脱敏、异常、平台错误答复、响应后的输出、单次上限、App→App、事件、分页与过滤、stdout 的 JSON 行）。
 
 ## 9. 一致性测试（`packages/conformance`）
 
@@ -188,6 +197,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `SqlObject` | 每 (租户, App, 绑定) 一个 SQLite DO，即 App 的数据库 |
 | `KvObject` | 每个 KV 绑定或共享 KV 一个；每个 blob 绑定或共享 blob 的元数据也各一个（同一个类，实例只用其一） |
 | `AppStateObject` | 每 (租户, App) 一个：资源裁决、secrets（密文）、活动清单的队列与调度设置、队列消息、调度状态；alarm 驱动投递 |
+| `LogObject` | 不属于 infra，见 §8.6：每 (租户, App) 一个，App 的日志 |
 | BLOBS | blob 内容按随机内容 id 存为 `c/<hh>/<id>`（CF 上 R2，workerd 上可写 disk 服务），与 App 的键无关，键到不了别的数据或存储之外的路径 |
 
 DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
