@@ -177,4 +177,15 @@ const one = await admin.logs("com.acme.notes", { requestId }); // everything abo
 
 Rootstock also prints every entry as one JSON line, `{"rootstock":"log","tenantId":…,"appId":…,…}`: on stdout under `rootstock serve`, and in Workers Logs on Cloudflare.
 
+## 11. Audit
+
+Every change made through the admin API is recorded once it succeeded: deployments, rollbacks and promotions, grants, resource decisions, secrets (the name and a fingerprint, never the value), consents, revocations, dead-letter replays, exports, and the operator's tenant registrations. Each entry says who made it (a static admin key, the tenant key by `kid`, or the operator), when, for which app, and the request id.
+
+```ts
+const page = await admin.audit({ appId: "com.acme.notes" }); // the newest 100, oldest first
+const secrets = await admin.audit({ action: "secret.put" });
+```
+
+The log is append-only and keeps the last 100 000 entries of a tenant for at most 400 days; page with `after: page.cursor` or `before: page.items[0].id`.
+
 Next: [Identity and authorization](auth.md) for the rules behind all this.

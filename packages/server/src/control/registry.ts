@@ -4,8 +4,22 @@
  * the compare-and-swap the deployment state machine relies on.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { Deployment, DeploymentStatus, ErrorCode, RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { AuditEntry, AuditPage, Deployment, DeploymentStatus, ErrorCode, RootstockManifest } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+
+/** Audit entries kept per tenant, and for how long. */
+export const AUDIT_MAX_ENTRIES = 100_000;
+export const AUDIT_RETENTION_MS = 400 * 24 * 60 * 60 * 1000;
+
+export type NewAuditEntry = Omit<AuditEntry, "id">;
+
+export interface AuditQuery {
+  limit: number;
+  after?: number;
+  before?: number;
+  appId?: string;
+  action?: string;
+}
 
 /** SQLite rows hold at most 2 MB; package files are stored in chunks of this size. */
 const CHUNK = 1 << 20;
@@ -55,7 +69,34 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
         activated_at INTEGER, error TEXT, expected_active TEXT
       );
       CREATE INDEX IF NOT EXISTS deployments_app ON deployments (app_id, created_at);
+      CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, app_id TEXT, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS audit_app ON audit (app_id, seq) WHERE app_id IS NOT NULL;
     `);
+  }
+
+  // ---- audit (append only: nothing changes or deletes an entry but its age) ----
+
+  appendAudit(entry: NewAuditEntry): void {
+    this.sql.exec("INSERT INTO audit (at, action, app_id, data) VALUES (?, ?, ?, ?)", entry.at, entry.action, entry.appId ?? null, JSON.stringify(entry));
+    const last = this.sql.exec<{ seq: number }>("SELECT max(seq) AS seq FROM audit").one().seq;
+    this.sql.exec("DELETE FROM audit WHERE seq <= ? OR at < ?", last - AUDIT_MAX_ENTRIES, Date.now() - AUDIT_RETENTION_MS);
+  }
+
+  audit(q: AuditQuery): AuditPage {
+    const where: string[] = [];
+    const args: SqlStorageValue[] = [];
+    if (q.after !== undefined) where.push("seq > ?"), args.push(q.after);
+    if (q.before !== undefined) where.push("seq < ?"), args.push(q.before);
+    if (q.appId) where.push("app_id = ?"), args.push(q.appId);
+    if (q.action) where.push("action = ?"), args.push(q.action);
+    const order = q.after !== undefined ? "ASC" : "DESC";
+    const rows = this.sql
+      .exec<{ seq: number; data: string }>(`SELECT seq, data FROM audit ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY seq ${order} LIMIT ?`, ...args, q.limit)
+      .toArray();
+    if (order === "DESC") rows.reverse();
+    const items = rows.map((r) => ({ id: String(r.seq), ...(JSON.parse(r.data) as NewAuditEntry) }));
+    const last = items.length ? items[items.length - 1]!.id : q.after !== undefined ? String(q.after) : this.sql.exec<{ seq: number | null }>("SELECT max(seq) AS seq FROM audit").one().seq?.toString();
+    return { items, ...(last ? { cursor: last } : {}) };
   }
 
   // ---- packages ----

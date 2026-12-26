@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { AuditActor, Deployment, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv, WorkerCode } from "./env.js";
 
 export interface Target {
@@ -16,8 +16,11 @@ export interface Target {
 export interface Auth {
   /** An inbound request to an app: verify the token (or match a public path) and compute the effective principal. */
   authenticate(request: Request, target: Target, manifest: RootstockManifest): Promise<Principal>;
-  /** An admin API request: verify private_key_jwt or an admin key. Resolves to the tenant it acts for. */
-  admin(request: Request): Promise<{ tenantId: string }>;
+  /**
+   * An admin API request: verify private_key_jwt or an admin key. Resolves to the tenant it acts
+   * for and the credential used. Verified once per Request: calling it again returns the same.
+   */
+  admin(request: Request): Promise<AdminIdentity>;
   /** A call from inside an app worker to another app: compute the principal the target sees. */
   delegate(from: Principal, caller: { tenantId: string; appId: string }, target: { appId: string; manifest: RootstockManifest }, options: { as?: "app"; userId?: string }): Promise<Principal>;
   /** A call from inside an app worker to the host backend: a short-lived token with aud "host", and the tenant's host URL. */
@@ -28,6 +31,11 @@ export interface Auth {
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal;
   /** Handle /v1/token, /.well-known/jwks.json and the auth part of the admin API; undefined when the path is not auth's. */
   handle(request: Request, url: URL): Promise<Response | undefined>;
+}
+
+export interface AdminIdentity {
+  tenantId: string;
+  actor: Extract<AuditActor, { kind: "admin-key" | "tenant-key" }>;
 }
 
 /** What auth needs from the other modules. src/auth exports createAuth(env: PlatformEnv, deps?: AuthDeps): Auth. */

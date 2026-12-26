@@ -138,7 +138,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.1 网关
 
-- 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra、observe；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
+- 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra、observe 与审计（`GET /v1/audit`）；成功的变更由网关统一记入审计（§8.7）；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
 - App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按调用方、再按 App 限流（见下）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
 - 限流（`src/ratelimit.ts`）：令牌桶，超出时 429 `E_RATE_LIMITED`，`detail.limit` 为桶名、`detail.retryAfter` 与 `Retry-After` 头为秒数。
   - **总量桶是全局的**：每 App（`app`：所有请求 100/s、突发 200；`anonymous`：无凭据请求 20/s、突发 40）与每租户（`token`：`POST /v1/token` 100/s、突发 200，在断言验签之后计数，别人伪造的断言用不掉租户的额度；`admin`：管理 API 50/s、突发 100，在管理凭据验证之后计数）。桶在 `RateLimitObject`（SQLite DO 类，但只在内存里计数）里，按 `app:<tenant>:<app>` 与 `tenant:<tenant>` 命名；每个 isolate 一次租借 5% 秒速率的令牌（至少 1 个），1 s 内用完或作废，所以多数请求不需要往返。令牌在租借时就从桶里扣除，因此总量不会被超过，作废只会少放行。DO 拒绝后 isolate 在等待期内直接拒绝，不再询问；DO 不可达时退回 isolate 内计数。DO 被驱逐或重启后桶重新装满，最多多放行一个突发。
@@ -185,6 +185,15 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - 同时，每条条目以一行 JSON 打到平台的 console：`{"rootstock":"log","tenantId","appId",...条目}`。workerd 打到 stdout，CF 上进入 Workers Logs（`observability`），所以运维可以直接收集，不必轮询 API。
 - `GET /v1/apps/{appId}/logs`：返回 `LogPage { items, cursor }`，`items` 从旧到新。无参数时为最新的 `limit`（默认 100，≤ 1000）条；`after=<id>` 返回其后的条目（跟随日志：每次以上次的 `cursor` 为 `after`）；`before=<id>` 向前翻页；`type`、`requestId` 过滤。`cursor` 是最后一条的 id，没有条目时为当前最新 id，因此空页也能接着跟随。参数非法 `E_INVALID_REQUEST`。host 客户端：`admin.logs(appId, { limit, after, before, type, requestId })`。
 - 测试：`test/observe.workerd.test.ts`（真实 workerd：请求、console 与脱敏、异常、平台错误答复、响应后的输出、单次上限、App→App、事件、分页与过滤、stdout 的 JSON 行）。
+
+### 8.7 审计（`src/audit.ts`）
+
+- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`app.resume`、`consent.put|delete`、`user.revoke`、`host-scopes.put`、`policy.put`、`tenant.put|delete`、`app.strike`；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
+- 条目（`AuditEntry`）：`at`、`action`、`actor`（`admin-key`；`tenant-key` 带 JWT 头的 `kid`；`operator`；`platform`，留给平台自己做出的变更）、`appId`、`target`（secret 名、用户 id、digest、队列绑定）、`detail`（从 JSON 答复中挑出的少数字段：部署 id/版本/digest、grant revision、secret 指纹、`replayed`/`deleted`、revoke 的 `before`、租户的 issuer；从不含 secret 值）、`requestId`、`ip`（有 `CF-Connecting-IP` 时）。
+- 身份：`auth.admin(request)` 返回 `{ tenantId, actor }`，并按 Request 对象缓存（`WeakMap`），所以网关在 auth 自己的路由之后再问一次时不会重复校验 JWT（`jti` 只能用一次）。运营路径 `/v1/tenants/{t}…` 的租户取自路径，actor 为 `operator`。
+- 存储：租户的 `RegistryObject` 中的追加表 `audit`，没有修改或删除的接口；保留最近 10 万条且 ≤ 400 天，追加时修剪。写入失败只打一行错误日志，不影响已经完成的变更的答复。平台自己的变更用 `recordAudit(env, tenantId, entry)` 写入。
+- `GET /v1/audit`：`AuditPage { items, cursor }`，从旧到新；`limit`（默认 100，≤ 1000）、`after`、`before`、`appId`、`action`，语义同 `/logs`。host 客户端：`admin.audit({ … })`。
+- 测试：`test/audit.test.ts`（路由到动作的映射）、`test/audit.workerd.test.ts`（真实 workerd：运营 key、静态 key 与 private_key_jwt 经各模块的变更、失败与读取不记、分页过滤、租户隔离）。
 
 ## 9. 一致性测试（`packages/conformance`）
 
