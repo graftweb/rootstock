@@ -412,9 +412,10 @@ export async function superviseWorkerd(o: ServeOptions & { watchdog?: Partial<Wa
   const strike = striker(plat.locals, plat.operatorKey);
   const sups: Supervised[] = [];
   const stopAll = async () => {
-    // Workers first: nothing reaches the state processes once they are gone.
-    const codes: number[] = [];
-    for (const s of [...sups].reverse()) codes.push(await s.stop());
+    // Workers first, so that nothing reaches the state processes once they are gone; each group at once.
+    const workers = sups.filter((_, i) => plat.processes[i]!.name.startsWith("worker-") || plat.processes[i]!.name === "workerd");
+    const state = sups.filter((s) => !workers.includes(s));
+    const codes = [...(await Promise.all(workers.map((s) => s.stop()))), ...(await Promise.all(state.map((s) => s.stop())))];
     return Math.max(0, ...codes);
   };
   try {
