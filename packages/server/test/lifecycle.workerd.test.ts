@@ -49,7 +49,8 @@ async function start(retentionDays?: string): Promise<Server> {
   const child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "inherit", "inherit"] });
   const server = { dir, base, child };
   servers.push(server);
-  for (let i = 0; i < 100; i++) {
+  // Up to 30 s: the whole suite starts many workerd processes at once.
+  for (let i = 0; i < 300; i++) {
     if (await fetch(base + "/").then((r) => r.ok, () => false)) return server;
     await new Promise((r) => setTimeout(r, 100));
   }
