@@ -3,10 +3,11 @@
  * them what they ask for and call them as a user, an anonymous client or nobody.
  */
 import { randomBytes } from "node:crypto";
-import { appendFile } from "node:fs/promises";
+import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appOrigin, appUrl, packageDigest, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import { appOrigin, appUrl, packageDigest, type CanaryOptions, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
 import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
 import { build } from "../../cli/src/build.js";
 import { writeZip } from "../../cli/src/zip.js";
@@ -17,8 +18,12 @@ export interface Tenant {
   tenantId: string;
   admin: AdminClient;
   tokens: TokenClient;
-  /** Upload and deploy a fixture, optionally as another app (`id` rewrites the manifest's id); resolves when the deployment is active. */
-  deploy(fixture: string, options?: { app?: string; id?: string }): Promise<Deployment>;
+  /**
+   * Upload and deploy a fixture, optionally as another app (`id` rewrites the manifest's id);
+   * resolves when the deployment is active (or its canary runs). manifest: fields that replace the
+   * fixture's own in rootstock.json before it is built.
+   */
+  deploy(fixture: string, options?: DeployFixtureOptions): Promise<Deployment>;
   /** Grant an app every permission and resource its active deployment asks for. */
   grantAll(appId: string, extra?: { appPermissions?: Permission[]; delegable?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
   /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
@@ -28,6 +33,13 @@ export interface Tenant {
   /** The app's origin under the target's template. */
   origin(appId: string): Promise<string>;
   dispose(): Promise<void>;
+}
+
+export interface DeployFixtureOptions {
+  app?: string;
+  id?: string;
+  manifest?: Record<string, unknown>;
+  canary?: CanaryOptions;
 }
 
 const fixtureDir = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -43,8 +55,18 @@ export async function createTenant(target: Target): Promise<Tenant> {
   const admin = createAdminClient({ url: target.url, tenantId, key });
   const tokens = createTokenClient({ url: target.url, issuer, key });
 
-  async function deploy(fixture: string, options: { app?: string; id?: string } = {}): Promise<Deployment> {
-    const built = await build({ dir: fixtureDir(fixture), write: false, sourcemap: false });
+  async function deploy(fixture: string, options: DeployFixtureOptions = {}): Promise<Deployment> {
+    let dir = fixtureDir(fixture);
+    let copy: string | undefined;
+    if (options.manifest) {
+      // Next to the fixture, so that its imports resolve as the fixture's own do.
+      copy = await mkdtemp(join(fixtureDir(""), "." + fixture + "-"));
+      await cp(dir, copy, { recursive: true });
+      const path = join(copy, "rootstock.json");
+      await writeFile(path, JSON.stringify({ ...(JSON.parse(await readFile(path, "utf8")) as object), ...options.manifest }, null, 2));
+      dir = copy;
+    }
+    const built = await build({ dir, write: false, sourcemap: false }).finally(() => copy && rm(copy, { recursive: true, force: true }));
     let { digest, zip } = built;
     if (options.id) {
       const files = new Map(built.files);
@@ -54,9 +76,9 @@ export async function createTenant(target: Target): Promise<Tenant> {
     }
     const appId = options.app ?? options.id ?? built.manifest.id;
     await admin.putPackage(appId, digest, zip as Uint8Array<ArrayBuffer>);
-    let d = await admin.deploy(appId, { digest });
+    let d = await admin.deploy(appId, { digest, ...(options.canary ? { canary: options.canary } : {}) });
     const until = Date.now() + 60_000;
-    while (d.status !== "active" && d.status !== "failed") {
+    while (d.status !== "active" && d.status !== "failed" && d.status !== "canary") {
       if (Date.now() > until) throw new Error(`deployment ${d.id} still ${d.status}`);
       await new Promise((r) => setTimeout(r, 250));
       d = (await admin.deployments(appId)).deployments.find((x) => x.id === d.id) ?? d;

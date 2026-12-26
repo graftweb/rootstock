@@ -27,7 +27,7 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 | `E_NOT_FOUND` | 404 | No such tenant, app, path, grant, consent or secret; the tenant has no `hostUrl` for `env.RS.host()`. | Check the ids; register `hostUrl` with the tenant. |
 | `E_NO_DEPLOYMENT` | 503 | The app has no active deployment (requests, token exchange, auth-requests). | Deploy a package. |
 | `E_APP_SUSPENDED` | 503 | The circuit breaker took the app offline: too many wall-clock timeouts or limit errors within a window, or repeated restarts of a self-hosted process attributed to it. `detail` has `since` and `reason`; `GET /v1/apps/{id}/suspension` lists the strikes. Requests, App → App calls and platform events are refused. | Fix the app and deploy again (any new deployment or rollback clears the record), or resume it as it is with `DELETE /v1/apps/{id}/suspension`. |
-| `E_CONFLICT` | 409 | A write with a stale `If-Match` revision (grants) or `expectedActive` (deployments); an issuer another tenant registered; deleting a shared resource that grants still name. | Read again and retry with the current revision; revoke the grants first, or delete with `force`. |
+| `E_CONFLICT` | 409 | A write with a stale `If-Match` revision (grants) or `expectedActive` (deployments); a deployment or rollback while another deployment or a canary of the app runs; `POST /canary` with no canary running; an issuer another tenant registered; deleting a shared resource that grants still name. | Read again and retry with the current revision; revoke the grants first, or delete with `force`. |
 | `E_UPGRADE_REQUIRED` | 426 | The backend no longer supports the front end's version. | The host updates the app's front end. |
 
 ## Packages and migrations
@@ -38,6 +38,8 @@ The `hint` says what to do; `requestId` (also the `Rootstock-Request-Id` header)
 | `E_PACKAGE_INVALID` | 422 | The digest does not match the content, or a file is missing or has a bad path. | Upload what `rootstock build` produced, with the digest it printed. |
 | `E_MIGRATION_FAILED` | 422 | A migration failed; nothing was switched. | Fix the new migration and deploy again. Never edit one already applied. |
 | `E_MIGRATION_CHANGED` | 422 | A migration that was already applied was edited, removed or reordered. | Add a new migration instead; `rootstock check --against` catches this. |
+| `E_DEPLOY_CHECK_FAILED` | 422 | The new deployment failed its smoke check after its migrations: loading the worker threw or hung, or its health handler answered with something other than a 2xx or 404, or took over 10 s. Nothing was switched; the migrations stay applied. `detail` has `status` and `cause`, and the app's log has the `health` event with the exceptions it logged. | Fix the code and deploy again. Migrations must be compatible with the active code (expand/contract), as during any switch. |
+| `E_CANARY_FAILED` | 422 | In a deployment's `error`: its canary served more failed requests (5xx, timeouts, limit errors) than `maxErrorRate` allows, or an admin aborted it, or the app was uninstalled. The active deployment stayed. | Read the deployment's `canary` counts and the app's log for the canary deployment's id, fix, and deploy again. |
 | `E_SCHEMA_MISMATCH` | 409 | A rollback to a package that expects an older schema than the database has. | Roll forward, or pass `allowSchemaMismatch` if the old code tolerates the new schema. |
 | `E_SECRET_MISSING` | 422 | A secret the manifest marks `required` is not set. | `PUT /v1/apps/{id}/secrets/{name}` before deploying. |
 

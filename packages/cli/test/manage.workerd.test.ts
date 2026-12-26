@@ -107,8 +107,19 @@ describe.skipIf(!built)("admin commands with workerd", () => {
     expect(d).toMatchObject({ appId: APP, version: "3.0.0", status: "active" });
   }, 60_000);
 
+  it("deploys a canary, and promotes or aborts it", async () => {
+    const t = { url, key: "key1", tenant: "t1" };
+    const first = await deploy({ ...t, source: await source("3.1.0"), canary: { percent: 1 } });
+    expect(first.deployment).toMatchObject({ version: "3.1.0", status: "canary", canary: { percent: 1, requests: 100, maxErrorRate: 0.05, minutes: 30 } });
+    const h = (await cli("deployments", "--app", APP)) as DeploymentHistory;
+    expect(h.deployments[0]).toMatchObject({ id: first.deployment.id, status: "canary" });
+    expect(await cli("canary", "abort", "--app", APP)).toMatchObject({ id: first.deployment.id, status: "failed", canary: { outcome: "aborted" } });
+    const second = await deploy({ ...t, source: await source("3.2.0"), canary: { percent: 10, requests: 5 } });
+    expect(await cli("canary", "promote", "--app", APP)).toMatchObject({ id: second.deployment.id, status: "active", canary: { outcome: "promoted" } });
+  }, 60_000);
+
   it("describes the app, sets and lists secrets, and shows the grant", async () => {
-    expect(await cli("describe", "--app", APP)).toMatchObject({ appId: APP, version: "3.0.0", scopes: { "notes.read": { description: "read notes" } } });
+    expect(await cli("describe", "--app", APP)).toMatchObject({ appId: APP, version: "3.2.0", scopes: { "notes.read": { description: "read notes" } } });
     expect(await cli("secrets", "set", "API_KEY", "s3cret", "--app", APP)).toMatchObject({ name: "API_KEY", set: true });
     const list = (await cli("secrets", "list", "--app", APP)) as { name: string; set: boolean }[];
     expect(list).toEqual([expect.objectContaining({ name: "API_KEY", set: true })]);

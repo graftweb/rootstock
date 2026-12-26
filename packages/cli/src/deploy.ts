@@ -1,11 +1,12 @@
 /*
  * rootstock deploy: upload a package (PUT /v1/apps/{id}/packages/{digest}, idempotent) and deploy it
- * (POST /v1/apps/{id}/deployments), then wait until the deployment is active or failed.
+ * (POST /v1/apps/{id}/deployments), then wait until the deployment is active or failed, or its
+ * canary has started.
  */
 import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { draftBase, MANIFEST_FILE, packageDigest, validateManifest, type Deployment, type RootstockManifest } from "@graftweb/rootstock-protocol";
+import { draftBase, MANIFEST_FILE, packageDigest, validateManifest, type CanaryOptions, type Deployment, type RootstockManifest } from "@graftweb/rootstock-protocol";
 import { admin, adminClient, type AdminTarget } from "./admin.js";
 import { build } from "./build.js";
 import { CliError } from "./report.js";
@@ -19,6 +20,8 @@ export type DeployOptions = AdminTarget & {
   app?: string;
   /** Deploy only if this deployment is still the active one (null: only if none is). */
   expectedActive?: string | null;
+  /** Start as a canary next to the active deployment (rootstock canary promote|abort ends it early). */
+  canary?: CanaryOptions;
   /** How long to wait for the deployment to settle. Default 120 000. */
   waitMs?: number;
   onProgress?: (message: string) => void;
@@ -64,7 +67,7 @@ export async function asDraft(pkg: LoadedPackage, draftId: string): Promise<Load
   return { manifest: { ...pkg.manifest, id: draftId }, files, digest: await packageDigest(files), zip: writeZip(files) };
 }
 
-const SETTLED = new Set(["active", "failed", "superseded"]);
+const SETTLED = new Set(["active", "failed", "superseded", "canary"]);
 
 export async function deploy(opts: DeployOptions): Promise<DeployResult> {
   const log = opts.onProgress ?? (() => {});
@@ -75,7 +78,7 @@ export async function deploy(opts: DeployOptions): Promise<DeployResult> {
   const app = manifest.id;
   log("uploading " + app + "@" + manifest.version + " (" + digest.slice(0, 12) + ", " + zip.byteLength + " bytes)");
   await admin("upload", opts.url, client.putPackage(app, digest, new Blob([zip as Uint8Array<ArrayBuffer>])));
-  let deployment = await admin("deploy", opts.url, client.deploy(app, { digest, ...(opts.expectedActive !== undefined ? { expectedActive: opts.expectedActive } : {}) }));
+  let deployment = await admin("deploy", opts.url, client.deploy(app, { digest, ...(opts.expectedActive !== undefined ? { expectedActive: opts.expectedActive } : {}), ...(opts.canary ? { canary: opts.canary } : {}) }));
   log("deployment " + deployment.id + ": " + deployment.status);
   const until = Date.now() + (opts.waitMs ?? 120_000);
   while (!SETTLED.has(deployment.status) && Date.now() < until) {

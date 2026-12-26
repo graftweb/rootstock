@@ -21,7 +21,7 @@ import {
 import { compose } from "../compose.js";
 import { createLimiter } from "../ratelimit.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
-import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
+import type { ActiveApp, Control, Events, Runtime, RuntimeDeps } from "../internal.js";
 import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
 import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
@@ -35,6 +35,8 @@ export const EVENT_WALL_MS = 15 * 60_000;
  * the wrapper's own count), so this leaves room for a request that reads and writes a few hundred keys.
  */
 export const DEFAULT_SUBREQUESTS = 1000;
+/** Wall-clock limit for the smoke check of a new deployment (the health event), loading included. */
+export const HEALTH_WALL_MS = 10_000;
 /** The source field of the lines ROOTSTOCK_INFLIGHT_LOG writes (the watchdog of rootstock serve reads them). */
 export const INFLIGHT_SOURCE = "rootstock-inflight";
 /** How long the egress entrypoint trusts a copy of an app's permissions. */
@@ -174,8 +176,15 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
   }
 
   async function deliver(app: ActiveApp, event: PlatformEvent, principal: Principal): Promise<Response> {
-    const { entry, rs } = await start(app, principal, EVENT_WALL_MS);
-    return run(app, principal, event.type, () => entry.event(event.type, event.event, principal, rs), EVENT_WALL_MS);
+    const wallMs = event.type === "health" ? HEALTH_WALL_MS : EVENT_WALL_MS;
+    // Loading counts towards the smoke check's time: a module that hangs at its top level fails it.
+    return withTimeout(
+      (async () => {
+        const { entry, rs } = await start(app, principal, wallMs);
+        return run(app, principal, event.type, () => entry.event(event.type, event.event, principal, rs), wallMs);
+      })(),
+      wallMs,
+    );
   }
 
   return { invoke, deliver };
@@ -195,6 +204,26 @@ function inflight(tenantId: string, appId: string, deployment: string, requestId
   const id = isolateId + "-" + ++invocations;
   console.log(JSON.stringify({ source: INFLIGHT_SOURCE, phase: "start", id, tenantId, appId, deployment, requestId, kind }));
   return () => console.log(JSON.stringify({ source: INFLIGHT_SOURCE, phase: "end", id }));
+}
+
+/** Invoke an app; when it is a canary, count the outcome (a 5xx or an exception is a failure) after the response. */
+export async function invokeCounted(
+  ctx: { waitUntil(p: Promise<unknown>): void },
+  control: Pick<Control, "canaryOutcome">,
+  tenantId: string,
+  app: ActiveApp,
+  call: () => Promise<Response>,
+): Promise<Response> {
+  if (!app.canary) return call();
+  const count = (failed: boolean) => ctx.waitUntil(control.canaryOutcome(tenantId, app.deployment.appId, app.deployment.id, failed));
+  try {
+    const res = await call();
+    count(res.status >= 500);
+    return res;
+  } catch (e) {
+    count(true);
+    throw e;
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -258,7 +287,7 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       const m = compose(this.env, this.ctx);
       const url = new URL(request.url);
       const target = appRequestUrl(this.env.ROOTSTOCK_URL, url.pathname, url.search);
-      const app = await m.control.active(props.tenantId, appId);
+      const app = await m.control.active(props.tenantId, appId, { split: true });
       if (!app) {
         if (!(await m.control.exists(props.tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no app " + appId + " in this tenant");
         throw new RootstockError("E_NO_DEPLOYMENT", "the app " + appId + " has no active deployment");
@@ -275,7 +304,7 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
         headers: cleanHeaders(request.headers),
         body: request.body,
       });
-      response = await m.runtime.invoke(app, forwarded, { ...principal, requestId });
+      response = await invokeCounted(this.ctx, m.control, props.tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, requestId }));
     } catch (e) {
       if (served && e instanceof RootstockError) served.entry.code = e.code;
       response = errorResponse(e, requestId);

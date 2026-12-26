@@ -14,6 +14,7 @@ export default defineWorker<{ DB: SqlDatabase }>({
   },
   async scheduled(event, env, ctx) {}, // ctx.principal.kind === "app"
   async queue(batch, env, ctx) {},
+  async health(event, env, ctx) {}, // before a new deployment takes traffic; throw to keep the active one
 });
 ```
 
@@ -51,4 +52,4 @@ t.close();
 
 See [Getting started: app](../../docs/guide/getting-started-app.md#unit-tests).
 
-The platform puts `ctx.principal` on every handler and maps platform events to `scheduled()` and `queue()` even without this package; `defineWorker` adds the types and the error mapping.
+The platform puts `ctx.principal` on every handler and maps platform events to `scheduled()`, `queue()` and `health()` even without this package; `defineWorker` adds the types and the error mapping.

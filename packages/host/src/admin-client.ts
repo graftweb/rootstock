@@ -8,6 +8,7 @@ import type {
   AuditPage,
   AuthRequests,
   DeadLetter,
+  CanaryRequest,
   Deployment,
   DeploymentHistory,
   DeployRequest,
@@ -127,6 +128,8 @@ export function createAdminClient(options: AdminClientOptions) {
     deployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
     rollback: (appId: string, request: RollbackRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/rollback", json: request })),
     promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
+    /** End the running canary now: promote it (it becomes the active deployment) or abort it. */
+    canary: (appId: string, action: CanaryRequest["action"]) => json<Deployment>(call({ method: "POST", path: app(appId) + "/canary", json: { action } satisfies CanaryRequest })),
     uninstall: (appId: string) => none(call({ method: "DELETE", path: app(appId) })),
     describe: (appId: string) => json<AppDescription>(call({ method: "GET", path: app(appId) + "/describe" })),
     /** Whether the circuit breaker took the app offline, and its recent strikes. */

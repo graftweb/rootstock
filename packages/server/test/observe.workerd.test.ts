@@ -183,8 +183,9 @@ describe("the app log on workerd", () => {
   it("records platform events", async () => {
     const outcome = await fetch(events, { method: "POST", body: JSON.stringify({ tenantId: "acme", appId: APP, event: { type: "scheduled", event: { name: "nightly", cron: "* * * * *", scheduledTime: 0, attempt: 1 } } }) }).then((r) => r.json());
     expect(outcome).toEqual({ status: 204 });
-    const items = await until((e) => e.type === "event");
-    const event = items.find((e) => e.type === "event")!;
+    const scheduled = (e: LogEntry) => e.type === "event" && e.event === "scheduled";
+    const items = await until(scheduled);
+    const event = items.find(scheduled)!;
     expect(event).toMatchObject({ event: "scheduled", status: 204 });
     expect(items.find((e) => e.type === "console" && e.requestId === event.requestId)).toMatchObject({ level: "info", message: "tick nightly" });
   });

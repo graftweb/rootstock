@@ -46,6 +46,7 @@ const APP_RULES: Rule[] = [
   ["DELETE", /^\/queues\/([^/]+)\/dead-letter$/, "queue.purge", pick("deleted")],
   ["GET", /^\/export$/, "data.export"],
   ["DELETE", /^\/suspension$/, "app.resume"],
+  ["POST", /^\/canary$/, "canary.end", (body) => ({ deployment: body.id, outcome: (body.canary as { outcome?: string } | undefined)?.outcome })],
 ];
 
 // Other admin paths after /v1; group 1 is the target, group 2 (if any) the app.

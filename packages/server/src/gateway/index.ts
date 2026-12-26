@@ -22,7 +22,7 @@ import {
 import { auditRequest, handleAudit } from "../audit.js";
 import { compose } from "../compose.js";
 import { limitBody, safeDecode } from "../http.js";
-import { appRequestUrl } from "../runtime/index.js";
+import { appRequestUrl, invokeCounted } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
 import { clientAddress, createLimiter, type Limiter } from "../ratelimit.js";
@@ -161,7 +161,7 @@ async function serveApp(
   const target = appRequestUrl(url.origin, path, url.search);
   if (Number(request.headers.get("content-length") ?? "0") > MAX_REQUEST_BYTES) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the request body is over " + MAX_REQUEST_BYTES + " bytes");
 
-  const app = await m.control.active(tenantId, appId);
+  const app = await m.control.active(tenantId, appId, { split: true });
   if (!app) {
     if (!(await m.control.exists(tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
     throw new RootstockError("E_NO_DEPLOYMENT", "the app has no active deployment", { appId });
@@ -190,7 +190,7 @@ async function serveApp(
     body: request.body && limitBody(request.body, MAX_REQUEST_BYTES),
     redirect: "manual",
   });
-  const res = await m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId });
+  const res = await invokeCounted(ctx, m.control, tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId }));
   return { response: to.origin ? appOriginResponse(res) : appResponse(res), platform: false };
 }
 
