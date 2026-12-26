@@ -6,6 +6,7 @@ import { check, type CheckOptions } from "./check.js";
 import { deploy } from "./deploy.js";
 import { LOGS_USAGE, runLogs } from "./logs.js";
 import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
+import { TYPES_FILE, writeTypes } from "./types.js";
 import { CliError, formatIssues, type Issue } from "./report.js";
 
 const USAGE = `rootstock <command> [options]
@@ -22,6 +23,8 @@ Commands:
                             The deployed package or source: applied migrations must be unchanged.
                             "active" downloads the app's active deployment (needs --url and --key, as deploy)
       --strict              Fail on warnings too
+  types [dir]             Write the worker's Env type from rootstock.json (rootstock dev keeps it up to date)
+      --out <file>          Default <dir>/${TYPES_FILE}
   deploy [dir|file]       Upload a package and deploy it
       --url <url>           Gateway URL (env ROOTSTOCK_URL)
       --key <key>           Admin API key (env ROOTSTOCK_ADMIN_KEY)
@@ -111,6 +114,12 @@ async function main(argv: string[]): Promise<number> {
       if (out.json) console.log(JSON.stringify({ ok: !failed, id: r.manifest.id, version: r.manifest.version, digest: r.digest, issues: r.issues }));
       else console.log((failed ? "check failed: " : "ok: ") + r.manifest.id + "@" + r.manifest.version + (r.issues.length ? " (" + r.issues.length + " issue" + (r.issues.length > 1 ? "s" : "") + ")" : ""));
       return failed ? 1 : 0;
+    }
+    case "types": {
+      const r = await writeTypes({ dir, ...(v.out ? { out: v.out } : {}) });
+      if (out.json) console.log(JSON.stringify(r));
+      else console.log((r.changed ? "wrote " : "unchanged ") + r.out);
+      return 0;
     }
     case "deploy": {
       const target = await adminTarget(v, "deploy");

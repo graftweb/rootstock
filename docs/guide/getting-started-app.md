@@ -9,6 +9,7 @@ notes/
   graft.json            the front end's manifest (Graft), id "com.example.notes"
   index.html
   rootstock.json        the backend's manifest, the same id
+  rootstock-env.d.ts    the worker's Env type, generated from rootstock.json (rootstock types)
   server/index.ts       the worker
   migrations/0001_init.sql
 ```
@@ -67,41 +68,37 @@ A manifest **asks**; the host **decides**. Resources, scopes for other apps, off
 
 ## 3. The worker
 
-```ts
-import { defineWorker, requireScope, requireUser } from "@graftweb/rootstock";
-import type { BlobStore, Queue, SqlDatabase } from "@graftweb/rootstock";
+```sh
+npx rootstock types notes      # notes/rootstock-env.d.ts: the Env of rootstock.json's resources, secrets and vars
+```
 
-interface Env {
-  DB: SqlDatabase;
-  FILES: BlobStore;
-  JOBS: Queue<{ noteId: number }>;
-  MAIL_KEY: string;
-  MAX_NOTES: string;
-}
+```ts
+import { defineWorker, router } from "@graftweb/rootstock";
+import type { Env } from "../rootstock-env";
+
+const api = router<Env>()
+  // A string is the scope the route needs (403 E_FORBIDDEN otherwise); user: true needs a signed-in user (401).
+  .get("/notes", { scope: "notes.read", user: true }, async (request, env, ctx) => {
+    const { results } = await env.DB.prepare("SELECT id, text FROM notes WHERE user_id = ? ORDER BY id DESC").bind(ctx.principal.userId!).all();
+    return Response.json({ notes: results });
+  })
+  .post("/notes", { scope: "notes.write", user: true }, async (request, env, ctx) => {
+    const { text } = (await request.json()) as { text: string };
+    const row = await env.DB.prepare("INSERT INTO notes (user_id, text) VALUES (?, ?) RETURNING id").bind(ctx.principal.userId!, text).first<{ id: number }>();
+    await env.JOBS.send({ noteId: row!.id });
+    return Response.json(row, { status: 201 });
+  })
+  .delete("/notes/:id", "notes.write", async (request, env, ctx) => {
+    await env.DB.prepare("DELETE FROM notes WHERE id = ? AND user_id = ?").bind(Number(ctx.params.id), ctx.principal.userId ?? "").run();
+    return new Response(null, { status: 204 });
+  });
 
 export default defineWorker<Env>({
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);              // the app's own path: https://<gateway>/notes?…
-    if (url.pathname === "/notes" && request.method === "GET") {
-      requireScope(ctx, "notes.read");             // 403 E_FORBIDDEN unless the principal has it
-      const user = requireUser(ctx);               // 401 unless a user is behind the request
-      const { results } = await env.DB.prepare("SELECT id, text FROM notes WHERE user_id = ? ORDER BY id DESC").bind(user).all();
-      return Response.json({ notes: results });
-    }
-    if (url.pathname === "/notes" && request.method === "POST") {
-      requireScope(ctx, "notes.write");
-      const user = requireUser(ctx);
-      const { text } = (await request.json()) as { text: string };
-      const row = await env.DB.prepare("INSERT INTO notes (user_id, text) VALUES (?, ?) RETURNING id").bind(user, text).first<{ id: number }>();
-      await env.JOBS.send({ noteId: row!.id });
-      return Response.json(row, { status: 201 });
-    }
-    return new Response("not found", { status: 404 });
-  },
+  fetch: api.fetch,                                // request.url is the app's own path: https://<gateway>/notes?…
 
   async queue(batch, env) {
     for (const m of batch.messages) {
-      // … index m.body.noteId …
+      // … index (m.body as { noteId: number }).noteId …
       m.ack();
     }
   },
@@ -112,6 +109,8 @@ export default defineWorker<Env>({
 });
 ```
 
+- `rootstock types` writes `rootstock-env.d.ts` next to `rootstock.json`. It has one member per resource (`SqlDatabase`, `KvStore`, `BlobStore`, `Queue`), secret (optional unless `required`) and var. `rootstock dev` rewrites the file whenever the manifest changes. Commit it, or generate it before type-checking.
+- `router<Env>()` has `get`, `post`, `put`, `patch` and `delete`. A pattern is `/notes/:id` (`ctx.params.id`, decoded) or ends in `/*` (`ctx.params["*"]`, the rest of the path). An unknown path answers 404 `E_NOT_FOUND`; a known path with another method answers 405 with `Allow`. `HEAD` runs the `GET` route. Without the router, write `fetch` yourself and call `requireScope` and `requireUser`.
 - `ctx.principal` is who the request is from, as the gateway established it: `kind`, `userId`, `appId` (the source or acting app), `scopes` (already the final intersection), `claims` (what the host passed through). The worker never sees a token; `Authorization`, `Cookie` and `Rootstock-*` request headers are removed, and `Set-Cookie` is removed from responses (all apps share the gateway's origin). Responses also get `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`: a page an app serves runs in an opaque origin, so serve front ends from the host, not from the gateway.
 - `requireScope(ctx, ...scopes)` throws `E_FORBIDDEN` (`detail.missing`), `requireUser(ctx)` throws `E_UNAUTHENTICATED` and returns the user id, `hasScope(principal, scope)` only tests. `defineWorker` turns a thrown `RootstockError` into its JSON error response; any other uncaught error is a 500 `E_INTERNAL`.
 - **Data belongs to the app, not to the user.** Rootstock separates tenants and apps; scoping rows to `userId` is the worker's job, as above.
@@ -183,6 +182,33 @@ The terminal shows the app's log as it happens: each request with its status and
 Rootstock refuses a deployment whose already-applied migration was edited (`E_MIGRATION_CHANGED`), in development too. Add a new migration instead, or, when the local data does not matter, restart with `rootstock dev notes --reset`: it deletes the local databases, KV and blobs before starting, and applies every migration from scratch.
 
 `rootstock dev` prints the environment the admin commands below need for the local tenant.
+
+### Unit tests
+
+`@graftweb/rootstock/testing` runs the worker in Node.js (22.13 or later: SQL uses `node:sqlite`). It gives the worker in-memory bindings for `rootstock.json` with the migrations applied, and calls it with a principal of your choosing:
+
+```ts
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { createTestEnv, type TestEnv } from "@graftweb/rootstock/testing";
+import type { Env } from "../rootstock-env";
+import worker from "../server/index";
+
+let t: TestEnv<Env>;
+beforeEach(async () => (t = await createTestEnv<Env>({ dir: "notes", secrets: { MAIL_KEY: "test" } })));
+afterEach(() => t.close());
+
+it("keeps notes per user", async () => {
+  await t.fetch(worker, "/notes", { method: "POST", body: JSON.stringify({ text: "hi" }), principal: { userId: "alice" } });
+  const res = await t.fetch(worker, "/notes", { principal: { userId: "bob", scopes: ["notes.read"] } });
+  expect(await res.json()).toEqual({ notes: [] });
+  expect(t.queues.JOBS!.pending).toHaveLength(1);   // then: await t.deliver(worker, "JOBS")
+});
+```
+
+- `principal` is merged over a signed-in `test-user` with every scope (`kind: "user-delegated"`); `"anonymous"` is nobody. `t.fetch` resolves after the response and every `ctx.waitUntil` promise.
+- `t.deliver(worker, binding)` runs the `queue` handler on the pending messages as the app. It returns `{ acked, retried }`, and retried messages stay pending. `t.scheduled(worker, name)` runs a schedule of the manifest.
+- `t.env` holds the bindings for direct checks (`t.env.DB.prepare(…)`), with the manifest's vars and the `secrets` you pass. A missing required secret fails with `E_SECRET_MISSING`. `env.RS.app(id)` and `env.RS.host()` call the `apps` and `host` stand-ins you pass.
+- The SQL binding enforces what Rootstock does: one statement per `prepare`, no transaction statements (`E_SQL_TX_UNSUPPORTED`), and an atomic `batch`. Quotas, rate limits, egress and isolation are not modelled. `rootstock dev` and the conformance suite cover those.
 
 ## 8. From the front end
 

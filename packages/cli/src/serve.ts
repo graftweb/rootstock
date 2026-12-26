@@ -25,6 +25,7 @@ import { deploy } from "./deploy.js";
 import { formatLogLine } from "./logs.js";
 import { trackInflight, type InflightTracker } from "./inflight.js";
 import { CliError, formatIssues } from "./report.js";
+import { TYPES_FILE, writeTypes } from "./types.js";
 import { logWatchdog, supervise, type Probe, type WatchdogEvent, type WatchdogHooks, type WatchdogOptions } from "./watchdog.js";
 
 /** @graftweb/rootstock-server/workerd */
@@ -441,6 +442,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
     try {
       const { manifest } = await readManifest(dir);
       appId = manifest.id;
+      if (existsSync(join(dir, TYPES_FILE)) && (await writeTypes({ dir })).changed) console.error("updated " + TYPES_FILE);
       for (const [name, value] of Object.entries(await devSecrets(dir))) await admin("secret " + name, url, client.putSecret(manifest.id, name, value));
       const r = await deploy({ url, key: adminKey, tenant, source: dir, ...(v.entry ? { entry: v.entry } : {}) });
       await grantAll(client, url, manifest.id, Object.keys(manifest.resources ?? {}));
@@ -463,7 +465,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   let running: Promise<void> = Promise.resolve();
   const ignored = /(^|[/\\])(\.rootstock|node_modules|\.git)([/\\]|$)/;
   watch(dir, { recursive: true }, (_event, file) => {
-    if (file && ignored.test(String(file))) return;
+    if (file && (ignored.test(String(file)) || String(file) === TYPES_FILE)) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       running = running.then(deployOnce);

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { packageDigest } from "@graftweb/rootstock-protocol";
-import { build, check, compareMigrations, lintMigration, readZip, scanSource, writeZip } from "../src/index.js";
+import { build, check, compareMigrations, generateTypes, lintMigration, readZip, scanSource, writeTypes, writeZip } from "../src/index.js";
 
 async function project(files: Record<string, string>): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "rootstock-cli-"));
@@ -114,6 +114,31 @@ describe("check", () => {
     const before = { manifest: m, files: new Map([["migrations/0002_b.sql", enc("b")]]) };
     const after = { manifest: m, files: new Map([["migrations/0001_a.sql", enc("a")], ["migrations/0002_b.sql", enc("b")]]) };
     expect(compareMigrations(before, after).map((i) => i.where)).toEqual(["migrations/0001_a.sql"]);
+  });
+});
+
+describe("types", () => {
+  it("declares resources, secrets and vars", () => {
+    const text = generateTypes({
+      ...JSON.parse(manifest()),
+      resources: { DB: { type: "sql" }, CFG: { type: "kv", shared: "acme/cfg", access: "r" }, JOBS: { type: "queue" } },
+      secrets: [{ name: "MAIL_KEY", required: true, reason: "a */ b" }, { name: "OPTIONAL" }],
+      vars: { MODE: "prod" },
+    });
+    expect(text).toContain('import type { KvStore, Queue, SqlDatabase } from "@graftweb/rootstock";');
+    expect(text).toContain("  DB: SqlDatabase;\n");
+    expect(text).toContain('  /** shared kv "acme/cfg" (r) */\n  CFG: KvStore;');
+    expect(text).toContain("  /** Required secret: a *\\/ b */\n  MAIL_KEY: string;");
+    expect(text).toContain("  OPTIONAL?: string;");
+    expect(text).toContain("  MODE: string;");
+    expect(generateTypes({ ...JSON.parse(manifest()), resources: {} })).not.toContain("import");
+  });
+
+  it("writes the file only when it changes", async () => {
+    const dir = await project(base);
+    expect((await writeTypes({ dir })).changed).toBe(true);
+    expect((await writeTypes({ dir })).changed).toBe(false);
+    expect(await readFile(join(dir, "rootstock-env.d.ts"), "utf8")).toContain("export interface Env {");
   });
 });
 

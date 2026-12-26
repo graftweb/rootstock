@@ -22,4 +22,33 @@ export default defineWorker<{ DB: SqlDatabase }>({
 - `request.url` is the app's own path (`/notes`), without the gateway's `/<tenant>/<appId>` prefix.
 - `requireScope(ctx, ...scopes)`, `requireUser(ctx)`, `hasScope(principal, scope)`, `principalOf(request)`.
 
+## Router
+
+```ts
+import { defineWorker, router } from "@graftweb/rootstock";
+import type { Env } from "../rootstock-env"; // rootstock types
+
+const api = router<Env>()
+  .get("/notes/:id", "notes.read", (request, env, ctx) => Response.json({ id: ctx.params.id }))
+  .post("/notes", { scope: ["notes.write"], user: true }, async (request, env, ctx) => new Response(null, { status: 201 }));
+
+export default defineWorker<Env>({ fetch: api.fetch });
+```
+
+Patterns are `/a/:param` and `/a/*` (`ctx.params["*"]`). Routes are checked in order. A route's scopes and `user` are checked before its handler runs. An unknown path answers 404 `E_NOT_FOUND`, and another method on a known path answers 405 with `Allow`.
+
+## Testing
+
+`@graftweb/rootstock/testing` (Node.js 22.13 or later) runs a worker on in-memory bindings built from `rootstock.json`, with its migrations applied:
+
+```ts
+const t = await createTestEnv<Env>({ dir: ".", secrets: { MAIL_KEY: "x" } });
+const res = await t.fetch(worker, "/notes", { principal: { userId: "alice", scopes: ["notes.read"] } });
+await t.deliver(worker, "JOBS"); // the queue handler, on what was sent
+await t.scheduled(worker, "digest");
+t.close();
+```
+
+See [Getting started: app](../../docs/guide/getting-started-app.md#unit-tests).
+
 The platform puts `ctx.principal` on every handler and maps platform events to `scheduled()` and `queue()` even without this package; `defineWorker` adds the types and the error mapping.
