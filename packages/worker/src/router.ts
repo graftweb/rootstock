@@ -22,18 +22,19 @@ export interface RouteOptions {
 }
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
-type Add<Env> = {
+/** Adds a route for one method: router.get(pattern, handler), or with options (or one scope) before the handler. */
+export type AddRoute<Env> = {
   (pattern: string, handler: RouteHandler<Env>): Router<Env>;
   /** A string is the one scope the route needs. */
   (pattern: string, options: RouteOptions | string, handler: RouteHandler<Env>): Router<Env>;
 };
 
 export interface Router<Env> {
-  get: Add<Env>;
-  post: Add<Env>;
-  put: Add<Env>;
-  patch: Add<Env>;
-  delete: Add<Env>;
+  get: AddRoute<Env>;
+  post: AddRoute<Env>;
+  put: AddRoute<Env>;
+  patch: AddRoute<Env>;
+  delete: AddRoute<Env>;
   /** Route the request: 404 E_NOT_FOUND when no pattern matches, 405 with Allow when no route has the method. */
   fetch(request: Request, env: WorkerEnv<Env>, ctx: WorkerContext): Promise<Response>;
 }
@@ -82,7 +83,7 @@ function decode(value: string): string {
 export function router<Env = Record<string, unknown>>(): Router<Env> {
   const routes: Route<Env>[] = [];
   const add =
-    (method: Method): Add<Env> =>
+    (method: Method): AddRoute<Env> =>
     (pattern: string, a: RouteOptions | string | RouteHandler<Env>, b?: RouteHandler<Env>) => {
       const handler = typeof a === "function" ? a : b;
       if (!handler) throw new TypeError("a route needs a handler: " + method + " " + pattern);

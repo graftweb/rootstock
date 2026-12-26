@@ -33,7 +33,8 @@ import type { WorkerContext, WorkerEnv } from "./index.js";
 /** The origin requests to the worker have in tests; the worker sees its own path on it. */
 export const TEST_ORIGIN = "https://rootstock.test";
 
-type Handler = (request: Request, options: { userId?: string; as?: "app" }) => Response | Promise<Response>;
+/** A stand-in for another app or the host: answers env.RS.app(id).fetch and env.RS.host().fetch in tests. */
+export type StandInHandler = (request: Request, options: { userId?: string; as?: "app" }) => Response | Promise<Response>;
 
 /** A worker as defineWorker returns it, or any object with the same handlers. */
 export interface TestWorker<Env> {
@@ -54,9 +55,9 @@ export interface TestEnvOptions {
   vars?: Record<string, string>;
   tenantId?: string;
   /** Other apps' backends for env.RS.app(id).fetch(), by app id. */
-  apps?: Record<string, Handler>;
+  apps?: Record<string, StandInHandler>;
   /** The host backend for env.RS.host().fetch(). */
-  host?: Handler;
+  host?: StandInHandler;
   /** The clock of KV expiry and blob upload times. Default Date.now. */
   now?: () => number;
 }
@@ -411,7 +412,7 @@ async function migrationsOf(dir: string, manifest: RootstockManifest): Promise<R
   return out;
 }
 
-function fetcher(handler: Handler | undefined, what: string, options: { userId?: string; as?: "app" }) {
+function fetcher(handler: StandInHandler | undefined, what: string, options: { userId?: string; as?: "app" }) {
   return {
     async fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
       if (!handler) throw new RootstockError("E_NOT_FOUND", what + " has no stand-in in this test", { hint: "pass it in createTestEnv's apps or host" });

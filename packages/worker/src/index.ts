@@ -115,4 +115,4 @@ export function defineWorker<Env = Record<string, unknown>>(handlers: WorkerHand
 }
 
 export { router } from "./router.js";
-export type { RouteContext, RouteHandler, RouteOptions, Router } from "./router.js";
+export type { AddRoute, RouteContext, RouteHandler, RouteOptions, Router } from "./router.js";
