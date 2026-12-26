@@ -4,6 +4,8 @@
  */
 import { DURABLE_OBJECT_CLASSES, type DurableObjectBinding } from "./env.js";
 
+export type { DurableObjectBinding } from "./env.js";
+
 export interface WorkerdConfigOptions {
   /** Port of the gateway's HTTP socket. */
   port: number;

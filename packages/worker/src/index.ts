@@ -78,7 +78,8 @@ export function requireUser(who: Principal | WorkerContext): string {
   return principal.userId;
 }
 
-type PlatformContext = { waitUntil(promise: Promise<unknown>): void; principal?: Principal };
+/** The context the platform passes to the worker's handlers, before defineWorker adds the principal's helpers. */
+export type PlatformContext = { waitUntil(promise: Promise<unknown>): void; principal?: Principal };
 
 function withPrincipal(ctx: PlatformContext, request?: Request): WorkerContext {
   if (ctx.principal) return ctx as WorkerContext;

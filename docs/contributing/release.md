@@ -11,8 +11,9 @@ The packages, in publishing order: `@graftweb/rootstock-protocol`, `@graftweb/ro
 ## Before every release
 
 1. **Release notes:** `docs/release-notes/X.Y.Z.md`, for users: what is new, what users of the previous release must change, known limits. Without it the GitHub release lists the `feat`, `fix` and `perf` commit subjects since the previous tag (`scripts/release/changelog.mjs`).
-2. **Platform versions:** the `workerd` peer range of `@graftweb/rootstock-cli`, the `compatibility_date` in `packages/server/wrangler.jsonc` and the platform requirements in the release notes agree with what the conformance suite last passed on, on workerd and on Cloudflare (`packages/conformance`, [docs/design](../design/README.md) §9).
-3. **Check locally**, on a clean checkout (it rewrites versions): `scripts/release/build-assets.sh 0.1.0-rc.0 /tmp/rootstock-release` sets the versions, builds, typechecks, runs the unit tests, packs every package and checks that the tarballs have the files tools load by path (the manifest schema, the platform worker bundle, `workerdConfig()`, the `rootstock` binary). `node scripts/release/first-publish.mjs --dry-run` does the same in a git worktree of HEAD and then runs `npm publish --dry-run` for each tarball.
+2. **API reference:** `typedoc.json` lists every published package; a package with more than one entry module (a subpath export such as `@graftweb/rootstock-graft/host`) lists them in its own `typedoc.json`. CI runs `npm run docs:api -- --treatWarningsAsErrors`, which fails when the public API refers to a type that is not exported.
+3. **Platform versions:** the `workerd` peer range of `@graftweb/rootstock-cli`, the `compatibility_date` in `packages/server/wrangler.jsonc` and the platform requirements in the release notes agree with what the conformance suite last passed on, on workerd and on Cloudflare (`packages/conformance`, [docs/design](../design/README.md) §9).
+4. **Check locally**, on a clean checkout (it rewrites versions): `scripts/release/build-assets.sh 0.1.0-rc.0 /tmp/rootstock-release` sets the versions, builds, typechecks, runs the unit tests, packs every package and checks that the tarballs have the files tools load by path (the manifest schema, the platform worker bundle, `workerdConfig()`, the `rootstock` binary). `node scripts/release/first-publish.mjs --dry-run` does the same in a git worktree of HEAD and then runs `npm publish --dry-run` for each tarball.
 
 ## The first release
 
@@ -45,7 +46,8 @@ After the first release, every version goes through the workflows: a tag makes t
 1. **Release notes** and the checks above.
 2. **Tag:** `git tag -a vX.Y.Z -m vX.Y.Z <commit on main> && git push origin vX.Y.Z`.
 3. **Release:** `.github/workflows/release.yml` runs on the tag: `build-assets.sh` (versions, build, typecheck, unit tests, `npm pack` of every package, `release.json`, `SHA256SUMS`), the conformance suite on workerd, `npm publish --dry-run`, and the GitHub release with the assets and the notes.
-4. **npm:** run `.github/workflows/publish.yml` by hand (version; publish). It downloads the release's tarballs, checks them against `SHA256SUMS` and publishes them in dependency order, skipping versions already on npm. It uses npm trusted publishing (OIDC, npm 11.5.1 or later, with provenance) and no token: each package trusts GitHub Actions of `graftweb/rootstock`, workflow `publish.yml` (set up once by `trust.mjs`, above). Without `publish` it is a dry run.
+4. **API reference:** `.github/workflows/pages.yml` runs on the tag (not on release candidates) and publishes the TypeDoc reference (`npm run docs:api`, `dist/api`) to GitHub Pages; Pages must use "GitHub Actions" as its source. Run it by hand with a tag to republish.
+5. **npm:** run `.github/workflows/publish.yml` by hand (version; publish). It downloads the release's tarballs, checks them against `SHA256SUMS` and publishes them in dependency order, skipping versions already on npm. It uses npm trusted publishing (OIDC, npm 11.5.1 or later, with provenance) and no token: each package trusts GitHub Actions of `graftweb/rootstock`, workflow `publish.yml` (set up once by `trust.mjs`, above). Without `publish` it is a dry run.
 
 ## Without a tag
 

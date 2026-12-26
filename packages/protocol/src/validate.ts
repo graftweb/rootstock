@@ -15,7 +15,8 @@ export interface ManifestIssue {
 
 export type ValidateResult = { ok: true; manifest: RootstockManifest; issues: ManifestIssue[] } | { ok: false; issues: ManifestIssue[] };
 
-type Schema = { readonly [key: string]: unknown };
+/** A JSON Schema, or a part of one. */
+export type Schema = { readonly [key: string]: unknown };
 
 const typeOf = (v: unknown): string => (v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v);
 const isObject = (v: unknown): v is Record<string, unknown> => typeOf(v) === "object";
