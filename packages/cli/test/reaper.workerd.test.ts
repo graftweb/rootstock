@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { startWorkerd } from "../src/serve.js";
 
 /*
  * A workerd started by the rootstock command dies with it, even when the command is killed outright (SIGKILL), so
@@ -69,4 +70,19 @@ setInterval(() => {}, 1000);
     }
     expect(gone).toBe(true);
   }, 30_000);
+
+  it("says why workerd did not start", async () => {
+    const port = await freePort();
+    const taken = createServer();
+    await new Promise<void>((resolve) => taken.listen(port, "127.0.0.1", resolve));
+    try {
+      const data = await mkdtemp(join(tmpdir(), "rootstock-start-"));
+      const started = startWorkerd({ port, host: "127.0.0.1", dataDir: data, url: "http://127.0.0.1:" + port, quiet: true, split: false });
+      // workerd reports the failed bind and keeps running; the start gives up after its deadline, with workerd's words.
+      await expect(started).rejects.toThrow(/workerd did not start.*address already in use/i);
+      await rm(data, { recursive: true, force: true });
+    } finally {
+      taken.close();
+    }
+  }, 40_000);
 });
