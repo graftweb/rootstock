@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +8,7 @@ import { createAdminClient, createOperatorClient, generateSigningKey } from "@gr
 import { deploy } from "../src/deploy.js";
 import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
 import type { WatchdogEvent } from "../src/watchdog.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /*
  * The watchdog with a real workerd: an app's endless loop holds up the process (workerd enforces
@@ -18,16 +18,6 @@ import type { WatchdogEvent } from "../src/watchdog.js";
  */
 
 const built = existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url)));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 let run: SupervisedWorkerd | undefined;
 let dir: string | undefined;
@@ -40,7 +30,7 @@ describe.skipIf(!built)("watchdog with workerd", () => {
   it("restarts workerd held up by an endless loop, and suspends the app that keeps causing it", async () => {
     const events: WatchdogEvent[] = [];
     dir = await mkdtemp(join(tmpdir(), "rootstock-watchdog-"));
-    const port = await freePort();
+    const port = await freePorts();
     const url = "http://127.0.0.1:" + port;
     run = await superviseWorkerd({
       port,

@@ -6,7 +6,7 @@
 > Status: **implementation design v1 (in development)**. Based on the [feasibility analysis and design report](../../feasibility/README.md) (Chinese). This document records the concrete decisions made on the way from the report to the implementation; where it conflicts with the report, this document wins, and a change in behavior updates it in the same PR.
 
 ## 1. One worker codebase, two platforms
-<!-- zh: 819b51bb868d -->
+<!-- zh: 42899857db46 -->
 
 The platform part of Rootstock (gateway, control plane, infrastructure services, schedulers) is itself a set of Workers and Durable Objects, written with capabilities that both `workerd` and Cloudflare support. The same build output runs:
 
@@ -86,7 +86,7 @@ A `.rootstock` file is a ZIP with `rootstock.json`, the worker modules (default 
 - **Manifest validation**: `validateManifest()` interprets `manifestSchema` (published with the package as `schema/rootstock.v1.json`) and adds the checks the schema cannot express; the CLI's `check` and the control plane's upload validation use the same function.
 
 ## 5. CLI
-<!-- zh: c195c99afddf -->
+<!-- zh: 842f87d87c81 -->
 
 Source directory conventions of `rootstock` (`@graftweb/rootstock-cli`): `rootstock.json`, a worker entry (by default the first of `server/index.ts`, `server/index.js`, `server/index.mjs`, `src/worker.ts`, `src/worker.js`, or `--entry`), and the migration directory of each SQL resource.
 

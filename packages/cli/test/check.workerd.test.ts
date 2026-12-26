@@ -1,7 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,27 +11,18 @@ import { packageDigest } from "@graftweb/rootstock-protocol";
 import { deploy } from "../src/deploy.js";
 import { readZip } from "../src/zip.js";
 import { startWorkerd, type Running } from "../src/serve.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /* GET /packages/{digest|active} and check --against active, against a real workerd. Needs npm run build. */
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const built = existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url))) && existsSync(bin);
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 let run: Running | undefined;
 let dir = "";
 let url = "";
 const APP = "com.test.check";
 afterAll(async () => {
-  run?.stop();
+  await run?.stop();
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
@@ -57,7 +47,7 @@ describe.skipIf(!built)("packages and check --against active with workerd", () =
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), "rootstock-check-"));
-    const port = await freePort();
+    const port = await freePorts();
     url = "http://127.0.0.1:" + port;
     run = await startWorkerd({ port, host: "127.0.0.1", dataDir: join(dir, "data"), url, adminKeys: "t1:key1", quiet: true });
     const { publicJwk } = await generateSigningKey("EdDSA");

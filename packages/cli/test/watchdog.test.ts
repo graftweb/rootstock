@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createServer } from "node:net";
 import { describe, expect, it } from "vitest";
 import { supervise, type Probe, type WatchdogEvent } from "../src/watchdog.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /*
  * The watchdog against a stand-in for workerd: a node HTTP server that can be told to hang (a busy
@@ -19,18 +19,8 @@ const server = http.createServer((req, res) => {
 server.listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
-
 async function setup(options: { failStarts?: number } = {}) {
-  const port = await freePort();
+  const port = await freePorts();
   const url = "http://127.0.0.1:" + port;
   const events: WatchdogEvent[] = [];
   let failStarts = options.failStarts ?? 0;
@@ -125,7 +115,7 @@ describe("watchdog", () => {
 
 describe("watchdog start failures", () => {
   it("gives up after maxStartFailures and resolves done with 1", async () => {
-    const port = await freePort();
+    const port = await freePorts();
     const events: WatchdogEvent[] = [];
     let starts = 0;
     const url = "http://127.0.0.1:" + port;
