@@ -11,8 +11,8 @@
  *
  * CORS: app paths on the gateway's origin are open to every origin without credentials (they take a
  * Bearer token, never a cookie): preflights are answered here, before anything else, and every answer
- * carries Access-Control-Allow-Origin: *. The admin and operator API (/v1) send no CORS headers, and on
- * an app's own origin the app decides.
+ * carries Access-Control-Allow-Origin: *. The admin and operator API (/v1) send no CORS headers. On an
+ * app's own origin the app decides: its preflights reach it, as anonymous.
  *
  * Every response carries Rootstock-Request-Id; every error is a RootstockError body.
  */
@@ -22,6 +22,7 @@ import {
   RootstockError,
   TENANT_ID_PATTERN,
   isAppId,
+  type Principal,
   type PrincipalKind,
 } from "@graftweb/rootstock-protocol";
 import { auditRequest, handleAudit } from "../audit.js";
@@ -223,7 +224,11 @@ async function serveApp(
   const inbound = new Headers();
   for (const [name, value] of request.headers) if (!name.toLowerCase().startsWith(RESERVED_HEADER_PREFIX)) inbound.append(name, value);
   inbound.set(REQUEST_ID_HEADER, requestId);
-  const principal = await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
+  // On its own origin a CORS preflight is the app's to answer. It carries no credentials, so the app gets it as anonymous.
+  const preflight = to.origin && request.method === "OPTIONS" && request.headers.has("access-control-request-method") && !request.headers.has("authorization");
+  const principal: Principal = preflight
+    ? { tenantId, kind: "anonymous", scopes: [], requestId }
+    : await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
   log.principal = principal.kind;
   await limiter.app(tenantId, appId, principal, address);
 

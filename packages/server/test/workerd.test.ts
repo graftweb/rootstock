@@ -320,13 +320,20 @@ describe("gateway, control and runtime on workerd", () => {
     expect(v1.status).not.toBe(204);
     expect(v1.headers.get("access-control-allow-origin")).toBeNull();
     expect((await admin("/v1/apps/com.acme.hello/deployments")).headers.get("access-control-allow-origin")).toBeNull();
+    // On its own origin the app answers its preflights itself; they reach it as anonymous, without a grant for a public path.
     const own = await onHost((await appOriginKey("acme", "com.acme.hello")) + ".localhost", "/whoami", ask, "OPTIONS");
-    expect(own.status).toBe(401);
+    expect(own.status).toBe(200);
+    expect(JSON.parse(own.body).principal).toMatchObject({ kind: "anonymous", scopes: [] });
     expect(own.headers["access-control-allow-origin"]).toBeUndefined();
-    // A preflight is no request of the app's: only the one on the app's origin is in its log.
+    // Any other request without credentials still needs them there.
+    expect((await onHost((await appOriginKey("acme", "com.acme.hello")) + ".localhost", "/whoami", { origin: "https://host.example" }, "OPTIONS")).status).toBe(401);
+    // The gateway's own preflights are no requests of the app's: only those on its origin are in its log.
     await new Promise((r) => setTimeout(r, 500));
     const log = (await (await admin("/v1/apps/com.acme.hello/logs?type=request&limit=1000")).json()) as { items: { method: string; path: string }[] };
-    expect(log.items.filter((e) => e.method === "OPTIONS")).toEqual([expect.objectContaining({ path: "/whoami", status: 401 })]);
+    expect(log.items.filter((e) => e.method === "OPTIONS")).toEqual([
+      expect.objectContaining({ path: "/whoami", status: 200, principal: "anonymous" }),
+      expect.objectContaining({ path: "/whoami", status: 401 }),
+    ]);
   });
 
   it("serves an app on its own origin: every path, __Host- cookies, no sandbox", async () => {
