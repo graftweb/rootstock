@@ -21,6 +21,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 | `ROOTSTOCK_CLIENT_IP_HEADER` | the request header with the client's address, set by whatever is in front of the gateway: `cf-connecting-ip` on Cloudflare (preset), the reverse proxy's header (such as `x-real-ip`) on your own server. Unset, nothing is limited per address |
 | `ROOTSTOCK_RATE_LIMITS` | overrides of the rate limits, JSON: `{ "app": { "rate": 100, "burst": 200 } }`; the names and defaults are in [docs/design](../design/README.md) §8.1 |
 | `ROOTSTOCK_AUTH_CACHE_MS` | how long the gateway reuses what it read of a tenant's grants, consents, revocations and policy, in milliseconds. Default 2000; `0` reads them on every request. It bounds how long a revocation takes to reach every isolate |
+| `ROOTSTOCK_RETENTION_DAYS` | days an uninstalled app's data is kept before it is purged; default 30, `0` keeps it until you delete it (`serve --retention-days`) |
 
 On Cloudflare the same variables are the worker's vars and secrets; see `packages/server/wrangler.jsonc`.
 
@@ -236,5 +237,13 @@ const secrets = await admin.audit({ action: "secret.put" });
 ```
 
 The log is append-only and keeps the last 100 000 entries of a tenant for at most 400 days; page with `after: page.cursor` or `before: page.items[0].id`.
+## 12. Remove data
+
+| To remove | Do |
+|---|---|
+| an app | `admin.uninstall(appId)` — it stops at once; its data (databases, KV, blobs, queues, secrets, its log) is purged when the retention period ends, unless you deploy it again before. `admin.dataStatus(appId)` shows when |
+| an uninstalled app's data, now | `admin.purgeData(appId)` — every resource any of its deployments declared. Refused while the app is installed |
+| a user's data in every app | `admin.purgeUser(userId)` — each installed app gets a `purgeUser` event and deletes what it keeps about the user; the result lists `purged`, `unsupported` (the app has no handler) or `failed` per app, so retry the failed ones. Rootstock only stores per-user data as consents: delete those with `deleteConsent`, or `revokeUser` |
+| a tenant | `createOperatorClient(…).deleteTenant(tenantId)` — every app is uninstalled at once; their data and the tenant's shared resources are deleted in the background, and deployments to the tenant id are refused until that is done |
 
 Next: [Identity and authorization](auth.md) for the rules behind all this.

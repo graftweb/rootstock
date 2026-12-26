@@ -96,7 +96,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `grant show` | `GET /grant` 与 `GET /auth-requests`：当前授权，以及活动版本申请而授权缺少的部分（无活动部署时只显示授权） |
 | `logs` | `GET /logs`（§8.6）：先打印最新的 `--limit`（默认 50）条，每条一行（`--json` 为条目原样）；`--follow`/`-f` 之后每秒以上次的 `cursor` 为 `after` 取新条目，网络错误时提示并继续，Ctrl-C 结束；`--type`、`--request` 过滤 |
 | `metrics` | `GET /metrics`（§8.6）：`--since`（默认 `24h`）内每 `--step`（默认 `1h`）一行：请求、4xx、5xx、平均墙钟、事件、各绑定调用、egress 次数与字节，末行合计；`--json` 为 `MetricsSeries` 原样 |
-| `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600）。workerd 在看门狗下运行（见下） |
+| `serve` | 用 `@graftweb/rootstock-server/workerd` 的 `workerdConfig()` 生成配置写入 `<data>/workerd.capnp`，启动 npm 包 `workerd` 的二进制。KEK 与 operator key 未由环境变量给出时，首次运行生成并存于数据目录（权限 600）。`--retention-days`（或 `ROOTSTOCK_RETENTION_DAYS`）设卸载后数据的保留期（§10.9）。workerd 在看门狗下运行（见下） |
 | `dev [dir]` | `serve` + 本地租户（默认 `dev`），启动时打印管理命令所需的 `ROOTSTOCK_URL`/`ROOTSTOCK_TENANT`/`ROOTSTOCK_ADMIN_KEY`：用 operator key 登记租户（issuer 为本地 Host 的地址，Ed25519 密钥存于数据目录），源目录变化时重建并部署；部署后把应用申请的权限与资源全部授予，`.dev.vars`（`KEY=VALUE`）写为 secrets。本地 Host（默认 `:8788`，仅监听回环地址）：`POST /token` 签断言并换取访问令牌，`/apps/<appId>/<path>` 以默认用户转发请求。部署因 `E_MIGRATION_CHANGED` 失败时提示两条出路：新增迁移，或 `--reset` 重启；`--reset` 在启动 workerd 前删除数据目录中的 `do/` 与 `blobs/`（`workerdDirectories()`），密钥文件保留。dev 接管 workerd 的 stdout（`ServeOptions.onLine`）：`{"rootstock":"log",…}` 行由 `formatLogLine()` 格式化为与 `logs` 相同的一行（时间只到时分秒毫秒；源目录之外的 App 带上 App id），其余行原样输出 |
 
 **Vite 插件**（`@graftweb/rootstock-cli/vite`，`src/vite.ts`）：`plugins: [graft(), rootstock()]`，`vite build` 一次得到 `.graft` 与 `.rootstock`。插件只在 build 时生效，在 `closeBundle` 的 `order: "post", sequential: true` 中运行（在 Graft 插件写出 `graft.json` 与 `.graft` 之后），调用 `build()`（`dir` 缺省为 Vite root，`entry`、`minify`、`sourcemap` 同 CLI），默认把 `<id>-<version>.rootstock` 写在 outDir 旁、与 `.graft` 并列（`out` 可改或设 false）；outDir 中的 `graft.json` 与 `rootstock.json` 的 id 或版本不同时警告，后端构建失败则构建失败。Graft 不依赖 Rootstock：两个插件各自独立。开发时 `vite` 与 `rootstock dev` 并行运行。
@@ -119,7 +119,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 **存储**：`AuthObject`（SQLite DO）。每个租户一个实例（按 tenantId 命名）：登记信息、policy、AppGrant、UserConsent、按用户的 revokedBefore、Host scope、断言/管理 JWT 的 jti 重放缓存。另有一个平台实例 `__platform`（租户 id 不含 `_`，不会冲突）：issuer → 租户的索引（UserAssertion 只带 iss），以及 Rootstock 签名密钥。网关每个请求至多对租户实例做一次 RPC（`context`：Grant、Consent、revokedBefore、policy、Host scope 一并取回）。结果在 isolate 内按 (租户, 用户, App 集合) 缓存 `ROOTSTOCK_AUTH_CACHE_MS`（默认 2000 ms，`0` 关闭；`src/auth/cache.ts`），所以每个租户实例每个窗口、每个键只承受一次读，而不是每个请求一次。经本 isolate 的写（`watchWrites` 包住 backend，凡不属于只读方法的调用完成后）立即丢弃该租户的全部缓存，包括在途的读；其他 isolate 的写在窗口内生效。因此 **Grant/Consent/撤销对已签发令牌在 ≤ `ROOTSTOCK_AUTH_CACHE_MS` 内生效**。令牌交换（`/v1/token`）不走缓存：它本来就要为 jti 访问租户实例，被撤销的用户换不到新令牌。管理 JWT 的校验也不走缓存。conformance 中的 revocation 用例检查撤销在窗口内生效。
 
-**租户登记**：运营端点 `PUT /v1/tenants/{id}`（`ROOTSTOCK_OPERATOR_KEY`）。issuer 全局唯一，先在平台实例占用新 issuer、再写租户、最后释放旧 issuer。JWKS 内联或 `jwksUri`（https；http 仅限 localhost），后者在 isolate 内缓存 5 分钟，遇到未知 kid 至多每 30 秒重取一次。只接受 Ed25519（EdDSA）与 P-256（ES256）。
+**租户登记**：运营端点 `PUT /v1/tenants/{id}`（`ROOTSTOCK_OPERATOR_KEY`）。issuer 全局唯一，先在平台实例占用新 issuer、再写租户、最后释放旧 issuer。JWKS 内联或 `jwksUri`（https；http 仅限 localhost），后者在 isolate 内缓存 5 分钟，遇到未知 kid 至多每 30 秒重取一次。只接受 Ed25519（EdDSA）与 P-256（ES256）。`DELETE /v1/tenants/{id}` 删除 auth 的租户状态并释放 issuer，然后经 `AuthDeps.tenantDeleted` 交给控制面级联删除该租户的 App 与数据（§10.9）。
 
 **管理认证**：`Authorization: Bearer` 后是 JWT 则按 private_key_jwt 验证（iss = sub = tenantId，aud = 网关 URL，exp − iat ≤ 300 s，jti 一次性，租户 JWKS 验签）；否则与 `ROOTSTOCK_ADMIN_KEYS` 逐个常数时间比较（`tenant:key` 或 `tenant:key:到期时间`，到期时间为 ISO 8601 日期或带时区的日期时间，过期即拒绝；到期时间无法解析的条目永不接受）。静态 Key 不要求租户已登记（开发期先拿 Key 再登记），且只用于 `/v1`。管理 JWT 出现在 App 路径上时得到 `kind: "host"` 的 principal（只限本租户）；静态 Key 出现在 App 路径上得到 `E_UNAUTHENTICATED`。
 
@@ -167,17 +167,17 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - 回滚 `POST /rollback { to, allowSchemaMismatch? }`：目标须曾经活动过；数据库的版本取任何激活过或已迁移的部署的最大 `schemaVersion`（迁移只前进），目标更低时 `E_SCHEMA_MISMATCH`，除非显式允许。回滚产生一条新部署（同一 digest），不执行迁移。
 - promote `POST /v1/apps/{draftId}/promote`：草稿当前活动部署的 digest 部署到正式 App：先对正式库 dry-run 全部待执行迁移，再正式部署。包清单 `id` 为草稿 id 时也接受（仅 promote）。
 - 下载 `GET /v1/apps/{appId}/packages/{digest|active}`：存储的包重新打成 ZIP（按路径排序，时间戳为上传时间），`Rootstock-Package-Digest` 头给出 digest；`active` 为活动部署的包（无活动部署 `E_NO_DEPLOYMENT`）；不属于该 App（及其草稿）的包与不存在同样 `E_NOT_FOUND`。host 客户端 `getPackage(appId, digest | "active")`。
-- `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`；历史与包保留。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
+- `DELETE /v1/apps/{appId}`：清空活动指针、`infra.uninstall`，并按保留期安排数据清除（§10.9）；历史与包保留。`GET/DELETE /v1/apps/{appId}/data`（数据状态、立即清除）与 `POST /v1/users/{userId}/purge`（用户清除）也在控制面，见 §10.9。`GET /deployments` 返回 `{ active, deployments }`（新的在前）。`GET /describe` 返回 `AppDescription`；包可带 `api/openapi.json` 或 `api/README.md` 作为 `api`。
 - `control.active` 在 isolate 内缓存指针 1 s（即切换窗口；本 isolate 部署后立即失效），包内容按 digest 永久缓存（≤ 64 个）。指针一并带回 App 的暂停状态（§8.4），所以熔断不在热路径上增加任何调用。
 - 熔断的管理 API：`GET /v1/apps/{appId}/suspension` → `AppSuspension { appId, suspended, strikes }`（窗口内的 strike，旧的在前）；`DELETE` 恢复并清空记录（204，幂等）。operator API：`POST /v1/tenants/{t}/apps/{a}/strikes { kind, deployment?, requestId?, cause? }`（缺省 deployment 为当前活动部署；不是活动部署 → `E_CONFLICT`），返回 `AppSuspension`。
 
 ### 8.3 运行时
 
 - 加载：`LOADER.get("<tenant>/<appId>/<deploymentId>/<envRevision>", …)`，冷加载时才调用 `infra.appEnv`。模块 = 包内 `.js/.mjs`（文本）、`.json`（`{ json }`）、`.wasm`（`{ wasm }`），加上平台的 `__rootstock/main.js`（包装模块，为 mainModule）与 `__rootstock/bindings.js`（infra 的 `BINDINGS_SHIM_SOURCE`，导出 `wrapEnv`）。App 看到的 env 中不含 `__rootstock_` 开头的平台内部键。兼容标志：总有 `nodejs_als`（包装模块的子请求计数用，§1）；`compat: ["nodejs"]` 另加 `nodejs_compat`。`globalOutbound` = `EgressEntrypoint`（props 固定 tenant、app）。`limits`：`subRequests` 取清单的 `limits.subrequests`，缺省 1000，同一个值也交给包装模块计数；`cpuMs` 照传但不生效。
-- 调用：网关（或 `env.RS.app`、事件）调用包装模块导出的 `RootstockEntry.handle(request, rs)`，`rs` = `ctx.exports.PlatformEntrypoint({ props: { tenantId, appId, deployment, principal, exp } })`。包装模块：`env = wrapEnv(原始 env)`（每个 isolate 一次）加上 `env.RS`（同步字段 `tenantId/appId/deployment/resources`，`app()/host()/asUser()` 委托给 `rs`）；`ctx` 带 `principal` 与 `waitUntil`；`handle()` 只服务请求，路径在事件前缀下一律 404；平台事件走单独的 RPC 方法 `RootstockEntry.event(type, body, principal, rs)`，只有事件入口调用它：App 导出了 `scheduled`/`queue` 时调用它们，否则以 `POST /__rootstock/events/<type>` 交给 `fetch`。因此任何请求（无论路径如何编码）都到不了 `scheduled()`/`queue()`；未捕获的异常 → 500 `E_INTERNAL`，`detail.cause` 为异常消息（供自我修正）；带 `toResponse()` 的错误（SDK 的 `RootstockError`）按其响应返回。
+- 调用：网关（或 `env.RS.app`、事件）调用包装模块导出的 `RootstockEntry.handle(request, rs)`，`rs` = `ctx.exports.PlatformEntrypoint({ props: { tenantId, appId, deployment, principal, exp } })`。包装模块：`env = wrapEnv(原始 env)`（每个 isolate 一次）加上 `env.RS`（同步字段 `tenantId/appId/deployment/resources`，`app()/host()/asUser()` 委托给 `rs`）；`ctx` 带 `principal` 与 `waitUntil`；`handle()` 只服务请求，路径在事件前缀下一律 404；平台事件走单独的 RPC 方法 `RootstockEntry.event(type, body, principal, rs)`，只有事件入口调用它：App 导出了 `scheduled`/`queue` 时调用它们，否则以 `POST /__rootstock/events/<type>` 交给 `fetch`；`purge-user` 只交给导出的 `purgeUser`，没有时 404（兜底的 `fetch` 可能对任何路径答 2xx，不能当作已清除）。因此任何请求（无论路径如何编码）都到不了 `scheduled()`/`queue()`；未捕获的异常 → 500 `E_INTERNAL`，`detail.cause` 为异常消息（供自我修正）；带 `toResponse()` 的错误（SDK 的 `RootstockError`）按其响应返回。
 - `env.RS` stub 在该请求的墙钟上限（请求 30 s、事件 15 min）后拒绝调用，留到请求之外（`waitUntil`、全局变量）不能延长调用方的委托。
 - `PlatformEntrypoint.appFetch`：目标的活动部署 → `auth.delegate`（默认传播用户委托、`{ as: "app" }`、`asUser`）→ 同一 `runtime.invoke`，请求 id 沿用；URL 的构造与事件路径检查同网关；转发时去掉 `Authorization`、`Cookie`、`Rootstock-*`。`hostFetch`：`auth.hostToken` → `Authorization: Bearer` 发往租户的 `hostUrl` + 路径。
-- 事件：`EventsEntrypoint.deliver(tenantId, appId, event)`（infra 的调度器经 `ctx.exports` 调用）以 `auth.appPrincipal` 调用包装模块的 `event()`，墙钟 15 分钟，返回 `PlatformEventOutcome`。`health` 不经事件入口：control 的冒烟检查直接对尚未活动的部署调用 `runtime.deliver`，墙钟 10 s（`HEALTH_WALL_MS`，含加载）。queue：未显式处理的消息在 handler 成功时 ack；单条 `ack()/retry()` 优先于 `ackAll()/retryAll()`；handler 抛出时返回 500，只有显式 ack 的列在 `ack` 中。
+- 事件：`EventsEntrypoint.deliver(tenantId, appId, event)`（infra 的调度器经 `ctx.exports` 调用）以 `auth.appPrincipal` 调用包装模块的 `event()`，墙钟 15 分钟，返回 `PlatformEventOutcome`（非 2xx 时 `error` 取错误体的 message 与 `detail.cause`）。`health` 不经事件入口：control 的冒烟检查直接对尚未活动的部署调用 `runtime.deliver`，墙钟 10 s（`HEALTH_WALL_MS`，含加载）。queue：未显式处理的消息在 handler 成功时 ack；单条 `ack()/retry()` 优先于 `ackAll()/retryAll()`；handler 抛出时返回 500，只有显式 ack 的列在 `ack` 中。
 
 ### 8.4 限额与 egress
 
@@ -188,7 +188,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.5 Worker SDK
 
-`defineWorker<Env>({ fetch, scheduled, queue, health })`（`health(event, env, ctx)` 返回空或 `Response`，抛出的 `RootstockError` 变为其错误响应，即检查失败）：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部，缺则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。
+`defineWorker<Env>({ fetch, scheduled, queue, health, purgeUser })`（`health(event, env, ctx)` 返回空或 `Response`，抛出的 `RootstockError` 变为其错误响应，即检查失败）：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部，缺则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。
 
 ### 8.6 观测（`src/observe`）
 
@@ -206,7 +206,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.7 审计（`src/audit.ts`）
 
-- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`app.resume`、`consent.put|delete`、`user.revoke`、`host-scopes.put`、`policy.put`、`shared.put|delete`（`target` 为 `<type>/<name>`）、`tenant.put|delete`、`app.strike`、`canary.end`（`POST /canary`，`detail` 为部署 id 与 `outcome`）；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
+- 网关在每个管理请求成功（状态 < 400）之后统一记录，模块本身不做任何事，新增的端点也自动进入审计。按方法与路径命名动作（`auditRoute()`）：`package.upload`、`deployment.create|rollback|promote`、`app.uninstall`、`grant.put|delete`、`resources.put`、`secret.put|delete`、`queue.replay|purge`、`data.export`（唯一记录的 GET）、`data.purge`、`app.resume`、`consent.put|delete`、`user.revoke`、`user.purge`、`host-scopes.put`、`policy.put`、`shared.put|delete`（`target` 为 `<type>/<name>`）、`tenant.put|delete`、`app.strike`、`canary.end`（`POST /canary`，`detail` 为部署 id 与 `outcome`）；没有规则的非 GET 请求记为 `admin.<method>`，`target` 为路径。`/v1/token` 与读取不记。失败的请求不记（部署失败见部署历史）。
 - 条目（`AuditEntry`）：`at`、`action`、`actor`（`admin-key`；`tenant-key` 带 JWT 头的 `kid`；`operator`；`platform`，平台自己做出的变更，如熔断自动暂停 `app.suspend`，与暂停写在同一事务里，`detail` 为部署 id 与触发的阈值；金丝雀按其数字或期限结束 `canary.end`）、`appId`、`target`（secret 名、用户 id、digest、队列绑定）、`detail`（从 JSON 答复中挑出的少数字段：部署 id/版本/digest、grant revision、secret 指纹、`replayed`/`deleted`、revoke 的 `before`、租户的 issuer；从不含 secret 值）、`requestId`、`ip`（有 `CF-Connecting-IP` 时）。
 - 身份：`auth.admin(request)` 返回 `{ tenantId, actor }`，并按 Request 对象缓存（`WeakMap`），所以网关在 auth 自己的路由之后再问一次时不会重复校验 JWT（`jti` 只能用一次）。运营路径 `/v1/tenants/{t}…` 的租户取自路径，actor 为 `operator`。
 - 存储：租户的 `RegistryObject` 中的追加表 `audit`，没有修改或删除的接口；保留最近 10 万条且 ≤ 400 天，追加时修剪。写入失败只打一行错误日志，不影响已经完成的变更的答复。平台自己的变更用 `recordAudit(env, tenantId, entry)` 写入。
@@ -251,7 +251,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `AppStateObject` | 每 (租户, App) 一个：资源裁决、secrets（密文）、活动清单的队列设置（配置给各 `QueueObject`）与调度、调度状态；alarm 驱动调度投递 |
 | `QueueObject` | 每 (租户, App, 队列绑定) 一个（绑定 `QUEUES`）：该队列的消息、去重键、死信与投递，alarm 驱动；CF 上为迁移标签 `v4` |
 | `LogObject` | 不属于 infra，见 §8.6：每 (租户, App) 一个，App 的日志 |
-| BLOBS | blob 内容按随机内容 id 存为 `c/<hh>/<id>`（CF 上 R2，workerd 上可写 disk 服务），与 App 的键无关，键到不了别的数据或存储之外的路径 |
+| BLOBS | blob 内容按随机内容 id 存为 `c/<tenant>/<hh>/<id>`（CF 上 R2，workerd 上可写 disk 服务），与 App 的键无关，键到不了别的数据或存储之外的路径。元数据里的内容引用是 `<tenant>/<id>`，etag 是 `<id>`。加租户前缀之前写入的引用是裸 `<id>`，内容在 `c/<hh>/<id>`，照旧可读，见 §10.9 |
 
 DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<tenant>:<type>:<name>`、`appstate:<tenant>:<app>`；队列为 `app:<tenant>:<app>:queue:<binding>`；KV/blob 的分片为 `<命名空间名>#<0–15>`。跨 DO 与入口的返回值是 `Result`（错误作为数据传递），shim 把它还原为 `RootstockError`（`code`、`hint`、`detail`）。
 
@@ -291,7 +291,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 - 升级：此前队列消息存在 `AppStateObject` 中。旧表的消息、死信与去重键由 `AppStateObject` 分块（≤ 4 MB）移交给各 `QueueObject`（`adopt`，幂等）后删除；移交在它的下一次 alarm、第一次队列管理请求或第一次 `send` 时进行，期间消息不丢，可能重投一次。
 - 调度：`activate` 同步清单的 `schedules`；下一次运行时间按五字段 cron 与 IANA 时区计算（不存在的本地时间跳过，重复的本地时间只运行一次）。到期时投递 `scheduled`；上一次仍在运行则本次跳过（`lastStatus: "skipped"`），从不重叠；停机期间错过的多次只补最近一次；失败在 1、2 分钟后重试，共 3 次。
 - 同一 alarm 内各调度并发投递，从不重叠。投递超时 10 分钟。
-- `uninstall` 停止调度与投递，数据保留。
+- `uninstall` 停止调度与投递，数据保留到保留期结束（§10.9）。
 
 ### 10.7 Secrets
 
@@ -301,7 +301,17 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 `GET /v1/apps/{id}/usage` 汇总各私有资源的字节、对象数、读写行数、队列积压与配额（共享资源的用量见 `/v1/shared`，§10.5）。`GET /v1/apps/{id}/export` 流式生成 ZIP（不压缩、数据描述符、无 ZIP64，≤ 4 GiB）：`rootstock-export.json`、`sql/<binding>.sql`（schema 与 INSERT）、`kv/<binding>.jsonl`、`blob/<binding>/index.jsonl` 与 `files/<n>`；secrets 只有名字。各资源边读边写，不是跨资源快照；共享资源属于租户，不在 App 导出里。
 
-### 10.9 测试
+### 10.9 数据生命周期
 
-`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/kv-shards.workerd.test.ts` 测分片的分布与跨页 list（含 delimiter）、跨分片配额、旧数据的移动（读、覆盖、删除不回来）与共享资源管理 API；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
+- **数据范围**：一个 App 的数据 = 它的部署历史中任何清单声明过的私有资源（registry 按 digest 取各部署的清单求并集，所以后来的版本删掉的绑定也算）+ 它的各 `QueueObject`（消息、去重键、死信）+ 它的 `AppStateObject`（裁决、secrets、调度状态、活动设置，以及迁移前遗留的队列消息）+ 它的日志（`LogObject.clear`）。共享资源属于租户，只随租户删除。部署历史与包保留。
+- **清除**：`SqlObject.purge` 删除整个存储（表、已执行迁移、用量计数）；`KvObject.purge` 删除所有条目与 blob 元数据，把所有内容（已提交、预留中、待回收）标为立即回收，由 alarm 每批 1000 个删除，删完后删除整个存储；`AppStateObject.purgeData` 删除整个存储，只保留 identity，并把 revision 加一（不复用清除前的 env）。注册表在 `lifecycle` 表记 `purging_since`、`purged_at`：清除进行中该 App 的部署 `E_CONFLICT`（卡住超过 15 分钟的不再阻塞）；回滚的 schema 高水位只算 `purged_at` 之后激活的部署，因为清除后迁移从头执行。
+- **按请求**：`DELETE /v1/apps/{id}/data` 只在 App 没有活动部署、也没有进行中的部署时执行（否则 `E_CONFLICT`，不存在的 App `E_NOT_FOUND`），同步完成元数据与数据库的删除，返回 `AppDataPurge`；blob 内容在后台删除。`GET /v1/apps/{id}/data` 返回 `AppDataStatus`（是否安装、计划清除时间、上次清除时间、是否正在清除）。
+- **保留期**：卸载时注册表记 `purge_at` = 现在 + `ROOTSTOCK_RETENTION_DAYS`（缺省 30 天，可为小数；`0` 表示不自动清除），由注册表的 alarm 执行，并以 actor `platform`、`detail.reason: "retention"` 记入审计（`data.purge`）；再次部署激活时取消。失败 5 分钟后重试。
+- **删除租户**：注册表记 `deleting`，立即把所有 App 的活动指针清空（请求得到 `E_NO_DEPLOYMENT`），之后 alarm 每次清除 10 个 App，全部完成后清除租户所有包里声明过的共享 KV/blob，最后删除注册表自身的存储。期间该租户 id 的部署 `E_CONFLICT`；同一 id 重新登记后从空开始。注册表按租户 id 命名但不知道自己的名字，所以调用方把租户 id 传给它，它记在 `meta` 表里供 alarm 使用。
+- **用户清除**：`POST /v1/users/{userId}/purge`（可选 `{ apps }`）向每个已安装的 App（经其 `AppStateObject` 与事件入口，同时至多 4 个）投递 `purge-user` 事件 `{ userId }`：2xx → `purged`，404（没有 `purgeUser`）→ `unsupported`，其他 → `failed`（带错误）。平台只知道按租户与 App 分区，不知道 App 的数据里哪些属于某个用户，所以由 App 自己删除；平台自身按用户存的只有 Consent 与撤销记录，由 Host 用 `deleteConsent`/`revokeUser` 处理。结果是同步的，Host 重试失败的 App 即可（App 的处理应当幂等）。
+- **blob 路径迁移**：新内容写到 `c/<tenant>/…`，旧内容不搬迁：读取按引用格式找路径，覆盖或删除时旧内容照常回收，清除也覆盖它们（元数据记录了所有内容）。因此不需要停机迁移；旧部署里的内容会随写入逐渐换成新路径。租户前缀让运维可以在桶上按租户统计、设置生命周期规则或兜底清扫。
+
+### 10.10 测试
+
+`packages/server/test/lifecycle.workerd.test.ts` 在真实 workerd 中运行整个平台，覆盖 §10.9：按请求清除（含后来删除的绑定与磁盘上的 blob 文件）、保留期到期清除与重新部署取消、用户清除、租户级联删除（含共享资源）。`packages/server/test/infra.workerd.test.ts` 在真实 workerd 中运行 infra（`test/workerd-harness.ts` 用 esbuild 打包、生成配置、启动进程；auth 以替身代替）：经 shim 调用全部绑定、迁移、管理 API、队列与调度的投递、重启后的持久性；`test/kv-shards.workerd.test.ts` 测分片的分布与跨页 list（含 delimiter）、跨分片配额、旧数据的移动（读、覆盖、删除不回来）与共享资源管理 API；`test/queue.workerd.test.ts` 测队列的批量与等待、并发、积压告警、设置列表、从 `AppStateObject` 旧表的移交与队列离开清单。纯函数（SQL 检查、cron、加密、ZIP、shim）在 `infra.unit.test.ts`。
 

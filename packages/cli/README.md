@@ -39,6 +39,8 @@ export default { plugins: [graft(), rootstock()] };
 
 `rootstock({ dir, entry, out, minify, sourcemap })`: `dir` is where `rootstock.json` is (default: the Vite root), `out` a path relative to the root or `false`. It warns when `graft.json` and `rootstock.json` have different ids or versions, and a backend that does not build fails the build. During development, run `vite` and `rootstock dev` side by side.
 
+`serve` and `dev` keep an uninstalled app's data for `--retention-days` (or `ROOTSTOCK_RETENTION_DAYS`; default 30, `0` until it is deleted through `DELETE /v1/apps/<id>/data`), then purge it.
+
 ## Watchdog
 
 `rootstock serve` and `rootstock dev` run workerd under a watchdog. workerd enforces no CPU limit, so an app's endless loop, or an unbounded SQL query, holds up the whole process; the watchdog notices and restarts it.
