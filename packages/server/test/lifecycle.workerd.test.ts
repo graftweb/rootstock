@@ -172,6 +172,8 @@ describe("data lifecycle on workerd", () => {
     const refused = await c.admin("/v1/apps/com.acme.life/data", { method: "DELETE" });
     expect(refused.status).toBe(409);
 
+    const logs = async () => ((await (await c.admin("/v1/apps/com.acme.life/logs")).json()) as { items: unknown[] }).items.length;
+    expect(await eventually(logs, (n) => n > 0)).toBeGreaterThan(0);
     expect((await c.admin("/v1/apps/com.acme.life", { method: "DELETE" })).status).toBe(204);
     const status = (await (await c.admin("/v1/apps/com.acme.life/data")).json()) as { installed: boolean; purgeAt: number; purging: boolean };
     expect(status).toMatchObject({ appId: "com.acme.life", installed: false, purging: false });
@@ -187,6 +189,7 @@ describe("data lifecycle on workerd", () => {
       { type: "sql", binding: "DB" },
     ]);
     expect(await eventually(() => files(blobs), (f) => f.length === 0)).toEqual([]);
+    expect(await logs()).toBe(0);
     const after = (await (await c.admin("/v1/apps/com.acme.life/data")).json()) as Record<string, unknown>;
     expect(after.purgedAt).toBe(purged.purgedAt);
     expect(after.purgeAt).toBeUndefined();
