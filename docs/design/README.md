@@ -128,7 +128,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 **公开路径**：无凭据且路径落在 `auth.public` 的某个前缀下，且 Grant 的 `appPermissions` 有 `{ resource: "public:<prefix>", access: ["anonymous"] }` 时得到 `kind: "anonymous"`、`scopes: []`。前缀以 `/` 结尾按字符串前缀，否则按路径段（`/status` 匹配 `/status` 与 `/status/x`，不匹配 `/statusx`）。带了凭据的请求总是按凭据认证。
 
-**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（Cloudflare 的 dynamic worker 并发限制只针对单个上下文内的扇出，不影响链深，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
+**委托**（`delegate` / `hostToken`）：`userId` → 离线；`as: "app"`、或入站 principal 不是 client / user-delegated（host、app、anonymous、cron）→ 应用身份；否则传播入站 principal 的 `ceiling` 与 `claims`。chain 追加调用方，超过 4 个即 `E_CHAIN_TOO_LONG`（Cloudflare 的 dynamic worker 并发限制按上下文计，而每次 App 调用都是新的上下文，所以既不影响链深也不影响扇出，见 §1）。离线要求：调用方 Grant `offline`、用户 Consent `offline`、未过期（`expiresAt`，缺省为写入时间 + `offlineConsentMaxDays`）、写入时间不早于该用户的 revokedBefore——**撤销用户同时作废此前写入的 Consent 的离线使用**。Host 令牌：`aud: "host"`、`azp` 与 `act.sub = "app:<调用方>"`、`scope` 为有效 Host 本地名（Host 声明 ∩ 上限 ∩ Grant），可以为空（由 Host 决定是否接受），TTL ≤ 300 s；发往租户登记的 `hostUrl`，未登记时 `E_NOT_FOUND`。
 
 **appPrincipal**（cron、queue 等平台事件）：`kind: "app"`，`scopes: ["*"]`——App 对自己的后端不受限。
 
