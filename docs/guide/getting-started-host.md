@@ -153,8 +153,6 @@ rootstockProxy(host, {
 });
 ```
 
-The proxy runs in the host page and calls the gateway from the browser. The gateway sends no CORS headers, so serve it under the host page's origin: a path of your site that your reverse proxy (or, in development, the dev server's proxy) forwards to the gateway, as `gateway` above. `examples/server.mjs` does this for `/rs/`.
-
 `azp` is the calling app as Graft's router saw it; the proxy never takes it from the app. A `scope` an app asks for may only narrow the token: pass it as `narrow`, never as the user's ceiling.
 
 Without Graft, give the front end a token the same way, with `via: "direct"` and the source app if you know it. Tokens last five minutes (`policy.accessTokenTtl`) and are valid for one app.

@@ -231,7 +231,7 @@ const res = await backend(app).fetch("/notes", { method: "POST", body: JSON.stri
 
 Bodies may be streams both ways (`body: file.stream()`, `res.body`); Graft carries them between frames as PortStreams. An app without a build step copies `@graftweb/rootstock-graft/app.bundle.js`, one self-contained module, into its package and imports it by path.
 
-In `graft.json`, list `rootstock.fetch` in `uses.methods`. The host side is in [Getting started: host](getting-started-host.md#6-tokens-for-users): the host page calls the gateway, so in development put it behind the host's dev server (Vite's `server.proxy`, as `examples/server.mjs` does) rather than calling `localhost:8787` from another origin. Without Graft, a front end calls `<gateway>/<tenant>/<appId>/<path>` with a token its host backend gives it, through the same kind of proxy (the gateway sends no CORS headers).
+In `graft.json`, list `rootstock.fetch` in `uses.methods`. The host side is in [Getting started: host](getting-started-host.md#6-tokens-for-users). Without Graft, a front end calls `<gateway>/<tenant>/<appId>/<path>` with a token its host backend gives it.
 
 ## 9. Deploy
 
