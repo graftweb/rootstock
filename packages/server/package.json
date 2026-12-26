@@ -32,7 +32,8 @@
     "./worker.js": "./dist/worker.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "wrangler.jsonc"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && node scripts/bundle.mjs",

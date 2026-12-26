@@ -32,7 +32,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 子请求限额 | loader 不强制；由包装模块按调用计数（见下）：绑定调用、`env.RS` 调用与全局 `fetch()`，超出时抛 "Too many subrequests" | `subRequests` 生效：App 调平台入口（绑定 RPC）也计数，超出时调用方收到异常 "Too many subrequests"；包装模块的计数同样生效，两者取先到者 |
 | 并发 | 不限 | 同一个请求上下文里最多 4 个不同的 dynamic worker 同时在途（DO 内 10），第 5 个抛 "Dynamic worker concurrency limit exceeded"（probe 实测）。Rootstock 的每次 App 调用（网关请求、`env.RS.app()`、事件）都是进入平台入口的新上下文，每个上下文只加载一个 dynamic worker，所以链式调用（6 层实测通过）与扇出（一个请求里同时调 8 个不同 App、各挂起 1 s，实测全部并发成功）都不受此限 |
 | 计费 | — | 按每日唯一的 (名字, 代码) 计数：名字含部署 id，不用 `load()` 或随机名字 |
-| 部署 | `rootstock serve` | `packages/server/scripts/deploy-cloudflare.mjs`（wrangler，同一个 `dist/worker.js`） |
+| 部署 | `rootstock serve` | `rootstock deploy-cloudflare`（`packages/cli/src/cloudflare.ts`：wrangler，用已安装的 `@graftweb/rootstock-server` 包内同一个 `dist/worker.js` 与 `wrangler.jsonc`）；仓库里的 `packages/server/scripts/deploy-cloudflare.mjs` 先构建再调用它 |
 | 时间点恢复（SQLite DO） | `getCurrentBookmark` 给出书签，`onNextSessionRestoreBookmark` 报 "does not implement point-in-time recovery"（probe `pitr`）：用数据目录备份（`rootstock backup`） | 30 天内任意书签可恢复（§10.10） |
 
 由此：
@@ -41,10 +41,10 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **子请求**：清单的 `limits.subrequests`（缺省 1000，`DEFAULT_SUBREQUESTS`：绑定调用也计数，缺省值给一次请求读写几百个键留出余量）映射到 loader 的 `subRequests`。workerd 不执行 loader 的这项限额，所以包装模块（`runtime/wrapper.ts`）自己按调用计数：每次调用（请求、cron、队列批次）在 `AsyncLocalStorage`（每个 App Worker 都加 `nodejs_als` 兼容标志）里有一个计数器，绑定 stub 的每次方法调用、`env.RS` 的每次 `fetch` 与全局 `fetch()` 各计 1，超过上限即抛 "Too many subrequests"，网关映射为 `E_LIMIT_EXCEEDED`。这是近似值：App 在模块顶层保存的 `fetch` 引用、调用之外（模块初始化）的子请求不计入；Cloudflare 上 loader 的计数仍然生效。
 - **扇出**：一个 App 请求里并行调用多个不同 App（`Promise.all` 多个 `env.RS.app()`）两端都不受 dynamic worker 并发上限影响（见上表）；chain 上限 4 跳是 Rootstock 自己的规则。conformance 的扇出项同时调 8 个 App 防止回归。
 
-**Cloudflare 上的升级约定**（`wrangler.jsonc`、`scripts/deploy-cloudflare.mjs`）：
+**Cloudflare 上的升级约定**（`wrangler.jsonc`、`rootstock deploy-cloudflare`）：
 
 - **Durable Object 类只增不改名。** 类名是 Cloudflare 上存储的身份：改名或删除而不写迁移会让部署失败，写错迁移会丢掉该类的全部数据。确需改名时追加一条带下一个标签的迁移（`{ "tag": "v2", "renamed_classes": [{ "from": "旧名", "to": "新名" }] }`），同时改 `env.ts` 的 `DURABLE_OBJECT_CLASSES` 与绑定；已部署的迁移条目永不修改（Cloudflare 对每个标签只执行一次，修改只会让新旧部署分叉）。新类用 `new_sqlite_classes`。`packages/conformance/test/wrangler-config.test.ts` 把已部署的迁移固定为 `DEPLOYED_MIGRATIONS`，检查标签依次为 v1、v2……，并按迁移推算出的类集合与 `DURABLE_OBJECT_CLASSES` 一致；新增迁移时同时追加到该常量。
-- **部署前 dry-run 与版本对比。** 部署脚本每次先用 `wrangler deploy --dry-run` 校验配置与产物（不上传、不建资源），再打印当前在线的版本（版本 id 与其消息）和即将上传的版本；版本消息为 `rootstock <git describe>`（工作区有改动时带 `-dirty`），所以 Cloudflare 的版本历史记录着每次部署来自哪个提交。回退用 `wrangler rollback`，但它不回退 DO 迁移与存储：涉及迁移的发布先在 staging 上验证。
+- **部署前 dry-run 与版本对比。** 部署脚本每次先用 `wrangler deploy --dry-run` 校验配置与产物（不上传、不建资源），再打印当前在线的版本（版本 id 与其消息）和即将上传的版本；版本消息从仓库部署时为 `rootstock <git describe>`（工作区有改动时带 `-dirty`），从 npm 包部署时为 `rootstock-server <版本>`，所以 Cloudflare 的版本历史记录着每次部署来自哪个提交或版本。回退用 `wrangler rollback`，但它不回退 DO 迁移与存储：涉及迁移的发布先在 staging 上验证。
 - **每个部署有自己的 R2 桶**（`--bucket`）：Blob 键还不带部署前缀，共用桶的两个部署会互相看到对方的数据。
 - **`ROOTSTOCK_URL` 即令牌的 issuer**（也是 admin JWT 的 `aud`）：更换它会使所有已签发的访问令牌失效，Host 的 admin 断言也须改用新地址。换域名时先加新域名、改 `--url`，并预期在途令牌全部重新换取。
 - **staging**：`.github/workflows/cloudflare-conformance.yml`（每晚与手动）把同一产物部署为 `rootstock-staging`（独立的 Worker、DO 与 R2 桶 `rootstock-staging-blobs`），跑远端 conformance（含慢速项），最后删除测试租户（§9）。
@@ -88,6 +88,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | `check [dir]` | 清单校验 + 构建 + 源码检查 + 迁移 lint。源码检查只看 App 自己的源文件（esbuild metafile 中不在 `node_modules` 下的输入）：`env.X`/`env["X"]` 的 X 不是清单的资源、secret、var 或 `RS` 时警告（运行时为 undefined）；`requireScope(…)`/`hasScope(…)` 参数中的字符串字面量不是 `auth.scopes` 声明的 scope（也不是 `*`）时报错（没有调用方能拥有它）；只认字面量，动态名字与解构不检查。迁移 lint：`DROP TABLE/VIEW/COLUMN`、`RENAME` 警告（expand/contract），事务语句报错（每个迁移本就是一个原子 batch）；`--against <包或源目录|active>`：已应用的迁移被修改、删除或在其后插入更小序号时报错；`active` 用与 deploy 相同的凭据经 `GET /v1/apps/{id}/packages/active` 下载线上活动部署的包来比较（`--app` 缺省为清单的 id）；`--strict` 把警告也当失败 |
 | `types [dir]` | 由清单生成 `<dir>/rootstock-env.d.ts`（`--out`）：`export interface Env`，每个资源一个成员（`SqlDatabase`/`KvStore`/`BlobStore`/`Queue`，共享资源注明名字与权限），secret 为 `string`（非 `required` 的可选），var 为 `string`。内容不变时不写文件。`dev` 每次部署前，若该文件存在就重新生成，且文件监视忽略它 |
 | `deploy [dir\|file]` | `PUT /v1/apps/{id}/packages/{digest}` → `POST /v1/apps/{id}/deployments`，轮询到 `active`/`failed`（金丝雀为 `canary`）。`--canary <percent>` 即 `canary.percent`，`--canary-requests`、`--canary-error-rate`、`--canary-minutes` 为其余三项（只在给了 `--canary` 时有效）。`--app <id>--draft-<n>` 部署为草稿：包归属其清单所写的 App，所以 CLI 把包内清单的 `id` 改为草稿 id 再打包（digest 随之改变）；不是本 App 草稿的 id 直接报错。`--expect` 即 `expectedActive`。认证：静态 admin key（`Authorization: Bearer`），或 `--tenant` + `--private-key`（private_key_jwt） |
+| `deploy-cloudflare` | 把 Rootstock 本身部署到 Cloudflare（不是发布 App）：已安装的 `@graftweb/rootstock-server` 的 `dist/worker.js` 与 `wrangler.jsonc` 复制到临时目录（`main` 改为绝对路径，`--bucket` 换桶，`--app-origin` 加通配路由），经项目自己的 wrangler 先 `--dry-run` 校验，再打印在线版本、按需建 R2 桶、生成缺少的 `ROOTSTOCK_KEK` 与 `ROOTSTOCK_OPERATOR_KEY`（写入 `.rootstock/cloudflare-<name>.secrets.json`，权限 600；环境变量里有 operator key 时用它）、`wrangler deploy`（`--var ROOTSTOCK_URL`）。缺 server 包或 wrangler 时报错并给出安装命令 |
 | `deployments` | `GET /deployments?limit`（默认 20），新的在前，`*` 标出活动部署 |
 | `rollback` | `POST /rollback`；`--to` 缺省为当前活动部署之前活动过的那个（历史中比它旧、状态 `superseded`、digest 不同的最新一个）；`--allow-schema-mismatch` 即 `allowSchemaMismatch` |
 | `promote <draft>` | `POST /v1/apps/{draftId}/promote` |

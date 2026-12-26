@@ -24,7 +24,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 | `ROOTSTOCK_RETENTION_DAYS` | days an uninstalled app's data is kept before it is purged; default 30, `0` keeps it until you delete it (`serve --retention-days`) |
 | `ROOTSTOCK_LARGE_OPS` | package uploads and blob streams of unknown length (on Cloudflare) at a time per isolate, the operations that hold megabytes in memory. Default 2; the others wait their turn |
 
-On Cloudflare the same variables are the worker's vars and secrets; see `packages/server/wrangler.jsonc`.
+On Cloudflare the same variables are the worker's vars and secrets: `npx rootstock deploy-cloudflare --url https://<gateway>` (with `@graftweb/rootstock-server` and `wrangler` installed, after `npx wrangler login`) deploys Rootstock to your account, generates the KEK and the operator key, and keeps them in `.rootstock/`; see [Operations](operations.md).
 
 ## 2. A key pair and a tenant
 

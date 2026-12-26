@@ -40,6 +40,16 @@ Commands:
                             (default 0.05) failed, else rolled back; decided after --canary-minutes
                             (default 30) at the latest. rootstock canary promote|abort ends it early
       --entry <file>
+  deploy-cloudflare       Deploy Rootstock itself (the installed @graftweb/rootstock-server) to Cloudflare
+      --url <url>           The gateway's public URL (ROOTSTOCK_URL, the token issuer); required
+      --name <name>         Worker name (default rootstock)
+      --bucket <name>       R2 bucket for blobs, one per deployment (default rootstock-blobs)
+      --domain <host>       Attach a custom domain (repeatable)
+      --app-origin <t>      "https://{key}.<domain>": every app on its own origin too, with a route
+      --zone <name>         The zone of that route (default: the domain)
+      --secrets-dir <dir>   Where generated secrets are written (default .rootstock)
+      --dry-run             Validate with wrangler, upload nothing
+                            Needs wrangler (npx wrangler login) and a Workers Paid account
 ${MANAGE_USAGE}
 ${LOGS_USAGE}
 ${METRICS_USAGE}
@@ -76,6 +86,36 @@ Every command accepts --json for machine-readable output.`;
 
 type Out = { json: boolean };
 
+async function runDeployCloudflare(argv: string[]): Promise<number> {
+  const { values: v } = parseArgs({
+    args: argv,
+    options: {
+      url: { type: "string" },
+      name: { type: "string" },
+      bucket: { type: "string" },
+      domain: { type: "string", multiple: true },
+      "app-origin": { type: "string" },
+      zone: { type: "string" },
+      "secrets-dir": { type: "string" },
+      "dry-run": { type: "boolean" },
+    },
+  });
+  const url = v.url ?? process.env.ROOTSTOCK_URL;
+  if (!url) throw new CliError("deploy-cloudflare needs --url", [], "The gateway's public URL, such as https://rootstock.<subdomain>.workers.dev; it is the token issuer, so choose the final one.");
+  const { deployCloudflare } = await import("./cloudflare.js");
+  await deployCloudflare({
+    url,
+    ...(v.name ? { name: v.name } : {}),
+    ...(v.bucket ? { bucket: v.bucket } : {}),
+    ...(v.domain ? { domains: v.domain } : {}),
+    ...(v["app-origin"] ? { appOrigin: v["app-origin"] } : {}),
+    ...(v.zone ? { zone: v.zone } : {}),
+    ...(v["secrets-dir"] ? { secretsDir: v["secrets-dir"] } : {}),
+    dryRun: v["dry-run"] ?? false,
+  });
+  return 0;
+}
+
 /** --canary and its settings as DeployOptions.canary; the gateway checks the bounds. */
 function canaryOption(v: Record<string, string | boolean | undefined>): { canary?: CanaryOptions } {
   const num = (name: string) => {
@@ -110,6 +150,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if ((MANAGE_COMMANDS as readonly string[]).includes(cmd)) return runManage(cmd as ManageCommand, rest);
   if (cmd === "logs") return runLogs(rest);
+  if (cmd === "deploy-cloudflare") return runDeployCloudflare(rest);
   if (cmd === "metrics") return runMetrics(rest);
   if (cmd === "export" || cmd === "import") return runData(cmd, rest);
   if (cmd === "backup") {

@@ -12,7 +12,7 @@ Set `ROOTSTOCK_APP_ORIGIN` to a template whose first label is `{key}`:
 |---|---|
 | `rootstock serve` / `rootstock dev` | `--app-origin "https://{key}.rsapps.example"` or the environment variable |
 | `workerdConfig()` | `appOrigin: "https://{key}.rsapps.example"` |
-| Cloudflare | `npm run deploy:cloudflare -w packages/server -- --url … --app-origin "https://{key}.rsapps.example"` (sets the var and the route `*.rsapps.example/*`) |
+| Cloudflare | `npx rootstock deploy-cloudflare --url … --app-origin "https://{key}.rsapps.example"` (sets the var and the route `*.rsapps.example/*`) |
 
 An app's origin is derived from the tenant id and the app id:
 
