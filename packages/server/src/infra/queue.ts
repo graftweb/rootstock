@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type DeadLetter, type PlatformEvent, type PlatformEventOutcome, type QueueInfo } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import { EVENTS_ENTRYPOINT, type Events } from "../internal.js";
+import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, EVENTS_ENTRYPOINT, OFFLINE_CODES, OFFLINE_RETRY_MS, type Events } from "../internal.js";
 import { logObject } from "../observe/index.js";
 import { capture, type Result } from "./result.js";
 
@@ -13,7 +13,8 @@ import { capture, type Result } from "./result.js";
  *
  * Delivery is at least once, without ordering. Batches follow Cloudflare Queues: up to
  * maxBatchSize messages, a partial batch once its oldest message has waited maxWaitMs, at most
- * maxConcurrency batches in delivery at once.
+ * maxConcurrency batches in delivery at once. While the app is offline (suspended by the circuit
+ * breaker, or without an active deployment) its messages wait: such a delivery counts no attempt.
  */
 
 export const QUEUE_LIMITS = {
@@ -23,6 +24,8 @@ export const QUEUE_LIMITS = {
   maxDelaySeconds: 12 * 3600,
   /** Messages waiting or in delivery, per queue. */
   backlog: 100_000,
+  /** Dead letters kept per queue; past it, the oldest go. */
+  deadLetters: 100_000,
   defaultMaxRetries: 3,
   dedupWindowMs: 10 * 60_000,
   defaultBatchSize: 10,
@@ -31,8 +34,6 @@ export const QUEUE_LIMITS = {
   maxWaitMs: 60_000,
 } as const;
 
-/** How long a delivery may take before it counts as failed. */
-export const DELIVERY_TIMEOUT_MS = 10 * 60_000;
 /** A lease outlives the delivery timeout by this much, so that only a lost delivery's lease expires. */
 const LEASE_GRACE_MS = 60_000;
 
@@ -224,12 +225,25 @@ export class QueueObject extends DurableObject<PlatformEnv> {
     return capture(async () => {
       const now = Date.now();
       let moved = 0;
+      type Dead = { id: string; body: string; enqueued_at: number };
+      const move = (r: Dead) => {
+        this.sql.exec("INSERT OR REPLACE INTO messages VALUES (?, ?, 0, ?, ?, NULL)", r.id, r.body, r.enqueued_at, now);
+        this.sql.exec("DELETE FROM dead WHERE id = ?", r.id);
+        moved++;
+      };
       this.ctx.storage.transactionSync(() => {
-        for (const r of this.sql.exec<{ id: string; body: string; enqueued_at: number }>("SELECT id, body, enqueued_at FROM dead").toArray()) {
-          if (ids && !ids.includes(r.id)) continue;
-          this.sql.exec("INSERT OR REPLACE INTO messages VALUES (?, ?, 0, ?, ?, NULL)", r.id, r.body, r.enqueued_at, now);
-          this.sql.exec("DELETE FROM dead WHERE id = ?", r.id);
-          moved++;
+        if (ids) {
+          for (const id of new Set(ids)) {
+            const r = this.sql.exec<Dead>("SELECT id, body, enqueued_at FROM dead WHERE id = ?", id).toArray()[0];
+            if (r) move(r);
+          }
+          return;
+        }
+        // A page at a time: the dead letters need not fit in memory at once.
+        for (;;) {
+          const page = this.sql.exec<Dead>("SELECT id, body, enqueued_at FROM dead ORDER BY id LIMIT 500").toArray();
+          if (page.length === 0) break;
+          for (const r of page) move(r);
         }
       });
       const settings = this.settings();
@@ -261,11 +275,12 @@ export class QueueObject extends DurableObject<PlatformEnv> {
 
   override async alarm(): Promise<void> {
     const running = new Set<Promise<void>>();
+    const startUntil = Date.now() + ALARM_START_MS;
     for (;;) {
       const settings = this.settings();
       if (!settings) break;
       let wait: number | undefined;
-      while (this.inFlight < settings.maxConcurrency) {
+      while (this.inFlight < settings.maxConcurrency && Date.now() < startUntil) {
         const ready = this.ready(settings);
         if (ready.waitUntil !== undefined) wait = ready.waitUntil;
         if (!ready.now) break;
@@ -282,7 +297,7 @@ export class QueueObject extends DurableObject<PlatformEnv> {
       // Wake up when a delivery ends, or when a waiting partial batch is due.
       const timers: ReturnType<typeof setTimeout>[] = [];
       const waits: Promise<unknown>[] = [...running];
-      if (wait !== undefined) waits.push(new Promise((r) => timers.push(setTimeout(r, Math.max(0, wait! - Date.now())))));
+      if (wait !== undefined && Date.now() < startUntil) waits.push(new Promise((r) => timers.push(setTimeout(r, Math.max(0, wait! - Date.now())))));
       await Promise.race(waits);
       for (const t of timers) clearTimeout(t);
     }
@@ -334,6 +349,14 @@ export class QueueObject extends DurableObject<PlatformEnv> {
   }
 
   private settle(settings: QueueSettings, batch: MessageRow[], outcome: PlatformEventOutcome): void {
+    if (outcome.code !== undefined && OFFLINE_CODES.includes(outcome.code)) {
+      // The app did not run: the batch waits, and the attempt it was leased with does not count.
+      const at = Date.now() + OFFLINE_RETRY_MS;
+      this.ctx.storage.transactionSync(() => {
+        for (const m of batch) this.sql.exec("UPDATE messages SET attempts = attempts - 1, lease_until = NULL, not_before = max(not_before, ?) WHERE id = ?", at, m.id);
+      });
+      return;
+    }
     const ok = outcome.status >= 200 && outcome.status < 300;
     const acked = new Set(outcome.result?.ack ?? []);
     const retries = new Map((outcome.result?.retry ?? []).map((r) => [r.id, r.delaySeconds]));
@@ -354,6 +377,8 @@ export class QueueObject extends DurableObject<PlatformEnv> {
           this.sql.exec("UPDATE messages SET lease_until = NULL, not_before = ? WHERE id = ?", now + Math.min(delay, QUEUE_LIMITS.maxDelaySeconds) * 1000, m.id);
         }
       }
+      const over = this.sql.exec<{ n: number }>("SELECT count(*) AS n FROM dead").one().n - QUEUE_LIMITS.deadLetters;
+      if (over > 0) this.sql.exec("DELETE FROM dead WHERE id IN (SELECT id FROM dead ORDER BY failed_at, id LIMIT ?)", over);
     });
   }
 

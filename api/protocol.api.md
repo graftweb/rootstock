@@ -629,6 +629,7 @@ export interface PlatformEventOutcome {
     status: number;
     result?: QueueEventResult;
     error?: string;
+    code?: string;
 }
 
 export interface Principal {

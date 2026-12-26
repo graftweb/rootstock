@@ -122,7 +122,7 @@ export default defineWorker<Env>({
 - `ctx.waitUntil(promise)` keeps work going after the response; do not rely on `env.RS` there (its per-request handle stops working at the request's time limit).
 - `health` is the smoke check of a new deployment: after its migrations and before it takes any traffic, the platform loads it and calls `health` (10 s, loading included). Returning nothing or a 2xx passes; throwing, another status or no answer fails the deployment with `E_DEPLOY_CHECK_FAILED` and the active deployment stays. Without `health`, loading the worker is the check (a module that throws at its top level fails it). Rollbacks are not checked.
 - Platform events go to `scheduled`, `queue` and `health`. A worker without those handlers gets them in `fetch` as `POST /__rootstock/events/<type>`; if you handle them there, check `ctx.principal.kind === "app"` and `ctx.principal.appId` is your own app, because the path alone proves nothing.
-- A request has 30 s of wall-clock time until its response headers, scheduled and queue handlers 15 minutes (`E_LIMIT_EXCEEDED`); request bodies are at most 100 MB; each app has a request rate limit, and each caller (a user, an app, a client address) a share of it (`E_RATE_LIMITED`, with `Retry-After`).
+- A request has 30 s of wall-clock time until its response headers, scheduled and queue handlers 10 minutes (`E_LIMIT_EXCEEDED`); request bodies are at most 100 MB; each app has a request rate limit, and each caller (a user, an app, a client address) a share of it (`E_RATE_LIMITED`, with `Retry-After`).
 
 ## 4. Bindings
 

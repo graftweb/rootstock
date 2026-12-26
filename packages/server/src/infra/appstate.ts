@@ -1,11 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { type PlatformEvent, type PlatformEventOutcome, type ResourceDecision, type ScheduleInfo, type SecretInfo } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import { EVENTS_ENTRYPOINT, type Events } from "../internal.js";
+import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, EVENTS_ENTRYPOINT, OFFLINE_CODES, type Events } from "../internal.js";
 import { nextRun, parseCron } from "./cron.js";
 import type { SealedSecret } from "./crypto.js";
 import { queueObject } from "./objects.js";
-import { DELIVERY_TIMEOUT_MS, queueSettings, type QueueRows, type QueueSettings } from "./queue.js";
+import { queueSettings, type QueueRows, type QueueSettings } from "./queue.js";
 import { capture, unwrap, type Result } from "./result.js";
 
 /*
@@ -18,7 +18,9 @@ import { capture, unwrap, type Result } from "./result.js";
  * in the tables below; moveQueues hands them over, once.
  *
  * Schedules run at least once per occurrence, never overlapping themselves; occurrences missed
- * while the platform was down collapse into one.
+ * while the platform was down, or while an earlier run of the same schedule was still going,
+ * collapse into one. Schedules do not wait for each other. While the app is offline (suspended by
+ * the circuit breaker, or without an active deployment) its occurrences are skipped.
  */
 
 /** Failed scheduled runs are tried this many times in all. */
@@ -310,12 +312,33 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
     if (this.config("installed") === "false" || !this.activeConfig()) return;
     // An object that still delivers its own queues (written by an earlier version) hands them over.
     if (this.config("queues") !== "objects" || this.hasLegacyRows()) unwrap(await this.moveQueues());
-    const now = Date.now();
-    const work: Promise<void>[] = [];
-    for (const row of this.sql.exec<ScheduleRow>("SELECT * FROM schedules WHERE coalesce(retry_at, next_run) <= ?", now).toArray()) {
-      work.push(this.runSchedule(row, now));
+    // Each due schedule starts when it is due, also while others still run; an alarm only starts
+    // deliveries for ALARM_START_MS, the next alarm takes over after that.
+    const running = new Map<string, Promise<void>>();
+    const startUntil = Date.now() + ALARM_START_MS;
+    for (;;) {
+      const now = Date.now();
+      let next: number | undefined;
+      if (now < startUntil) {
+        for (const row of this.sql.exec<ScheduleRow & { at: number }>("SELECT *, coalesce(retry_at, next_run) AS at FROM schedules WHERE coalesce(retry_at, next_run) IS NOT NULL").toArray()) {
+          if (running.has(row.name)) continue;
+          if (row.at > now) {
+            next = Math.min(next ?? Infinity, row.at);
+            continue;
+          }
+          const run = this.runSchedule(row, now)
+            .catch(() => {})
+            .finally(() => running.delete(row.name));
+          running.set(row.name, run);
+        }
+      }
+      if (running.size === 0) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const waits: Promise<unknown>[] = [...running.values()];
+      if (next !== undefined) waits.push(new Promise((r) => (timer = setTimeout(r, Math.max(0, Math.min(next!, startUntil) - Date.now())))));
+      await Promise.race(waits);
+      if (timer !== undefined) clearTimeout(timer);
     }
-    await Promise.allSettled(work);
     await this.scheduleAlarm();
   }
 
@@ -338,6 +361,11 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
       row.name,
     );
     const outcome = await this.deliver({ type: "scheduled", event: { name: row.name, cron: row.cron, scheduledTime: due, attempt } });
+    if (outcome.code !== undefined && OFFLINE_CODES.includes(outcome.code)) {
+      // The app did not run: the occurrence is skipped, without a retry.
+      this.sql.exec("UPDATE schedules SET running_since = NULL, last_run = ?, last_status = 'skipped', retry_at = NULL WHERE name = ?", now, row.name);
+      return;
+    }
     const ok = outcome.status >= 200 && outcome.status < 300;
     const retryAt = !ok && attempt < SCHEDULE_ATTEMPTS ? Date.now() + 60_000 * attempt : null;
     this.sql.exec(
