@@ -78,6 +78,11 @@ export interface PlatformEnv {
    * within it.
    */
   ROOTSTOCK_AUTH_CACHE_MS?: string;
+  /**
+   * Operations holding megabytes in memory (package uploads, blob streams of unknown length on R2) at
+   * a time per isolate (default 2; src/largeops.ts). The others wait their turn.
+   */
+  ROOTSTOCK_LARGE_OPS?: string;
 }
 
 /**

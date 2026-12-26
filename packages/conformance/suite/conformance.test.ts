@@ -234,6 +234,18 @@ describe("blob", () => {
     expect(await value(t.call(MAIN, "/blob-head/docs%2Fa.txt"))).toBeNull();
   });
 
+  it("stores a stream of unknown length larger than one upload part", async () => {
+    const size = 11 * 1024 * 1024 + 7;
+    expect(await value(t.call(MAIN, "/blob-stream/big?size=" + size, { method: "PUT" }))).toMatchObject({ key: "big", size });
+    expect(await value(t.call(MAIN, "/blob-head/big"))).toMatchObject({ size });
+    // Bytes across the 5 MiB part boundaries and at the end.
+    for (const offset of [5 * 1024 * 1024 - 2, 10 * 1024 * 1024 - 2, size - 3]) {
+      const bytes = new Uint8Array(await (await t.call(MAIN, `/blob/big?offset=${offset}&length=4`)).arrayBuffer());
+      expect([...bytes]).toEqual([0, 1, 2, 3].map((i) => offset + i).filter((i) => i < size).map((i) => i % 251));
+    }
+    await value(t.call(MAIN, "/blob/big", { method: "DELETE" }));
+  }, 60_000);
+
   it("honors onlyIf on put", async () => {
     const meta = await value<{ etag: string }>(t.call(MAIN, "/blob/cond", { method: "PUT", body: "v1" }));
     expect(await value(t.call(MAIN, "/blob-if/cond?etagMatches=nope", { method: "PUT", body: "v2" }))).toBeNull();

@@ -38,6 +38,13 @@ export async function sha256Hex(data: Uint8Array | string): Promise<string> {
 
 /** The digest of a package's files. Throws on an invalid or duplicate path. */
 export async function packageDigest(files: Iterable<readonly [path: string, content: Uint8Array]>): Promise<string> {
+  const hashes: [string, string][] = [];
+  for (const [path, content] of files) hashes.push([path, await sha256Hex(content)]);
+  return packageDigestOfHashes(hashes);
+}
+
+/** The digest of a package from each file's hex(sha256(content)), for a reader that does not hold every file at once. */
+export function packageDigestOfHashes(files: Iterable<readonly [path: string, sha256: string]>): Promise<string> {
   const entries = [...files];
   const seen = new Set<string>();
   for (const [path] of entries) {
@@ -47,7 +54,7 @@ export async function packageDigest(files: Iterable<readonly [path: string, cont
   }
   entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   let list = "";
-  for (const [path, content] of entries) list += (await sha256Hex(content)) + "  " + path + "\n";
+  for (const [path, hash] of entries) list += hash + "  " + path + "\n";
   return sha256Hex(list);
 }
 
