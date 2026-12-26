@@ -296,29 +296,30 @@ describe("gateway, control and runtime on workerd", () => {
 
   it("serves an app on its own origin: every path, __Host- cookies, no sandbox", async () => {
     const host = (await appOriginKey("acme", "com.acme.hello")) + ".localhost";
-    const auth = { authorization: "Bearer " + ADMIN };
-    const who = await onHost(host, "/whoami", auth);
+    // An admin JWT is single use.
+    const auth = async (extra: Record<string, string> = {}) => ({ ...(await hostAuth()), ...extra });
+    const who = await onHost(host, "/whoami", await auth());
     expect(who.status, who.body).toBe(200);
     expect(new URL(JSON.parse(who.body).url).host).toBe(host + ":" + new URL(base).port);
     // Platform paths are the app's on its origin.
-    expect((await onHost(host, "/v1/apps/com.acme.hello/deployments", auth)).body).toBe("v1.0.0 /v1/apps/com.acme.hello/deployments");
-    const c = await onHost(host, "/cookies", { ...auth, cookie: "__Host-s=1; wide=2; __Host-t=3" });
+    expect((await onHost(host, "/v1/apps/com.acme.hello/deployments", await auth())).body).toBe("v1.0.0 /v1/apps/com.acme.hello/deployments");
+    const c = await onHost(host, "/cookies", await auth({ cookie: "__Host-s=1; wide=2; __Host-t=3" }));
     expect(c.body).toBe("__Host-s=1; __Host-t=3");
     expect(c.headers["set-cookie"]).toEqual(["__Host-s=1; Secure; Path=/; HttpOnly"]);
     expect(c.headers["content-security-policy"]).toBeUndefined();
     expect(c.headers["x-content-type-options"]).toBe("nosniff");
     // The same app on the gateway's origin is still sandboxed, without cookies.
-    const shared = await fetch(base + "/acme/com.acme.hello/cookies", { headers: { ...auth, cookie: "__Host-s=1" } });
+    const shared = await fetch(base + "/acme/com.acme.hello/cookies", { headers: await auth({ cookie: "__Host-s=1" }) });
     expect(await shared.text()).toBe("");
     expect(shared.headers.get("set-cookie")).toBeNull();
     expect(shared.headers.get("content-security-policy")).toBe("sandbox");
     // A key of no app, and names that are not app origins.
-    const unknown = await onHost((await appOriginKey("acme", "com.acme.none")) + ".localhost", "/whoami", auth);
+    const unknown = await onHost((await appOriginKey("acme", "com.acme.none")) + ".localhost", "/whoami", await auth());
     expect(unknown.status).toBe(404);
     expect(JSON.parse(unknown.body).error.code).toBe("E_NOT_FOUND");
-    expect((await onHost((await appOriginKey("nobody", "com.acme.hello")) + ".localhost", "/", auth)).status).toBe(404);
-    expect((await onHost("www.localhost", "/", auth)).status).toBe(404);
-    expect(JSON.parse((await onHost("localhost", "/", auth)).body)).toEqual({ rootstock: 1 });
+    expect((await onHost((await appOriginKey("nobody", "com.acme.hello")) + ".localhost", "/", await auth())).status).toBe(404);
+    expect((await onHost("www.localhost", "/", await auth())).status).toBe(404);
+    expect(JSON.parse((await onHost("localhost", "/", await auth())).body)).toEqual({ rootstock: 1 });
   });
 
   it("switches deployments, guards concurrent deploys and rolls back", async () => {
