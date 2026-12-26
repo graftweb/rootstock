@@ -147,6 +147,9 @@ interface Platform {
   processes: Prepared[];
 }
 
+/** A readiness check that takes longer fails (something else may hold the port and never answer). */
+const READY_TIMEOUT_MS = 2000;
+
 /** Unix socket paths longer than this do not fit in sockaddr_un on every system. */
 const MAX_SOCKET_PATH = 100;
 
@@ -225,7 +228,7 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Platform> {
     const configFile = join(dataDir, "workerd.capnp");
     await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
     const local = localAt(o.port);
-    return { operatorKey, locals: [local], processes: [{ name: "workerd", bin, configFile, sockets: [], ready: () => gatewayUp(local), probes: workerdProbes(local), inflight }] };
+    return { operatorKey, locals: [local], processes: [{ name: "workerd", bin, configFile, sockets: [], ready: () => gatewayUp(local, AbortSignal.timeout(READY_TIMEOUT_MS)), probes: workerdProbes(local), inflight }] };
   }
 
   const runDir = await runDirectory(server, dataDir, workers);
@@ -239,12 +242,12 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Platform> {
       const local = localAt(p.port!);
       locals.push(local);
       // Only the gateway's own answer: a worker must not be restarted because a state process is stuck.
-      processes.push({ ...base, ready: () => gatewayUp(local), probes: [gatewayProbe(local)] });
+      processes.push({ ...base, ready: () => gatewayUp(local, AbortSignal.timeout(READY_TIMEOUT_MS)), probes: [gatewayProbe(local)] });
     } else {
       const health = p.health!;
       processes.push({
         ...base,
-        ready: async () => (await unixGet(health, "/health").catch(() => 0)) === 200,
+        ready: async () => (await unixGet(health, "/health", AbortSignal.timeout(READY_TIMEOUT_MS)).catch(() => 0)) === 200,
         probes: [
           {
             name: "GET /health (" + p.name + ")",
@@ -260,6 +263,20 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Platform> {
   return { operatorKey, locals, processes };
 }
 
+/** Keep the last lines a child writes to stderr (passing every chunk on to `forward`); returns them joined. */
+function lastLines(child: ChildProcess, forward?: (chunk: Buffer) => void, keep = 10): () => string {
+  const lines: string[] = [];
+  let partial = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    forward?.(chunk);
+    const parts = (partial + chunk.toString("utf8")).split("\n");
+    partial = parts.pop() ?? "";
+    for (const line of parts) if (line.trim()) lines.push(line.slice(0, 500));
+    lines.splice(0, Math.max(0, lines.length - keep));
+  });
+  return () => [...lines, ...(partial.trim() ? [partial.slice(0, 500)] : [])].slice(-keep).join(" | ");
+}
+
 /** What each workerd process had in flight, by process. */
 const trackers = new WeakMap<ChildProcess, InflightTracker>();
 
@@ -268,8 +285,10 @@ async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): P
   for (const s of p.sockets) await rm(s, { force: true });
   // With the in-flight log or onLine, stdout is read here: the platform's in-flight lines are kept, the rest passed on.
   const read = p.inflight || o.onLine !== undefined;
-  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: ["ignore", read ? "pipe" : o.quiet ? "ignore" : "inherit", o.quiet ? "ignore" : "inherit"] });
+  // stderr is read here too, passed on unless quiet, so that a start that fails can say why.
+  const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: ["ignore", read ? "pipe" : o.quiet ? "ignore" : "inherit", "pipe"] });
   reap(child);
+  const said = lastLines(child, o.quiet ? undefined : (chunk) => process.stderr.write(chunk));
   if (read) {
     const tracker = trackInflight(child, o.onLine ?? (o.quiet ? undefined : (line) => process.stdout.write(line + "\n")));
     if (p.inflight) trackers.set(child, tracker);
@@ -282,7 +301,9 @@ async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): P
     if (child.exitCode !== null || Date.now() > until) {
       child.kill("SIGKILL");
       const which = p.name === "workerd" ? "workerd" : "workerd (" + p.name + ")";
-      throw new CliError(which + " did not start" + (child.exitCode !== null ? " (exit " + (await exited) + ")" : ""), [], "Its output is above; the configuration is " + p.configFile + ".");
+      const code = child.exitCode !== null ? " (exit " + (await exited) + ")" : "";
+      const output = said();
+      throw new CliError(which + " did not start" + code + (output ? ": " + output : ""), [], "The configuration is " + p.configFile + ".");
     }
     await new Promise((r) => setTimeout(r, 150));
   }

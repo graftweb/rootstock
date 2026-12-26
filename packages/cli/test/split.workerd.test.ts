@@ -25,18 +25,15 @@ const canListen = (port: number) =>
     s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
   });
 
-/** The first of n free consecutive ports. */
+/**
+ * The first of n free consecutive ports. Not from the system's ephemeral range: where it hands out ports in order
+ * (macOS), another test asking for a free port would likely get the one after ours.
+ */
 async function freePorts(n: number): Promise<number> {
   for (;;) {
-    const first = await new Promise<number>((resolve) => {
-      const s = createServer();
-      s.listen(0, "127.0.0.1", () => {
-        const port = (s.address() as { port: number }).port;
-        s.close(() => resolve(port));
-      });
-    });
+    const first = 20_000 + Math.floor(Math.random() * 20_000);
     let ok = true;
-    for (let i = 1; i < n && ok; i++) ok = await canListen(first + i);
+    for (let i = 0; i < n && ok; i++) ok = await canListen(first + i);
     if (ok) return first;
   }
 }
