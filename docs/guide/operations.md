@@ -14,10 +14,13 @@ dataset `rootstock_usage` and Workers Logs. It needs the Workers Paid plan (Work
 and `wrangler` installed), plus `--domain` and `--app-origin` as needed (see [the server README](../../packages/server/README.md)). A staging deployment is a second Worker with its own name
 and its own bucket (`--name`, `--bucket`). Never share a bucket between deployments.
 
-**Self-hosted.** One `rootstock serve` per data directory: a Node process that writes the workerd configuration
-(`<data>/workerd.capnp`) and supervises one workerd process. That process holds every tenant: the gateway, the control
-plane, the Durable Objects (SQLite files under `<data>/do`) and the blobs (`<data>/blobs`). It scales up, not out:
-never start two servers on the same data directory. Run it under a service manager, behind a reverse proxy that
+**Self-hosted.** One `rootstock serve` per data directory: a Node process that writes the workerd configurations
+(`<data>/workerd-*.capnp`) and supervises the workerd processes, each under its own watchdog: a control process (the
+registry, auth, KV, queues, logs and rate limits), an SQL process (every app's databases) and `--workers N` worker
+processes (the gateway and the apps' workers) on ports `--port` … `--port` + N − 1 ([CLI README](../../packages/cli/README.md#processes)).
+They share the Durable Objects (SQLite files under `<data>/do`) and the blobs (`<data>/blobs`), and talk over Unix
+sockets in `<data>/run/`; `--single-process` runs all of it in one process. It scales up, not out: never start two
+servers on the same data directory. With `--workers 2` or more, the reverse proxy spreads requests over the ports. Run it under a service manager, behind a reverse proxy that
 terminates TLS:
 
 ```ini
@@ -31,8 +34,8 @@ ExecStart=/srv/rootstock/node_modules/.bin/rootstock serve --data /var/lib/roots
 Restart=always
 ```
 
-`serve` listens on `127.0.0.1` by default; keep it there. Its watchdog restarts a stuck workerd and gives up (exit 1)
-after five failed starts in a row, so the service manager covers the rest ([cli README](../../packages/cli/README.md#watchdog)).
+`serve` listens on `127.0.0.1` by default; keep it there. Its watchdogs restart a stuck process and give up (exit 1)
+after five failed starts in a row of one process, so the service manager covers the rest ([cli README](../../packages/cli/README.md#watchdog)).
 
 **Names**, whichever the platform:
 
@@ -71,8 +74,9 @@ after five failed starts in a row, so the service manager covers the rest ([cli 
 - **Keep the KEK apart from the data.** It seals every app secret and Rootstock's signing keys, and it cannot be
   rotated in this release ([keys](keys.md#the-kek)). The KEK with a copy of the data opens every secret, and data
   without its KEK has unreadable secrets and signing keys. In production, pass it in the environment from a secret
-  store, so that it is not in the data directory. `<data>/workerd.capnp` is regenerated on every start and holds
-  the KEK and operator key in clear text (mode 600): leave it out of backups, or protect them like the KEK.
+  store, so that it is not in the data directory. The workerd configurations (`<data>/workerd*.capnp`) are regenerated
+  on every start and hold the KEK and operator key in clear text (mode 600): leave them out of backups (`rootstock
+  backup` does), or protect them like the KEK.
 - **Cloudflare**: the first deploy writes the generated values once to `.rootstock/cloudflare-<name>.secrets.json`
   (mode 600). Move them to your secret store, and delete the file.
 - **Rotation and leaks**: [Key rotation and revocation](keys.md) is the runbook for every key.
@@ -166,8 +170,10 @@ When an app is suspended:
 3. Queue messages delivered meanwhile counted their attempts. Those that ran out are in the dead letters
    (`admin.deadLetters`, `replayDeadLetters`).
 
-Self-hosted, an app with an endless loop holds up the whole process until the watchdog restarts it. Every request in
-flight fails, from every tenant, so two attributions within an hour are enough to suspend it. On a shared server,
+Self-hosted, an app with an endless loop holds up its worker process until the watchdog restarts it, and an unbounded
+query holds up the SQL process (every app's SQL). Every request in flight there fails, from every tenant, so two
+attributions within an hour are enough to suspend it. With `--workers 2` or more, the other worker processes go on
+serving meanwhile. On a shared server,
 make sure every watchdog `attributed` event gets a look.
 
 ## Upgrading the platform
@@ -203,10 +209,10 @@ canary (`rootstock deploy --canary`) that rolls itself back.
 
 For example, `ROOTSTOCK_RATE_LIMITS='{"app":{"rate":500,"burst":1000}}'` for a deployment with busy apps. A
 rate-limited answer (`429 E_RATE_LIMITED`) names its bucket in `detail.limit`, which tells whether to raise a limit
-or to talk to a tenant. Global buckets are exact on both platforms. Per-caller buckets are exact on workerd, while on
-Cloudflare a caller can get up to N times its share across N isolates ([design §8.1](../design/en/README.md)).
+or to talk to a tenant. Global buckets are exact on both platforms. Per-caller buckets are exact on one worker process, while
+with `--workers N`, and on Cloudflare with N isolates, a caller can get up to N times its share ([design §8.1](../design/en/README.md)).
 
-Self-hosted, one workerd process runs every app. CPU is the first limit, and nothing bounds an app's CPU time but
+Self-hosted, the worker processes run every app, and one SQL process every database. CPU is the first limit, and nothing bounds an app's CPU time but
 the wall clock and the watchdog. Watch the machine's CPU and disk, and leave room on the disk for SQLite to grow.
 Uninstalled apps keep their data for `ROOTSTOCK_RETENTION_DAYS`.
 
@@ -214,9 +220,10 @@ Uninstalled apps keep their data for `ROOTSTOCK_RETENTION_DAYS`.
 
 | What you see | Likely cause | What to do |
 |---|---|---|
-| Every request fails or times out; `GET /` does not answer | self-hosted: workerd stuck or restarting, or the watchdog gave up; Cloudflare: an outage or a bad deploy | read the watchdog's events and the service manager's log, and restart; on Cloudflare, check the latest deployment and roll it back |
+| Every request fails or times out; `GET /` does not answer | self-hosted: a worker process stuck or restarting, or a watchdog gave up; Cloudflare: an outage or a bad deploy | read the watchdog's events and the service manager's log, and restart; on Cloudflare, check the latest deployment and roll it back |
 | Everything answers `E_INTERNAL` after a configuration change | an invalid `ROOTSTOCK_RATE_LIMITS` | fix or remove it |
 | One app gets `E_APP_SUSPENDED` | the circuit breaker | [above](#the-circuit-breaker) |
+| SQL calls of every app time out while everything else answers | self-hosted: an unbounded query holds up the `sql` process | the watchdog restarts it and attributes the query's app (`"process":"sql"`); see the next row |
 | Repeated restarts self-hosted, the same app `attributed` each time | an endless loop or unbounded query in that app | it is suspended after the second; tell its tenant; resume it after a fix |
 | Many `429 E_RATE_LIMITED` | a busy app, a misbehaving client, or an attack | `detail.limit` names the bucket; raise it, or find the caller in the logs |
 | All of a tenant's tokens fail (`E_UNAUTHENTICATED`) | its JWKS or `jwksUri` changed or is unreachable, or `ROOTSTOCK_URL` changed | check the registration (`getTenant`) and the audit log for `tenant.put`; see [keys](keys.md) |
