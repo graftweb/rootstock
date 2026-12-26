@@ -17,7 +17,7 @@ export interface PlatformEnv {
   APPSTATE: DurableObjectNamespace;
   /** Per (tenant, app): the app's log of requests, events and console output (observe). */
   LOGS: DurableObjectNamespace;
-  /** Per app and per tenant: the global rate-limit buckets (gateway). Without it every limit counts per isolate. */
+  /** Per app and per tenant: the global rate-limit buckets (src/ratelimit.ts). Without it every limit counts per isolate. */
   RATELIMIT?: DurableObjectNamespace;
   /** Blob storage: an R2 bucket on Cloudflare, a writable disk service on workerd (infra wraps both). */
   BLOBS: R2Bucket | Fetcher;
@@ -46,7 +46,7 @@ export interface PlatformEnv {
    * workerd. Without it no limit is kept per address.
    */
   ROOTSTOCK_CLIENT_IP_HEADER?: string;
-  /** Overrides of the rate limits, JSON: { "app": { "rate": 100, "burst": 200 }, … } (gateway/ratelimit.ts). */
+  /** Overrides of the rate limits, JSON: { "app": { "rate": 100, "burst": 200 }, … } (src/ratelimit.ts). */
   ROOTSTOCK_RATE_LIMITS?: string;
 }
 
