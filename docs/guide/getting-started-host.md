@@ -13,7 +13,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 
 | Variable | |
 |---|---|
-| `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens |
+| `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens, so changing it invalidates every token issued so far |
 | `ROOTSTOCK_KEK` | 32 random bytes, base64: seals secrets and signing keys at rest. Generated into the data directory on first `serve` if unset |
 | `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Without it the operator API is closed |
 | `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` pairs, comma separated: static admin keys, for development and single-tenant deployments |

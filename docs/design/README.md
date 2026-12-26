@@ -40,6 +40,14 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **子请求**：清单的 `limits.subrequests` 映射到 loader 的 `subRequests`；Cloudflare 上 RPC 绑定调用也计入，取值要留出绑定调用的余量；workerd 上不生效（见上表）。
 - **扇出**：一个 App 请求里并行调用多个不同 App（`Promise.all` 多个 `env.RS.app()`）在 Cloudflare 上最多 4 个同时在途；chain 上限 4 跳与此无关。
 
+**Cloudflare 上的升级约定**（`wrangler.jsonc`、`scripts/deploy-cloudflare.mjs`）：
+
+- **Durable Object 类只增不改名。** 类名是 Cloudflare 上存储的身份：改名或删除而不写迁移会让部署失败，写错迁移会丢掉该类的全部数据。确需改名时追加一条带下一个标签的迁移（`{ "tag": "v2", "renamed_classes": [{ "from": "旧名", "to": "新名" }] }`），同时改 `env.ts` 的 `DURABLE_OBJECT_CLASSES` 与绑定；已部署的迁移条目永不修改（Cloudflare 对每个标签只执行一次，修改只会让新旧部署分叉）。新类用 `new_sqlite_classes`。`packages/conformance/test/wrangler-config.test.ts` 把已部署的迁移固定为 `DEPLOYED_MIGRATIONS`，检查标签依次为 v1、v2……，并按迁移推算出的类集合与 `DURABLE_OBJECT_CLASSES` 一致；新增迁移时同时追加到该常量。
+- **部署前 dry-run 与版本对比。** 部署脚本每次先用 `wrangler deploy --dry-run` 校验配置与产物（不上传、不建资源），再打印当前在线的版本（版本 id 与其消息）和即将上传的版本；版本消息为 `rootstock <git describe>`（工作区有改动时带 `-dirty`），所以 Cloudflare 的版本历史记录着每次部署来自哪个提交。回退用 `wrangler rollback`，但它不回退 DO 迁移与存储：涉及迁移的发布先在 staging 上验证。
+- **每个部署有自己的 R2 桶**（`--bucket`）：Blob 键还不带部署前缀，共用桶的两个部署会互相看到对方的数据。
+- **`ROOTSTOCK_URL` 即令牌的 issuer**（也是 admin JWT 的 `aud`）：更换它会使所有已签发的访问令牌失效，Host 的 admin 断言也须改用新地址。换域名时先加新域名、改 `--url`，并预期在途令牌全部重新换取。
+- **staging**：`.github/workflows/cloudflare-conformance.yml`（每晚与手动）把同一产物部署为 `rootstock-staging`（独立的 Worker、DO 与 R2 桶 `rootstock-staging-blobs`），跑远端 conformance（含慢速项），最后删除测试租户（§9）。
+
 ## 2. 包与目录
 
 | 包 | 路径 | 内容 |
@@ -159,6 +167,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
 - **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
+- **Cloudflare staging**（`.github/workflows/cloudflare-conformance.yml`，每晚与手动触发）：用仓库 secrets `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 把当前提交部署为 `rootstock-staging`，每次运行换一个新的 operator key（`ROOTSTOCK_OPERATOR_KEY` 环境变量交给部署脚本），以 `CONFORMANCE_SLOW=1` 跑远端 suite。suite 把登记的租户 id 追加到 `CONFORMANCE_TENANT_LOG`，最后一步无论成败都按该文件删除这些租户。staging 地址默认是 `https://rootstock-staging.<账户子域>.workers.dev`，可用仓库变量 `ROOTSTOCK_STAGING_URL` 覆盖。
 - **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 80/s 节流以避开网关的每 App 限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：
 
   机器：Intel Xeon（4 核，16 GiB，云沙箱虚拟机），Linux 6.18，Node 22.24，workerd 1.20261223.1。

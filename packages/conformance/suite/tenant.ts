@@ -3,6 +3,7 @@
  * them what they ask for and call them as a user, an anonymous client or nobody.
  */
 import { randomBytes } from "node:crypto";
+import { appendFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { appUrl, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
 import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
@@ -30,6 +31,8 @@ export async function createTenant(target: Target): Promise<Tenant> {
   const issuer = `https://conformance.invalid/${tenantId}`;
   const { key, publicJwk } = await generateSigningKey("EdDSA");
   const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
+  // For a cleanup step that runs even when this process does not get to dispose().
+  if (process.env.CONFORMANCE_TENANT_LOG) await appendFile(process.env.CONFORMANCE_TENANT_LOG, tenantId + "\n");
   await operator.putTenant(tenantId, { issuer, jwks: { keys: [publicJwk] }, policy: { allowAnonymousClients: true } });
   const admin = createAdminClient({ url: target.url, tenantId, key });
   const tokens = createTokenClient({ url: target.url, issuer, key });

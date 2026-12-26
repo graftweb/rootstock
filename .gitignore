@@ -7,3 +7,4 @@ coverage/
 .rootstock/
 test-results/
 playwright-report/
+packages/server/.wrangler.*.jsonc
