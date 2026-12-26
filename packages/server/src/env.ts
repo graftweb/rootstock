@@ -23,6 +23,8 @@ export interface PlatformEnv {
   RATELIMIT?: DurableObjectNamespace;
   /** Blob storage: an R2 bucket on Cloudflare, a writable disk service on workerd (infra wraps both). */
   BLOBS: R2Bucket | Fetcher;
+  /** Cloudflare: an Analytics Engine dataset that gets each metering batch as a data point (optional). */
+  METRICS?: { writeDataPoint(point: { indexes?: string[]; blobs?: string[]; doubles?: number[] }): void };
   /** Public base URL of the gateway, also the issuer of Rootstock tokens. */
   ROOTSTOCK_URL: string;
   /** Key-encryption key for secrets and signing keys (base64, 32 bytes). */

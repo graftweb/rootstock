@@ -24,3 +24,5 @@ const { access_token } = await tokens.exchange({ app: "com.acme.crm", userId: "u
 `scope` in `exchange` is the user's ceiling (default `"*"`); `narrow` narrows the token further. Omit `via` and `azp` when the host backend itself calls an app for a user.
 
 The host backend verifies calls from apps (`env.RS.host()`) with `createHostVerifier({ url, tenantId }).verifyRequest(request)`, which resolves to the calling app, the user and the host scopes.
+
+Usage alerts (`admin.putUsageAlerts({ url, rules })`) call the host's webhook; `verifyWebhook(secret, request)` checks the `Rootstock-Signature` of such a call and resolves to the `UsageAlertEvent`. `admin.metrics(appId, { from, to, step })` reads an app's metered usage.

@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { RootstockError, type BlobConditional, type BlobMeta, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { createObserve } from "../observe/index.js";
 import type { OutgoingMessage } from "./queue.js";
 import { contentStore, MAX_BLOB_BYTES, tooLarge } from "./content.js";
 import { conditionHolds } from "./kv.js";
@@ -14,8 +15,11 @@ import type { SqlObject, SqlQuery } from "./sql.js";
 /*
  * The entrypoints an app worker's env holds, one stub per binding with props the gateway fixed
  * at load. Each call checks the current decision, quota and grant, then goes to the binding's
- * Durable Object. The app-facing shapes come from the bindings shim (shim.ts).
+ * Durable Object. The app-facing shapes come from the bindings shim (shim.ts). Every call is
+ * metered for the calling app (observe/meter.ts).
  */
+
+const CALLS = { sql: "sqlCalls", kv: "kvCalls", blob: "blobCalls", queue: "queueCalls" } as const;
 
 abstract class Binding extends WorkerEntrypoint<PlatformEnv, BindingProps> {
   protected get props(): BindingProps {
@@ -27,8 +31,11 @@ abstract class Binding extends WorkerEntrypoint<PlatformEnv, BindingProps> {
     return p.shared ? sharedObjectName(p.tenantId, p.type as "kv" | "blob", p.shared.name) : resourceObjectName(p.tenantId, p.appId, p.type, p.binding);
   }
 
+  /** The decision, quota and grant in force; every call of the binding goes through here once. */
   protected allow() {
-    return allowance(this.env, {}, this.props);
+    const p = this.props;
+    createObserve(this.env).count(this.ctx, p.tenantId, p.appId, { [CALLS[p.type]]: 1 });
+    return allowance(this.env, {}, p);
   }
 }
 

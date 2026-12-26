@@ -191,7 +191,37 @@ const one = await admin.logs("com.acme.notes", { requestId }); // everything abo
 
 Rootstock also prints every entry as one JSON line, `{"rootstock":"log","tenantId":…,"appId":…,…}`: on stdout under `rootstock serve`, and in Workers Logs on Cloudflare.
 
-## 11. Audit
+## 11. Usage and alerts
+
+Rootstock meters each app: requests (with 4xx and 5xx answers and wall time), scheduled and queue events, calls of its SQL, KV, blob and queue bindings, and its outbound fetches with their bytes. Counters are kept per 5 minutes for 35 days and per day for 400 days.
+
+```ts
+const day = await admin.metrics("com.acme.notes", { step: "1h" }); // the last 24 hours, per hour
+const month = await admin.metrics("com.acme.notes", { from: Date.now() - 30 * 86_400_000, step: "1d" });
+console.log(month.totals.requests, month.totals.egressBytes);
+```
+
+`rootstock metrics --app com.acme.notes --since 7d --step 1d` prints the same as a table. The numbers are operational, not a ledger: a batch of counters lost with an isolate (rare) is not recounted.
+
+To hear when an app gets busy, give Rootstock a webhook and thresholds per UTC hour or day:
+
+```ts
+const { secret } = await admin.putUsageAlerts({
+  url: "https://erp.acme.com/hooks/rootstock",
+  rules: [
+    { id: "requests", metric: "requests", window: "1h", threshold: 100_000 }, // every app, each on its own
+    { id: "crm-egress", appId: "com.acme.crm", metric: "egressBytes", window: "1d", threshold: 5e9 },
+  ],
+}); // secret: only in this answer (and after rotateSecret: true) — store it
+
+// In the webhook handler:
+import { verifyWebhook } from "@graftweb/rootstock-host";
+const event = await verifyWebhook(secret, request); // throws unless signed with the secret in the last 5 minutes
+```
+
+Each rule calls the webhook once per window and app when the threshold is reached, with `{ type: "usage.threshold", appId, rule, windowStart, windowEnd, value }`. Any 2xx answer acknowledges it; otherwise it is retried for about a day with the same `Rootstock-Webhook-Id`, so handle each id once. New rules apply within 30 seconds.
+
+## 12. Audit
 
 Every change made through the admin API is recorded once it succeeded: deployments, rollbacks and promotions, grants, resource decisions, secrets (the name and a fingerprint, never the value), consents, revocations, dead-letter replays, exports, and the operator's tenant registrations. Each entry says who made it (a static admin key, the tenant key by `kid`, or the operator), when, for which app, and the request id.
 

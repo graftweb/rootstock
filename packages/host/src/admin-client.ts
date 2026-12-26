@@ -14,6 +14,7 @@ import type {
   HostScopes,
   LogEntryType,
   LogPage,
+  MetricsSeries,
   QueueInfo,
   ResourceDecision,
   ResourceState,
@@ -26,6 +27,8 @@ import type {
   TenantAuthPolicy,
   TenantRegistration,
   UserConsent,
+  UsageAlerts,
+  UsageAlertsInput,
   UserConsentInput,
 } from "@graftweb/rootstock-protocol";
 import { signAdminJwt } from "./assertion.js";
@@ -183,6 +186,20 @@ export function createAdminClient(options: AdminClientOptions) {
     /** The app's log, oldest first: the newest entries, or those after (or before) an entry id. */
     logs: (appId: string, params: LogQuery = {}) => json<LogPage>(call({ method: "GET", path: app(appId) + "/logs" + query(params) })),
     /** The tenant's audit log, oldest first: the newest entries, or those after (or before) an entry id. */
+    /** The app's metrics from `from` to `to` (epoch ms; default the last day) per `step` ("5m", "1h", "1d"; default "1h"). */
+    metrics: (appId: string, params: { from?: number; to?: number; step?: string } = {}) => json<MetricsSeries>(call({ method: "GET", path: app(appId) + "/metrics" + query(params) })),
+    /** The tenant's usage alerts, or undefined when there are none. */
+    async usageAlerts(): Promise<UsageAlerts | undefined> {
+      try {
+        return await json<UsageAlerts>(call({ method: "GET", path: "/v1/metrics/alerts" }));
+      } catch (e) {
+        if ((e as { code?: string }).code === "E_NOT_FOUND") return undefined;
+        throw e;
+      }
+    },
+    /** Set the webhook and rules; the answer has the signing secret when it is new (first time, or rotateSecret). */
+    putUsageAlerts: (input: UsageAlertsInput) => json<UsageAlerts>(call({ method: "PUT", path: "/v1/metrics/alerts", json: input })),
+    deleteUsageAlerts: () => none(call({ method: "DELETE", path: "/v1/metrics/alerts" })),
     audit: (params: AuditQuery = {}) => json<AuditPage>(call({ method: "GET", path: "/v1/audit" + query(params) })),
     /** A ZIP of the app's data, as a response to stream. */
     export: (appId: string) => call({ method: "GET", path: app(appId) + "/export" }),

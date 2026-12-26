@@ -22,7 +22,7 @@ import { compose } from "../compose.js";
 import { createLimiter } from "../ratelimit.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
 import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
-import { consoleEntries, type NewLogEntry, type Observe } from "../observe/index.js";
+import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
 import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
@@ -344,7 +344,11 @@ export class EgressEntrypoint extends WorkerEntrypoint<PlatformEnv, EgressProps>
       if (isBlockedHost(url)) return deny(url, "outbound fetch to " + url.host + " is never allowed");
       if (!egressAllowed(await this.permissions(), url.origin)) return deny(url, "outbound fetch to " + url.origin + " is not granted");
       // Redirects are followed here, one checked hop at a time, never by the network.
-      const res = await network.fetch(new Request(url, { method, headers, body, redirect: "manual" }));
+      const meter = (counters: Counters) => compose(this.env, this.ctx).observe.count(this.ctx, this.ctx.props.tenantId, this.ctx.props.appId, counters);
+      meter({ egressRequests: 1 });
+      const sent = body ? countedBody(body, (bytes) => meter({ egressBytes: bytes })) : null;
+      const got = await network.fetch(new Request(url, { method, headers, body: sent, redirect: "manual" }));
+      const res = got.body && ![101, 204, 205, 304].includes(got.status) ? new Response(countedBody(got.body, (bytes) => meter({ egressBytes: bytes })), got) : got;
       const location = res.headers.get("location");
       if (res.status < 300 || res.status > 399 || res.status === 304 || !location) return res;
       if (request.redirect === "error") throw new TypeError("fetch failed: redirect mode is \"error\"");

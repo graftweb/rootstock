@@ -9,3 +9,4 @@ export type { AdminClient, AdminClientOptions, AuditQuery, Credentials, LogQuery
 export { createHostVerifier } from "./verify.js";
 export type { HostCall, HostVerifier, HostVerifierOptions } from "./verify.js";
 export { RootstockApiError } from "./http.js";
+export { verifyWebhook, WEBHOOK_TOLERANCE_SECONDS } from "./webhook.js";
