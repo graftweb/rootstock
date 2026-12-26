@@ -426,10 +426,9 @@ describe("gateway, control and runtime on workerd", () => {
     expect((await admin("/v1/apps/com.acme.hello/packages/" + p.digest, { method: "PUT", body: p.zip, headers: { "content-type": "application/vnd.rootstock.package+zip" } })).status).toBe(201);
     const dep = await admin("/v1/apps/com.acme.hello/deployments", { method: "POST", body: JSON.stringify({ digest: p.digest }) });
     expect(((await dep.json()) as { status: string }).status).toBe("active");
-    const auth = { headers: { authorization: "Bearer " + ADMIN } };
     // Each request has its own count.
-    for (let i = 0; i < 2; i++) expect(await (await fetch(base + "/acme/com.acme.hello/many?n=4", auth)).text()).toBe("made 4");
-    const over = await fetch(base + "/acme/com.acme.hello/many?n=5", auth);
+    for (let i = 0; i < 2; i++) expect(await (await asHost("/acme/com.acme.hello/many?n=4")).text()).toBe("made 4");
+    const over = await asHost("/acme/com.acme.hello/many?n=5");
     expect(over.status).toBe(503);
     expect(((await over.json()) as { error: { code: string } }).error.code).toBe("E_LIMIT_EXCEEDED");
   });
