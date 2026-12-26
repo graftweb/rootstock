@@ -43,6 +43,30 @@ export default {
         out.master = (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf%' ORDER BY name").all()).results.map((r) => r.name);
         return json(out);
       }
+      case "/sql-quota": {
+        const db = env.DB;
+        const count = () => db.prepare("SELECT count(*) AS n FROM big").first("n");
+        const fill = "INSERT INTO big SELECT randomblob(1000) FROM (WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 100) SELECT i FROM c)";
+        if (url.searchParams.get("step") === "create") {
+          await db.exec("CREATE TABLE IF NOT EXISTS big (b BLOB)");
+          return json(out);
+        }
+        if (url.searchParams.get("step") === "fill") {
+          await db.prepare("DELETE FROM big").run();
+          out.query = await error(() => db.prepare(fill).run());
+          out.batch = await error(() => db.batch([db.prepare("INSERT INTO big VALUES (1)"), db.prepare(fill)]));
+          out.exec = await error(() => db.exec(fill));
+          out.afterFill = await count();
+          out.small = await error(() => db.prepare("INSERT INTO big VALUES (randomblob(100))").run());
+          out.afterSmall = await count();
+          return json(out);
+        }
+        // Over the quota: freeing space works, growing does not.
+        out.delete = await error(() => db.prepare("DELETE FROM big").run());
+        out.insert = await error(() => db.prepare(fill).run());
+        out.afterFree = await count();
+        return json(out);
+      }
       case "/kv": {
         const kv = env.CACHE;
         await kv.put("greeting", "hello", { metadata: { lang: "en" } });
@@ -329,6 +353,26 @@ describe("infra in workerd", () => {
     await put("/admin/resources", [{ binding: "FILES", granted: false, reason: "no files" }]);
     const denied = await eventually(() => getJson("/app/denied"), (v) => v.files?.code === "E_FORBIDDEN");
     expect(denied.files.code).toBe("E_FORBIDDEN");
+    await put("/admin/resources", []);
+  });
+
+  it("enforces SQL quotas as a hard limit and lets an app free space over its quota", { timeout: 20_000 }, async () => {
+    await getJson("/app/sql-quota?step=create");
+    const bytes = (await getJson("/admin/usage")).resources.DB.bytes as number;
+    await put("/admin/resources", [{ binding: "DB", granted: true, quota: bytes + 16 * 1024 }]);
+    const filled = await eventually(() => getJson("/app/sql-quota?step=fill"), (v) => v.query !== null);
+    expect(filled.query.code).toBe("E_QUOTA");
+    expect(filled.batch.code).toBe("E_QUOTA");
+    expect(filled.exec.code).toBe("E_QUOTA");
+    expect(filled.afterFill).toBe(0);
+    expect(filled.small).toBeNull();
+    expect(filled.afterSmall).toBe(1);
+    expect((await getJson("/admin/usage")).resources.DB.bytes).toBeLessThanOrEqual(bytes + 16 * 1024);
+    await put("/admin/resources", [{ binding: "DB", granted: true, quota: 1024 }]);
+    const freed = await eventually(() => getJson("/app/sql-quota?step=free"), (v) => v.insert !== null);
+    expect(freed.delete).toBeNull();
+    expect(freed.insert.code).toBe("E_QUOTA");
+    expect(freed.afterFree).toBe(0);
     await put("/admin/resources", []);
   });
 

@@ -54,7 +54,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 |---|---|---|
 | `@graftweb/rootstock-protocol` | `packages/protocol` | 清单、Principal、Grant/Consent、断言与令牌、绑定接口、管理 API 形状、错误码、名字。无运行时依赖 |
 | `@graftweb/rootstock` | `packages/worker` | App 作者用的 Worker SDK：`defineWorker`（`ctx.principal`、scheduled/queue 映射）、`requireScope`、类型 |
-| `@graftweb/rootstock-server` | `packages/server` | 平台 Worker：`src/gateway`（入口、路由、principal 注入、限流）、`src/control`（包、部署、迁移编排、回滚、promote、注册表）、`src/auth`（租户、JWKS、令牌交换、Grant/Consent、有效权力）、`src/infra`（SQL/KV/Blob/Secrets/Queue/Cron 的入口与 DO）、`src/runtime`（`RuntimeAdapter`：Worker Loader、egress） |
+| `@graftweb/rootstock-server` | `packages/server` | 平台 Worker：`src/gateway`（入口、路由、principal 注入）、`src/ratelimit.ts` 与 `RateLimitObject`（限流，网关、auth 与 App→App 调用共用）、`src/control`（包、部署、迁移编排、回滚、promote、注册表）、`src/auth`（租户、JWKS、令牌交换、Grant/Consent、有效权力）、`src/infra`（SQL/KV/Blob/Secrets/Queue/Cron 的入口与 DO）、`src/runtime`（`RuntimeAdapter`：Worker Loader、egress） |
 | `@graftweb/rootstock-host` | `packages/host` | Host 后端用：签用户断言、令牌交换客户端、管理 API 客户端（Node / Workers / Deno 通用，只用 WebCrypto 与 fetch） |
 | `@graftweb/rootstock-graft` | `packages/graft` | Graft 集成：Host 侧代理（azp 取自 `ctx.caller`）、App 侧 `backend(app).fetch`、describe 合并 |
 | `@graftweb/rootstock-cli` | `packages/cli` | `rootstock` 命令：`build`（.rootstock 包）、`check`、`dev`、`serve`（生成 workerd 配置并启动）、`deploy` |
@@ -138,7 +138,14 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 ### 8.1 网关
 
 - 路由：`/.well-known/jwks.json` 与 `/v1/*` 先交给 auth（令牌、运营端点、auth 的管理 API），其余管理 API 先经 `auth.admin` 得到租户，再依次交给 control、infra、observe；`/<tenant>/<appId>/<path>` 是 App；`/` 返回 `{"rootstock":1}`（就绪检测）。每个响应带 `Rootstock-Request-Id`，错误一律 `RootstockError` 体。
-- App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按 (租户, App) 限流（isolate 内令牌桶，100/s、突发 200；匿名单独一桶 20/s、突发 40；`E_RATE_LIMITED` + `Retry-After`）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
+- App 请求：查活动部署：从未部署过的 App（包括不存在的租户）`E_NOT_FOUND`，部署过但当前没有活动部署（卸载后）`E_NO_DEPLOYMENT`；剥离入站 `Rootstock-*` 头并写入本请求的 id 后调用 `auth.authenticate`；按调用方、再按 App 限流（见下）；请求体上限 100 MB（按实际字节计数，不只看 `Content-Length`；管理 API 的包上传 10 MB、JSON 体 1 MB 同样计数）。路径段的坏转义按不存在处理。
+- 限流（`src/ratelimit.ts`）：令牌桶，超出时 429 `E_RATE_LIMITED`，`detail.limit` 为桶名、`detail.retryAfter` 与 `Retry-After` 头为秒数。
+  - **总量桶是全局的**：每 App（`app`：所有请求 100/s、突发 200；`anonymous`：无凭据请求 20/s、突发 40）与每租户（`token`：`POST /v1/token` 100/s、突发 200，在断言验签之后计数，别人伪造的断言用不掉租户的额度；`admin`：管理 API 50/s、突发 100，在管理凭据验证之后计数）。桶在 `RateLimitObject`（SQLite DO 类，但只在内存里计数）里，按 `app:<tenant>:<app>` 与 `tenant:<tenant>` 命名；每个 isolate 一次租借 5% 秒速率的令牌（至少 1 个），1 s 内用完或作废，所以多数请求不需要往返。令牌在租借时就从桶里扣除，因此总量不会被超过，作废只会少放行。DO 拒绝后 isolate 在等待期内直接拒绝，不再询问；DO 不可达时退回 isolate 内计数。DO 被驱逐或重启后桶重新装满，最多多放行一个突发。
+  - **调用方桶在 isolate 内**：每 (App, 调用方) 一桶（`caller`：50/s、突发 100），调用方是用户（`user-delegated` 与 `client` 的 userId）、应用身份（`app` 的 appId）或没有用户的 client 的地址；匿名请求按地址（`anonymousCaller`：5/s、突发 10）。Host 管理凭据不算调用方，只受 App 总量约束。先查调用方桶再取总量，被拒的调用方不消耗 App 的总量，所以一个调用方用不完整个 App。调用方数量多、生命周期短，全局计数要每个请求一次往返；它们的作用是在调用方之间公平分配，硬上限是 App 总量。workerd 上平台只有一个 isolate，调用方桶同样精确；Cloudflare 上一个调用方落在 N 个 isolate 时至多得到 N 倍，但仍受 App 总量约束。
+  - **认证失败按地址计数**（`failure`：1/s、突发 20，isolate 内）：任何路径上平台返回 401 都算一次；桶空时该地址的请求在验签之前就被拒绝。
+  - App→App 调用（`env.RS.app()`）按委托后的 principal 计入目标 App 的调用方桶与总量；平台事件（cron、队列）不限流。
+  - 地址只取自 `ROOTSTOCK_CLIENT_IP_HEADER` 指定的请求头（列表取最后一项，即最近的代理加上的那一项；IPv6 按 /64 计）：Cloudflare 上是 `cf-connecting-ip`（wrangler 配置），自部署在反向代理后面设为代理写入的头（如 `x-real-ip`）。没有配置时不按地址计数：匿名请求与没有用户的 client 只受 App 的总量约束，认证失败不计数。
+  - `ROOTSTOCK_RATE_LIMITS`（JSON，`{ "<桶名>": { "rate": n, "burst": n } }`）覆盖默认值；无效时每个请求都以 `E_INTERNAL` 报错，便于发现。
 - App 看到的请求：URL = 网关源 + App 自己的路径（去掉 `/<tenant>/<appId>`）+ 查询串，以给 `pathname` 赋值的方式构造（`//host/x` 之类的路径不能改变 host），最终路径落在 `EVENTS_PATH` 下时 404，把连续的 `/` 合并、`%2F`/`%5F`（不分大小写）解码后落在其下的也 404（App 自己的路由可能做同样的归一化）；去掉 `Authorization`、`Cookie` 与全部入站 `Rootstock-*` 头，加上 `Rootstock-Principal` 与 `Rootstock-Request-Id`。所有 App 共享网关的源，所以 App 的响应不能作用于这个源：删除 `Set-Cookie`（否则一个 App 的 Cookie 会发给所有 App），加 `X-Content-Type-Options: nosniff`，并追加 `Content-Security-Policy: sandbox`（App 返回的文档在不透明源中运行；App 自己的 CSP 只能再收紧）。网关源不应承载任何可信页面。
 
 ### 8.2 控制面
@@ -182,10 +189,10 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - **probe**（`probe/`）：独立的 Worker，逐项检查 §1 的积木并输出 JSON；`npm run probe:dev` 跑在本地 workerd，`npm run probe:deploy` 部署到 Cloudflare。平台能力有疑问时先在这里加一项检查，两端各跑一次。
 - **suite**（`suite/`，`npm run conformance -w packages/conformance`）：同一组 fixture 与断言，目标由环境变量选：缺省启动一个临时数据目录的 workerd（`rootstock serve` 的同一路径）；`CONFORMANCE_URL` + `CONFORMANCE_OPERATOR_KEY` 指向一个已部署的网关（Cloudflare）。每次运行用 operator API 登记一个新租户（Ed25519 密钥、允许匿名 client），管理 API 用 private_key_jwt。
-- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）。
+- **fixture**（`fixtures/`）：不用 SDK 的裸 Worker，直接解析 `Rootstock-Principal` 头、处理 `EVENTS_PATH` 上的事件，只测平台本身。覆盖：handler 与 vars、各类 principal（用户、上限收窄、匿名 client、公开路径、无凭据、伪造令牌、入站 `Rootstock-*` 头剥离）、SQL（迁移、batch 原子性、meta、raw、`E_SQL`）、KV（元数据、list、按 App 隔离、`E_QUOTA`）、Blob（range、head、delimiter、onlyIf）、队列投递与重试、Cron（`CONFORMANCE_SLOW=1`）、egress 放行与 `E_EGRESS_DENIED`、App→App 委托与 chain、应用身份调用、必需 secret 与 `E_SECRET_MISSING`、子请求限额与墙钟超时的 `E_LIMIT_EXCEEDED`（两项都只在远端目标上测，见 §1、§8.4）、SQL 硬配额与超额时的删除、App 总量限流（全局），以及单个调用方先于 App 被限流（调用方桶在 isolate 内，只在 workerd 上测，见 §8.1）。
 - 两端结果不同即为缺陷，或者是 §1 表中已记录的平台差异；后者在测试里按目标跳过并注明。
 - **Cloudflare staging**（`.github/workflows/cloudflare-conformance.yml`，每晚与手动触发）：用仓库 secrets `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID` 把当前提交部署为 `rootstock-staging`，每次运行换一个新的 operator key（`ROOTSTOCK_OPERATOR_KEY` 环境变量交给部署脚本），以 `CONFORMANCE_SLOW=1` 跑远端 suite。suite 把登记的租户 id 追加到 `CONFORMANCE_TENANT_LOG`，最后一步无论成败都按该文件删除这些租户。staging 地址默认是 `https://rootstock-staging.<账户子域>.workers.dev`，可用仓库变量 `ROOTSTOCK_STAGING_URL` 覆盖。
-- **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 80/s 节流以避开网关的每 App 限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：
+- **基准**（`bench/run.ts`，`npm run bench -w packages/conformance`，目标的选法与 suite 相同）：fixture `bench` 每种操作一个端点；客户端在同一台机器上经 HTTP 顺序请求，每个数都包含网关、令牌校验与回环 HTTP；请求按 40/s 节流以避开网关的每调用方限流（§8.1）；先预热 20 次。冷加载 = 新部署（新的 loader 名）后的第一个请求，不含部署本身。量级参考（`BENCH_N=200`，`BENCH_COLD=5`）：
 
   机器：Intel Xeon（4 核，16 GiB，云沙箱虚拟机），Linux 6.18，Node 22.24，workerd 1.20261223.1。
 
@@ -224,7 +231,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 - 私有资源没有裁决时默认授予。未裁决配额的存储资源（sql、kv、blob，不含共享）**合计** 100 MiB（与 Graft 的私有存储一致）：清单申请的配额加起来放得下时各得所请，否则各得均分份额与所请的较小者；所以多声明绑定拿不到更多空间。`PUT /v1/apps/{id}/resources` 可拒绝或为单个资源指定配额（指定后该资源不再占默认份额）。一个清单至多 32 个资源、32 个调度、64 个 secrets、64 个 vars。共享资源（清单 `shared`）只在 grant 含 `infra:<type>:<name>` 时可用：`["r"]` 只读，`["r","w"]` 且清单申请 `rw` 时可写；裁决的 `access: "r"` 可以再收紧。
 - 入口每次调用现查裁决与 grant（isolate 内 5 s 缓存），所以裁决、配额、grant 的变化最多 5 s 生效，不需要重新部署或重新加载。
 - secrets 与 vars 是 env 里的字符串，加载时固定。`envRevision` 在 secrets、裁决、激活或共享资源 grant 变化时改变，runtime 把它放进 loader 名，于是 App 以新 env 重新加载（同样最多约 5 s）。
-- 配额：SQL 在库大小已达配额时拒绝写语句——这是软上限，单条语句（`INSERT … SELECT`、递归 CTE）可以越过配额，之后的写才被拒绝；KV 与 blob 按写入后的总量判断（字节数，blob 流式写入在提交时复核）。超出报 `E_QUOTA`，读不受影响。
+- 配额：SQL 是硬上限：有写语句的 `query`、`exec`、`batch` 在一个事务里执行，执行后库比执行前大且超过配额就回滚并报 `E_QUOTA`——所以单条语句（`INSERT … SELECT`、递归 CTE）也越不过配额；不使库变大的写（`DELETE`、原地 `UPDATE`）在超额时也能执行，App 可以腾出空间（SQLite DO 删除后会收缩文件）。`exec` 因此在有配额时是原子的。KV 与 blob 按写入后的总量判断（字节数，blob 流式写入在提交时复核）。超出报 `E_QUOTA`，读不受影响。
 
 ### 10.3 SQL
 

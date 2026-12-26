@@ -2,7 +2,7 @@
  * A small benchmark of a local workerd: cold load of an app, hot request latency, SQL, KV, 1 MiB
  * blobs and one app-to-app hop. Measured from the client over HTTP on the same machine, so each
  * number includes the gateway, token check and loopback HTTP. Requests are sequential and paced
- * under the gateway's per-app rate limit.
+ * under the gateway's per-caller rate limit.
  *
  *   npm run build && npm run bench -w packages/conformance [-- --json out.json]
  */
@@ -42,8 +42,8 @@ async function time(fn: () => Promise<Response>): Promise<number> {
   return ms;
 }
 
-/** The gateway rate-limits each app (100/s with bursts); requests are paced below that. */
-const PACE_MS = 1000 / 80;
+/** The gateway rate-limits each caller of an app (50/s with bursts); requests are paced below that. */
+const PACE_MS = 1000 / 40;
 
 async function series(name: string, fn: () => Promise<Response>, n = N): Promise<Stats> {
   const samples: number[] = [];

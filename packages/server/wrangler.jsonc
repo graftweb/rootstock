@@ -17,16 +17,20 @@
       { "name": "SQL", "class_name": "SqlObject" },
       { "name": "KV", "class_name": "KvObject" },
       { "name": "APPSTATE", "class_name": "AppStateObject" },
-      { "name": "LOGS", "class_name": "LogObject" }
+      { "name": "LOGS", "class_name": "LogObject" },
+      { "name": "RATELIMIT", "class_name": "RateLimitObject" }
     ]
   },
+  // Classes are only added, each in a new tag; a rename needs a renamed_classes migration.
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["RegistryObject", "AuthObject", "SqlObject", "KvObject", "AppStateObject"] },
-    { "tag": "v2", "new_sqlite_classes": ["LogObject"] }
+    { "tag": "v2", "new_sqlite_classes": ["LogObject"] },
+    { "tag": "v3", "new_sqlite_classes": ["RateLimitObject"] }
   ],
   "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }],
   // Workers on Cloudflare cannot reach private networks, so granted egress may use fetch() directly.
-  "vars": { "ROOTSTOCK_EGRESS": "direct" }
+  // Cloudflare sets cf-connecting-ip to the client's address; clients cannot set it themselves.
+  "vars": { "ROOTSTOCK_EGRESS": "direct", "ROOTSTOCK_CLIENT_IP_HEADER": "cf-connecting-ip" }
   // ROOTSTOCK_URL is passed at deploy time (--var); ROOTSTOCK_KEK and ROOTSTOCK_OPERATOR_KEY are
   // secrets; ROOTSTOCK_ADMIN_KEYS is an optional secret.
 }

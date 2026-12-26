@@ -17,6 +17,8 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 | `ROOTSTOCK_KEK` | 32 random bytes, base64: seals secrets and signing keys at rest. Generated into the data directory on first `serve` if unset |
 | `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Without it the operator API is closed |
 | `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` pairs, comma separated: static admin keys, for development and single-tenant deployments |
+| `ROOTSTOCK_CLIENT_IP_HEADER` | the request header with the client's address, set by whatever is in front of the gateway: `cf-connecting-ip` on Cloudflare (preset), the reverse proxy's header (such as `x-real-ip`) on your own server. Unset, nothing is limited per address |
+| `ROOTSTOCK_RATE_LIMITS` | overrides of the rate limits, JSON: `{ "app": { "rate": 100, "burst": 200 } }`; the names and defaults are in [docs/design](../design/README.md) §8.1 |
 
 On Cloudflare the same variables are the worker's vars and secrets; see `packages/server/wrangler.jsonc`.
 

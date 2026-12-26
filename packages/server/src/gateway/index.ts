@@ -4,6 +4,9 @@
  *   /.well-known/jwks.json, /v1/...      auth first, then the admin API of control and infra
  *   /<tenant>/<appId>/<path>             an app: authenticate, rate limit, forward to its worker
  *
+ * Rate limits (ratelimit.ts): per address for failed authentications, per tenant for the admin API
+ * and token exchange, per caller and per app for apps.
+ *
  * Every response carries Rootstock-Request-Id; every error is a RootstockError body.
  */
 import {
@@ -19,7 +22,7 @@ import { limitBody, safeDecode } from "../http.js";
 import { appRequestUrl } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
-import { ANONYMOUS_RATE, APP_RATE, take } from "./ratelimit.js";
+import { clientAddress, createLimiter, type Limiter } from "../ratelimit.js";
 
 /** Largest request body the gateway forwards to an app. */
 export const MAX_REQUEST_BYTES = 100 << 20;
@@ -65,19 +68,51 @@ function toError(e: unknown): RootstockError {
   return new RootstockError("E_INTERNAL", "internal error", { cause: e instanceof Error ? e.message : String(e) });
 }
 
+/** /v1 paths that are not the admin API: token exchange and the operator API. */
+const NOT_ADMIN = /^\/v1\/(token|tenants(\/.*)?)$/;
+
 async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, requestId: string, served: { app?: Served }): Promise<Response> {
+  const limiter = createLimiter(env);
+  const address = clientAddress(request, env);
+  // An address that keeps failing to authenticate is refused before any signature is checked.
+  limiter.checkFailures(address);
+  try {
+    const res = await dispatch(request, env, ctx, requestId, served, limiter, address);
+    if (res.platform && res.response.status === 401) limiter.failed(address);
+    return res.response;
+  } catch (e) {
+    if (e instanceof RootstockError && e.status === 401) limiter.failed(address);
+    throw e;
+  }
+}
+
+async function dispatch(
+  request: Request,
+  env: PlatformEnv,
+  ctx: ExecutionContext,
+  requestId: string,
+  served: { app?: Served },
+  limiter: Limiter,
+  address: string | undefined,
+): Promise<{ response: Response; platform: boolean }> {
   const url = new URL(request.url);
   const m = compose(env, ctx);
+  const platform = (response: Response) => ({ response, platform: true });
 
   if (url.pathname === "/.well-known/jwks.json" || url.pathname.startsWith("/v1/")) {
+    if (url.pathname.startsWith("/v1/") && !NOT_ADMIN.test(url.pathname)) {
+      // auth.admin verifies a request once; the handlers below get the same answer.
+      const { tenantId } = await m.auth.admin(request);
+      await limiter.admin(tenantId);
+    }
     const own = await m.auth.handle(request, url);
-    if (own) return own;
+    if (own) return platform(own);
     const { tenantId } = await m.auth.admin(request);
     const res = (await m.control.handle(request, url, tenantId)) ?? (await m.infra.handle(request, url, tenantId)) ?? (await m.observe.handle(request, url, tenantId));
-    if (res) return res;
+    if (res) return platform(res);
     throw new RootstockError("E_NOT_FOUND", "no such admin endpoint: " + request.method + " " + url.pathname);
   }
-  if (url.pathname === "/") return Response.json({ rootstock: 1 });
+  if (url.pathname === "/") return platform(Response.json({ rootstock: 1 }));
 
   const parts = /^\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
   if (!parts) throw new RootstockError("E_NOT_FOUND", "gateway paths are /<tenant>/<appId>/<path>");
@@ -103,13 +138,7 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
   inbound.set(REQUEST_ID_HEADER, requestId);
   const principal = await m.auth.authenticate(new Request(request.url, { method: request.method, headers: inbound }), { tenantId, appId, path }, app.manifest);
   log.principal = principal.kind;
-  const limited = take(tenantId + "/" + appId + (principal.kind === "anonymous" ? "/anonymous" : ""), principal.kind === "anonymous" ? ANONYMOUS_RATE : APP_RATE);
-  if (limited) {
-    log.code = "E_RATE_LIMITED";
-    const res = new RootstockError("E_RATE_LIMITED", "too many requests for this app").toResponse(requestId);
-    res.headers.set("Retry-After", String(limited));
-    return res;
-  }
+  await limiter.app(tenantId, appId, principal, address);
 
   // The app sees its own path on the gateway's origin, without credentials or platform headers.
   const headers = new Headers(inbound);
@@ -123,7 +152,7 @@ async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, 
     redirect: "manual",
   });
   const res = await m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId });
-  return appResponse(res);
+  return { response: appResponse(res), platform: false };
 }
 
 /**
