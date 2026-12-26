@@ -62,6 +62,7 @@ const DATA_APP = [
   "export default { async fetch(request, env) {",
   "  const path = new URL(request.url).pathname;",
   "  if (path === '/public/kv') { await env.CACHE.put('k', 'v'); return new Response(await env.CACHE.get('k')); }",
+  "  if (path !== '/public/data') return new Response('ok');",
   "  await env.DB.prepare(\"INSERT INTO hits (at) VALUES (1)\").run();",
   "  await env.CACHE.put('k', 'v');",
   "  return Response.json({ hits: await env.DB.prepare('SELECT count(*) AS n FROM hits').first('n'), kv: await env.CACHE.get('k') });",
