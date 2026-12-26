@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { createAdminClient } from "@graftweb/rootstock-host";
+import { createAdminClient, createOperatorClient, generateSigningKey, signAdminJwt } from "@graftweb/rootstock-host";
 import { importData, runData } from "../src/data.js";
 import { deploy } from "../src/deploy.js";
 import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
@@ -98,7 +98,10 @@ describe.skipIf(!built)("export and import with workerd", () => {
     const url = "http://127.0.0.1:" + port;
     run = await superviseWorkerd({ port, host: "127.0.0.1", dataDir: join(dir, "data"), url, adminKeys: "t1:key1", quiet: true, watchdog: false });
     const admin = createAdminClient({ url, tenantId: "t1", apiKey: "key1" });
-    const call = (id: string, path: string) => fetch(url + "/t1/" + id + path, { headers: { authorization: "Bearer key1" } });
+    // The host calls its apps with admin JWTs (a static admin key opens /v1 only).
+    const { key, publicJwk } = await generateSigningKey("EdDSA");
+    await createOperatorClient({ url, operatorKey: run.operatorKey }).putTenant("t1", { issuer: "https://host.test/t1", jwks: { keys: [publicJwk] } });
+    const call = async (id: string, path: string) => fetch(url + "/t1/" + id + path, { headers: { authorization: "Bearer " + (await signAdminJwt(key, { tenantId: "t1", url })) } });
     const read = async (id: string) => {
       const res = await call(id, "/");
       expect(res.status, await res.clone().text()).toBe(200);
