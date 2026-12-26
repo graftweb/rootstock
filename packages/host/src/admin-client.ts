@@ -28,7 +28,7 @@ import { errorFrom, seg, trimUrl } from "./http.js";
 import type { SigningKey } from "./keys.js";
 
 /** GET /v1/apps/{appId}/logs parameters. */
-export interface LogQuery {
+export type LogQuery = {
   /** At most this many entries (1–1000, default 100). */
   limit?: number;
   /** Entries after this id (a page's cursor): the next ones, for following the log. */
@@ -37,7 +37,7 @@ export interface LogQuery {
   before?: string;
   type?: LogEntryType;
   requestId?: string;
-}
+};
 
 type Credentials = { key: SigningKey; apiKey?: undefined } | { apiKey: string; key?: undefined };
 
