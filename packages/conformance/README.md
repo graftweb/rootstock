@@ -16,7 +16,11 @@ CONFORMANCE_OPERATOR_KEY=<ROOTSTOCK_OPERATOR_KEY> \
 npm run conformance -w packages/conformance
 ```
 
-`CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_VERBOSE=1` shows workerd's output. Node's `fetch` ignores proxy variables: behind a proxy, run remote targets with `NODE_USE_ENV_PROXY=1` and `https_proxy` set.
+`CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_TENANT_LOG=<file>` appends the id of every tenant a run registers, for cleaning up after a run that did not finish; `CONFORMANCE_VERBOSE=1` shows workerd's output. Node's `fetch` ignores proxy variables: behind a proxy, run remote targets with `NODE_USE_ENV_PROXY=1` and `https_proxy` set.
+
+### Cloudflare staging
+
+`.github/workflows/cloudflare-conformance.yml` runs nightly and by hand: it deploys the current commit as the `rootstock-staging` worker (its own Durable Objects and R2 bucket `rootstock-staging-blobs`) with the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, sets a fresh operator key, runs the suite with `CONFORMANCE_SLOW=1` and deletes the tenants it registered, also when the run fails. The URL is `https://rootstock-staging.<account subdomain>.workers.dev` unless the repository variable `ROOTSTOCK_STAGING_URL` says otherwise. The token needs Workers Scripts and R2 edit permissions.
 
 ## Benchmark
 

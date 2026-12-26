@@ -1,6 +1,6 @@
 # Making a release
 
-For maintainers. Nothing is published yet: 0.1.0, the first release, waits for a maintainer's decision.
+For maintainers. 0.1.0 was published from a maintainer's machine (below); every later release goes through the workflows.
 
 ## Versions
 
@@ -51,7 +51,14 @@ After the first release, every version goes through the workflows: a tag makes t
 
 `workflow_dispatch` of `release.yml` (version) builds and checks the same without a GitHub release; the assets are a workflow artifact.
 
+## Upgrading on Cloudflare
+
+- **Durable Object classes are only added.** A class name is the identity of its storage on Cloudflare. Never rename or remove a class by editing `wrangler.jsonc` in place: append a migration with the next tag (`renamed_classes` for a rename, `new_sqlite_classes` for a new class), change `DURABLE_OBJECT_CLASSES` in `packages/server/src/env.ts` with it, and append the migration to `DEPLOYED_MIGRATIONS` in `packages/conformance/test/wrangler-config.test.ts`. Deployed migrations never change; the test fails when one does.
+- **Dry run and compare.** `deploy-cloudflare.mjs` validates with `wrangler deploy --dry-run` before uploading, then prints the live version and the one it deploys (version message `rootstock <git describe>`). Run it with `--dry-run` first on a release, and check that the live version is the one you expect to replace.
+- **Staging first.** `.github/workflows/cloudflare-conformance.yml` (nightly, or run it by hand on the release commit) deploys to `rootstock-staging` and runs the conformance suite there, slow checks included. A release with a new migration is deployed to production only after it passed there: `wrangler rollback` restores code, not Durable Object migrations or data.
+- **Keep `ROOTSTOCK_URL`.** It is the token issuer; changing it invalidates every token issued so far.
+
 ## After a release
 
 - Raise `@graftweb/rootstock*` in the projects that use them (`examples/` is a workspace and needs nothing).
-- A deployment on Cloudflare updates with `npm run deploy:cloudflare -w packages/server` from the tag; a self-hosted one by upgrading `@graftweb/rootstock-cli` and `@graftweb/rootstock-server` and restarting `rootstock serve`.
+- A deployment on Cloudflare updates with `npm run deploy:cloudflare -w packages/server` from the tag (see Upgrading on Cloudflare); a self-hosted one by upgrading `@graftweb/rootstock-cli` and `@graftweb/rootstock-server` and restarting `rootstock serve`.

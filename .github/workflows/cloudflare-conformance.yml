@@ -1,0 +1,96 @@
+name: Cloudflare conformance
+# Deploys the platform worker to the rootstock-staging worker of the Cloudflare account in the repository secrets
+# (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID) and runs the conformance suite against it, slow checks included.
+# Every run sets a fresh operator key; the suite's tenants are deleted afterwards, also when the run fails.
+# The staging worker has its own R2 bucket and Durable Objects: nothing is shared with other deployments.
+on:
+  schedule:
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+    inputs:
+      slow:
+        description: "Include the slow checks (cron)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-staging
+  cancel-in-progress: false
+
+env:
+  STAGING_NAME: rootstock-staging
+  STAGING_BUCKET: rootstock-staging-blobs
+
+jobs:
+  conformance:
+    if: github.repository == 'graftweb/rootstock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # git describe in the version message needs the tags.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+
+      - name: Staging URL and operator key
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_URL: ${{ vars.ROOTSTOCK_STAGING_URL }}
+        run: |
+          if [ -z "$STAGING_URL" ]; then
+            subdomain=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -er .result.subdomain)
+            STAGING_URL="https://$STAGING_NAME.$subdomain.workers.dev"
+          fi
+          key="rso_$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n')"
+          echo "::add-mask::$key"
+          echo "STAGING_URL=$STAGING_URL" >> "$GITHUB_ENV"
+          echo "OPERATOR_KEY=$key" >> "$GITHUB_ENV"
+          echo "TENANT_LOG=$RUNNER_TEMP/conformance-tenants" >> "$GITHUB_ENV"
+          echo "Staging: $STAGING_URL"
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          ROOTSTOCK_OPERATOR_KEY="$OPERATOR_KEY" node packages/server/scripts/deploy-cloudflare.mjs --no-build \
+            --url "$STAGING_URL" --name "$STAGING_NAME" --bucket "$STAGING_BUCKET"
+          # The generated KEK (first deploy only) stays with the worker; staging data is disposable.
+          rm -rf .rootstock
+          # Wait until the new version answers with the new operator key (404 for an unknown tenant, not 401).
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OPERATOR_KEY" "$STAGING_URL/v1/tenants/conformance-probe-none")
+            [ "$code" = 404 ] && exit 0
+            sleep 2
+          done
+          echo "the staging worker does not accept the new operator key (last status $code)"; exit 1
+
+      - name: Conformance
+        env:
+          CONFORMANCE_URL: ${{ env.STAGING_URL }}
+          CONFORMANCE_OPERATOR_KEY: ${{ env.OPERATOR_KEY }}
+          CONFORMANCE_TENANT_LOG: ${{ env.TENANT_LOG }}
+          CONFORMANCE_SLOW: ${{ (github.event_name == 'schedule' || inputs.slow) && '1' || '' }}
+        run: npm run conformance
+
+      - name: Delete test tenants
+        if: always() && env.OPERATOR_KEY != ''
+        run: |
+          [ -f "$TENANT_LOG" ] || exit 0
+          while read -r tenant; do
+            [ -n "$tenant" ] || continue
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $OPERATOR_KEY" "$STAGING_URL/v1/tenants/$tenant")
+            echo "$tenant: $code"
+          done < "$TENANT_LOG"
