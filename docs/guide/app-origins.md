@@ -58,7 +58,7 @@ Workers custom domains have no wildcards, so app origins use a route:
 
 1. A zone whose apex or subdomain is the app origins' domain, for example the zone `rsapps.example`. Universal SSL covers `*.rsapps.example` (one level below the zone apex). A deeper domain such as `*.apps.example.com` needs an Advanced Certificate.
 2. A proxied wildcard DNS record: `*` (or `*.apps`), type `AAAA`, content `100::`, proxy on.
-3. Deploy with `--app-origin "https://{key}.rsapps.example"`. The script adds the route `*.rsapps.example/*` and sets `ROOTSTOCK_APP_ORIGIN`.
+3. Deploy with `--app-origin "https://{key}.rsapps.example"`. The script adds the route `*.rsapps.example/*` in the zone of that name and sets `ROOTSTOCK_APP_ORIGIN`; for a subdomain such as `apps.example.com`, also pass `--zone example.com`.
 
 When the app origins' domain is not a zone of the account, or the plan cannot cover it with a certificate, **Cloudflare for SaaS** works too: a wildcard custom hostname `*.<domain>` with the worker's route as its fallback origin. There is still one template, so there is one app origins domain per deployment.
 
