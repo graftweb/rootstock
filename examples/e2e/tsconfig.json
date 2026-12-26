@@ -12,6 +12,8 @@
   },
   "include": [
     ".",
-    "../playwright.config.ts"
+    "../playwright.config.ts",
+    "../online",
+    "../playwright.online.config.ts"
   ]
 }

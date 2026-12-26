@@ -7,7 +7,8 @@
     "dev": "rootstock dev notes",
     "host": "node server.mjs",
     "check": "rootstock check notes",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:online": "playwright test -c playwright.online.config.ts"
   },
   "dependencies": {
     "@graftweb/app": "^0.2.0",
