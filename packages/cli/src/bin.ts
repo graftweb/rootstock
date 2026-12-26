@@ -59,6 +59,8 @@ ${DATA_USAGE}
       --host <addr>         Default 127.0.0.1
       --data <dir>          Default .rootstock/data
       --url <url>           Public URL (default http://localhost:<port>)
+      --workers <n>         Worker processes (gateway, apps) on ports port … port+n-1 (default 1)
+      --single-process      One workerd process, not control + sql + workers
       --app-origin <tmpl>   Also serve each app on its own origin, such as "http://{key}.localhost:8787"
                             (env ROOTSTOCK_APP_ORIGIN); also for dev
       --watchdog-interval <s>  Probe every s seconds (default 5); also for dev
@@ -80,6 +82,7 @@ ${DATA_USAGE}
       --scope <scopes>      The user's ceiling, default *
       --data <dir>          Default <dir>/.rootstock/dev
       --reset               Delete the local data first (databases, KV, blobs; keys are kept)
+      --split               Split into processes as serve does (also with --workers)
   help                    This text
 
 Every command accepts --json for machine-readable output.`;

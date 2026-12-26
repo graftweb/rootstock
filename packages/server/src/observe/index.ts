@@ -16,6 +16,7 @@
 import { METRICS, RootstockError, isAppId, type LogEntryType } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { safeDecode } from "../http.js";
+import { objectStub } from "../objects.js";
 import { add, countEntries, DAY_MS, isEmpty, parseStep, type Counters } from "./meter.js";
 import { MAX_PAGE, MAX_POINTS, type LogObject, type LogQuery, type NewLogEntry } from "./object.js";
 import { handleAlerts } from "./webhook.js";
@@ -45,8 +46,7 @@ export function logObjectName(tenantId: string, appId: string): string {
 }
 
 export function logObject(env: PlatformEnv, tenantId: string, appId: string): DurableObjectStub<LogObject> {
-  const ns = env.LOGS as unknown as DurableObjectNamespace<LogObject>;
-  return ns.get(ns.idFromName(logObjectName(tenantId, appId)));
+  return objectStub<LogObject>(env, "LOGS", logObjectName(tenantId, appId));
 }
 
 // Isolate state: entries and counters waiting for their flush, by app.

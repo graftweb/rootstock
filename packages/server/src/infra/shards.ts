@@ -3,6 +3,7 @@ import type { PlatformEnv } from "../env.js";
 import { contentStore } from "./content.js";
 import { BLOB_LIMITS, clampLimit, conditionHolds, decodeCursor, encodeCursor, KV_LIMITS, type BlobRecord, type BlobScanItem, type KvEntry, type KvObject, type KvScanItem } from "./kv.js";
 import { checkKey } from "./names.js";
+import { kvObject } from "./objects.js";
 import { unwrap } from "./result.js";
 
 /*
@@ -94,23 +95,19 @@ function cacheSet(key: string, entry: KvEntry | null, expiration: number | null 
 export type NamespaceType = "kv" | "blob";
 
 export class Namespace {
-  private readonly ns: DurableObjectNamespace<KvObject>;
-
   constructor(
     private readonly env: PlatformEnv,
     readonly type: NamespaceType,
     /** The namespace's own name (names.ts), also the base's. */
     readonly name: string,
-  ) {
-    this.ns = env.KV as unknown as DurableObjectNamespace<KvObject>;
-  }
+  ) {}
 
   base(): DurableObjectStub<KvObject> {
-    return this.ns.get(this.ns.idFromName(this.name));
+    return kvObject(this.env, this.name);
   }
 
   shard(i: number): DurableObjectStub<KvObject> {
-    return this.ns.get(this.ns.idFromName(shardName(this.name, i)));
+    return kvObject(this.env, shardName(this.name, i));
   }
 
   /** Whether the base still holds rows from before the split. */

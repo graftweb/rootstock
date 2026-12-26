@@ -16,6 +16,7 @@ import {
 } from "@graftweb/rootstock-protocol";
 import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { objectStub } from "../objects.js";
 import type { AdminIdentity, Auth, AuthDeps, InfraGrant, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
 import { handleApi } from "./api.js";
@@ -74,7 +75,7 @@ function watchWrites(backend: AuthBackend, written: (tenantId: string) => void):
 /** The AuthObject stubs of env.AUTH, as an AuthBackend. */
 export function durableBackend(env: PlatformEnv): AuthBackend {
   const stub = (name: string): RemoteAuthState => {
-    const s = env.AUTH.get(env.AUTH.idFromName(name)) as unknown as { run(method: string, args: unknown[]): Promise<unknown> };
+    const s = objectStub(env, "AUTH", name) as unknown as { run(method: string, args: unknown[]): Promise<unknown> };
     return new Proxy({} as RemoteAuthState, { get: (_t, method: string) => (...args: unknown[]) => s.run(method, args) });
   };
   return { tenant: (id) => stub(id), platform: () => stub(PLATFORM_OBJECT) };

@@ -38,6 +38,7 @@ import {
   type UserPurgeResult,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { objectStub } from "../objects.js";
 import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { CanaryEnd, PackageChunk, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
@@ -106,7 +107,7 @@ export function purgeTime(env: Pick<PlatformEnv, "ROOTSTOCK_RETENTION_DAYS">, no
 }
 
 export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformControl {
-  const registry = (tenantId: string): Registry => env.REGISTRY.get(env.REGISTRY.idFromName(tenantId)) as unknown as Registry;
+  const registry = (tenantId: string): Registry => objectStub(env, "REGISTRY", tenantId) as unknown as Registry;
   let policy: BreakerPolicy | undefined;
   const breaker = () => {
     if (!policy) {

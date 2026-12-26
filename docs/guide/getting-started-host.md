@@ -11,6 +11,8 @@ npm install @graftweb/rootstock-cli @graftweb/rootstock-server workerd
 npx rootstock serve --port 8787 --data ./rootstock-data
 ```
 
+`serve` runs the platform as several `workerd` processes (control, SQL and `--workers N` gateway processes on consecutive ports), so that an app that hangs one of them does not hold up the others; `--single-process` runs one. See the [CLI README](../../packages/cli/README.md#processes).
+
 | Variable | |
 |---|---|
 | `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens, so changing it invalidates every token issued so far |

@@ -1,9 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
 import { type PlatformEvent, type PlatformEventOutcome, type ResourceDecision, type ScheduleInfo, type SecretInfo } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, EVENTS_ENTRYPOINT, OFFLINE_CODES, type Events } from "../internal.js";
+import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, OFFLINE_CODES } from "../internal.js";
 import { nextRun, parseCron } from "./cron.js";
 import type { SealedSecret } from "./crypto.js";
+import { deliverEvent } from "./delivery.js";
 import { queueObject } from "./objects.js";
 import { queueSettings, type QueueRows, type QueueSettings } from "./queue.js";
 import { capture, unwrap, type Result } from "./result.js";
@@ -380,21 +381,7 @@ export class AppStateObject extends DurableObject<PlatformEnv> {
   private async deliver(event: PlatformEvent): Promise<PlatformEventOutcome> {
     const who = this.identity();
     if (!who) return { status: 0, error: "the app state has no identity yet" };
-    const events = (this.ctx.exports as unknown as Record<string, Events>)[EVENTS_ENTRYPOINT];
-    if (!events) return { status: 0, error: "the runtime has no events entrypoint" };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        events.deliver(who.tenantId, who.appId, event),
-        new Promise<PlatformEventOutcome>((resolve) => {
-          timer = setTimeout(() => resolve({ status: 0, error: "timeout" }), DELIVERY_TIMEOUT_MS);
-        }),
-      ]);
-    } catch (error) {
-      return { status: 0, error: error instanceof Error ? error.message : String(error) };
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
+    return deliverEvent(this.env, this.ctx, who.tenantId, who.appId, event, DELIVERY_TIMEOUT_MS);
   }
 
   private async scheduleAlarm(): Promise<void> {

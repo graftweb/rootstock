@@ -174,9 +174,12 @@ describe("sql", () => {
     const bytes = (await t.admin.usage(MAIN)).resources.DB!.bytes!;
     await t.grantAll(MAIN, { resources: [{ binding: "DB", quota: bytes + 16 * 1024 }] });
     try {
-      // Decisions reach other isolates within 5 s.
+      // Decisions reach other isolates within 5 s; one that has not seen it yet fills the table, so free it each time.
       const r = await eventually(
-        async () => (await (await t.call(MAIN, "/sql/fill")).json()) as { outcome: Outcome; rows: number },
+        async () => {
+          await (await t.call(MAIN, "/sql/free")).text();
+          return (await (await t.call(MAIN, "/sql/fill")).json()) as { outcome: Outcome; rows: number };
+        },
         (v) => !v.outcome.ok,
         15_000,
       );
@@ -542,8 +545,9 @@ describe("rate limits", () => {
   }, 120_000);
 
   // Per-caller buckets are per isolate (docs/design §8.1): exact on workerd's single isolate, so
-  // only there is one caller's flood certain to meet its own limit before the app's.
-  it.runIf(!remote)("limits one caller of an app before the app, so that other callers get through", async () => {
+  // only there is one caller's flood certain to meet its own limit before the app's (not with
+  // CONFORMANCE_TOPOLOGY=split, whose two worker processes each count a caller).
+  it.runIf(!remote && process.env.CONFORMANCE_TOPOLOGY !== "split")("limits one caller of an app before the app, so that other callers get through", async () => {
     const limited = await flood(["flood"], 150);
     expect(limited.length).toBeGreaterThan(0);
     expect(limited[0]).toEqual({ limit: "caller", retryAfter: expect.stringMatching(/^\d+$/) });

@@ -14,6 +14,7 @@ export { EgressEntrypoint, EventsEntrypoint, PlatformEntrypoint } from "./runtim
 export { SqlObject, KvObject, AppStateObject, QueueObject, SqlBinding, KvBinding, BlobBinding, QueueBinding } from "./infra/index.js";
 export { createInfra, checkManifestInfra } from "./infra/index.js";
 export { LogObject } from "./observe/index.js";
+export { StateEntrypoint } from "./state.js";
 
 export default {
   fetch: gatewayFetch,
