@@ -4,6 +4,7 @@ import { ADMIN_OPTIONS, adminTarget } from "./admin.js";
 import { build } from "./build.js";
 import { check } from "./check.js";
 import { deploy } from "./deploy.js";
+import { LOGS_USAGE, runLogs } from "./logs.js";
 import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
 import { CliError, formatIssues, type Issue } from "./report.js";
 
@@ -28,6 +29,7 @@ Commands:
       --expect <id|none>    Deploy only if this deployment is still active
       --entry <file>
 ${MANAGE_USAGE}
+${LOGS_USAGE}
   serve                   Run Rootstock on workerd with a data directory
       --port <n>            Default 8787
       --host <addr>         Default 127.0.0.1
@@ -65,6 +67,7 @@ async function main(argv: string[]): Promise<number> {
     return runServer(cmd, rest);
   }
   if ((MANAGE_COMMANDS as readonly string[]).includes(cmd)) return runManage(cmd as ManageCommand, rest);
+  if (cmd === "logs") return runLogs(rest);
   const { values: v, positionals } = parseArgs({
     args: rest,
     allowPositionals: true,

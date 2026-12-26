@@ -176,6 +176,8 @@ curl -X POST localhost:8788/apps/com.example.notes/notes -H 'content-type: appli
 curl localhost:8788/apps/com.example.notes/notes -H 'x-dev-user: someone-else'
 ```
 
+The terminal shows the app's log as it happens: each request with its status and time, each event, and whatever the worker prints with `console.*` or throws. Against a deployed Rootstock, `rootstock logs --follow` shows the same.
+
 `POST localhost:8788/token` with `{ "app": "com.example.notes", "azp": "com.example.notes", "sub": "u1" }` returns a token, for a host page under development.
 
 Rootstock refuses a deployment whose already-applied migration was edited (`E_MIGRATION_CHANGED`), in development too. Add a new migration instead, or, when the local data does not matter, restart with `rootstock dev notes --reset`: it deletes the local databases, KV and blobs before starting, and applies every migration from scratch.
