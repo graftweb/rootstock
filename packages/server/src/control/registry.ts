@@ -81,6 +81,8 @@ export interface BeginDeployment {
   schemaVersion: number;
   /** When set (null: no active deployment), begin fails with E_CONFLICT unless the active one is this. */
   expectedActive?: string | null;
+  /** A restore: the deployment whose prior state it brings back. */
+  restoredBefore?: string;
 }
 
 export interface StrikeInput {
@@ -152,12 +154,23 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS lifecycle (app_id TEXT PRIMARY KEY, purge_at INTEGER, purging_since INTEGER, purged_at INTEGER);
+      CREATE TABLE IF NOT EXISTS bookmarks (deployment_id TEXT NOT NULL, type TEXT NOT NULL, binding TEXT NOT NULL, shard INTEGER NOT NULL, bookmark TEXT NOT NULL,
+        PRIMARY KEY (deployment_id, type, binding, shard));
     `);
     // Columns added after the table first shipped.
     const columns = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(deployments)").toArray().map((c) => c.name));
     for (const [name, type] of [["migrated_at", "INTEGER"], ["check_result", "TEXT"], ["canary", "TEXT"]] as const) {
       if (!columns.has(name)) this.sql.exec(`ALTER TABLE deployments ADD COLUMN ${name} ${type}`);
     }
+    this.addColumn("deployments", "restored_before", "TEXT");
+    this.addColumn("lifecycle", "restored_at", "INTEGER");
+    this.addColumn("lifecycle", "restored_version", "INTEGER");
+  }
+
+  /** Columns added after a table was first created. */
+  private addColumn(table: string, column: string, type: string): void {
+    const has = this.sql.exec<Row>(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length > 0;
+    if (!has) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
 
   // ---- usage alerts (observe/webhook.ts) ----
@@ -286,17 +299,20 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
 
   /**
    * The highest schema version of any deployment of the app that was migrated (even if it failed
-   * its check or canary afterwards) or became active since its data was last purged.
+   * its check or canary afterwards) or became active, since its data was last purged or restored
+   * (and before `until`): what its databases are at, since migrations only move forward.
    */
-  schemaHighWater(appId: string): number {
+  schemaHighWater(appId: string, until = Number.MAX_SAFE_INTEGER): number {
+    const l = this.sql.exec<Row>("SELECT purged_at, restored_at, restored_version FROM lifecycle WHERE app_id = ?", appId).toArray()[0];
+    const purged = (l?.purged_at as number | null | undefined) ?? 0;
+    const restored = (l?.restored_at as number | null | undefined) ?? 0;
+    const reset = Math.max(purged, restored);
+    const base = restored > purged ? ((l?.restored_version as number | null | undefined) ?? 0) : 0;
+    const at = "max(coalesce(activated_at, 0), coalesce(migrated_at, 0))";
     const row = this.sql
-      .exec<Row>(
-        "SELECT MAX(schema_version) AS v FROM deployments WHERE app_id = ? AND (activated_at IS NOT NULL OR migrated_at IS NOT NULL) AND max(coalesce(activated_at, 0), coalesce(migrated_at, 0)) > coalesce((SELECT purged_at FROM lifecycle WHERE app_id = ?), 0)",
-        appId,
-        appId,
-      )
+      .exec<Row>(`SELECT MAX(schema_version) AS v FROM deployments WHERE app_id = ? AND (activated_at IS NOT NULL OR migrated_at IS NOT NULL) AND ${at} >= ? AND ${at} < ?`, appId, reset, until)
       .toArray()[0];
-    return (row?.v as number | null) ?? 0;
+    return Math.max(base, (row?.v as number | null) ?? 0);
   }
 
   /**
@@ -322,8 +338,8 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       }
       const id = deploymentId(now);
       this.sql.exec(
-        "INSERT INTO deployments (id, app_id, digest, version, schema_version, status, created_at, expected_active) VALUES (?, ?, ?, ?, ?, 'migrating', ?, ?)",
-        id, input.appId, input.digest, input.version, input.schemaVersion, now, active,
+        "INSERT INTO deployments (id, app_id, digest, version, schema_version, status, created_at, expected_active, restored_before) VALUES (?, ?, ?, ?, ?, 'migrating', ?, ?, ?)",
+        id, input.appId, input.digest, input.version, input.schemaVersion, now, active, input.restoredBefore ?? null,
       );
       this.sql.exec("INSERT INTO apps (app_id, active, created_at) VALUES (?, NULL, ?) ON CONFLICT (app_id) DO NOTHING", input.appId, now);
       return ok(this.deployment(input.appId, id)!);
@@ -333,6 +349,45 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   /** The migrations ran: the database is at the deployment's schema from now on, whatever happens next. */
   migrated(appId: string, id: string): void {
     this.sql.exec("UPDATE deployments SET status = 'checking', migrated_at = ? WHERE app_id = ? AND id = ? AND status = 'migrating'", Date.now(), appId, id);
+  }
+
+  /** The active deployment before this one began (null: none). */
+  previous(appId: string, id: string): Deployment | null {
+    const before = this.sql.exec<Row>("SELECT expected_active FROM deployments WHERE app_id = ? AND id = ?", appId, id).toArray()[0]?.expected_active as string | null | undefined;
+    return before ? this.deployment(appId, before) : null;
+  }
+
+  /** The manifest of a stored package. */
+  manifest(digest: string): RootstockManifest | null {
+    return this.hasPackage(digest)?.manifest ?? null;
+  }
+
+  // ---- point-in-time restore ----
+
+  /** shard: a KV namespace's shard; -1 stands for its base, and for SQL. */
+  setBookmarks(id: string, points: { type: string; binding: string; shard?: number; bookmark: string }[]): void {
+    this.ctx.storage.transactionSync(() => {
+      for (const p of points) this.sql.exec("INSERT OR REPLACE INTO bookmarks VALUES (?, ?, ?, ?, ?)", id, p.type, p.binding, p.shard ?? -1, p.bookmark);
+    });
+  }
+
+  /** The bookmarks taken when a deployment began, before its migrations. */
+  bookmarks(id: string): { type: "sql" | "kv"; binding: string; shard?: number; bookmark: string }[] {
+    return this.sql
+      .exec<Row>("SELECT type, binding, shard, bookmark FROM bookmarks WHERE deployment_id = ? ORDER BY type, binding, shard", id)
+      .toArray()
+      .map((r) => ({ type: r.type as "sql" | "kv", binding: r.binding as string, ...((r.shard as number) >= 0 ? { shard: r.shard as number } : {}), bookmark: r.bookmark as string }));
+  }
+
+  /** The app's databases were restored to the moment `time`: their schema is what it was then. */
+  markRestored(appId: string, time: number): void {
+    const version = this.schemaHighWater(appId, time);
+    this.sql.exec(
+      "INSERT INTO lifecycle (app_id, restored_at, restored_version) VALUES (?, ?, ?) ON CONFLICT (app_id) DO UPDATE SET restored_at = excluded.restored_at, restored_version = excluded.restored_version",
+      appId,
+      Date.now(),
+      version,
+    );
   }
 
   /** Switch the active pointer to a migrated deployment: a compare-and-swap against the pointer seen at begin. */
@@ -560,7 +615,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   }
 
   /** Every own resource the manifests of the app's deployments declared. */
-  private ownResources(appId: string): OwnResource[] {
+  ownResources(appId: string): OwnResource[] {
     const seen = new Map<string, OwnResource>();
     for (const row of this.sql.exec<Row>("SELECT DISTINCT p.manifest FROM deployments d JOIN packages p ON p.digest = d.digest WHERE d.app_id = ?", appId)) {
       const manifest = JSON.parse(row.manifest as string) as RootstockManifest;
@@ -778,6 +833,7 @@ function toDeployment(row: Row): Deployment {
   if (row.error != null) d.error = JSON.parse(row.error as string) as NonNullable<Deployment["error"]>;
   if (row.check_result != null) d.check = JSON.parse(row.check_result as string) as DeploymentCheck;
   if (row.canary != null) d.canary = JSON.parse(row.canary as string) as CanaryState;
+  if (row.restored_before != null) d.restoredBefore = row.restored_before as string;
   return d;
 }
 

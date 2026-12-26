@@ -21,6 +21,7 @@ import type {
   QueueInfo,
   ResourceDecision,
   ResourceState,
+  RestoreRequest,
   StrikeRequest,
   RollbackRequest,
   ScheduleInfo,
@@ -130,6 +131,8 @@ export function createAdminClient(options: AdminClientOptions) {
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
     deployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
     rollback: (appId: string, request: RollbackRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/rollback", json: request })),
+    /** Bring SQL and KV back to before a deployment and redeploy the code active then (Cloudflare; E_UNSUPPORTED on workerd). */
+    restore: (appId: string, request: RestoreRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/restore", json: request })),
     promote: (draftId: string) => json<Deployment>(call({ method: "POST", path: app(draftId) + "/promote" })),
     /** End the running canary now: promote it (it becomes the active deployment) or abort it. */
     canary: (appId: string, action: CanaryRequest["action"]) => json<Deployment>(call({ method: "POST", path: app(appId) + "/canary", json: { action } satisfies CanaryRequest })),

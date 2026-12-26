@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
 import { appOrigin, appUrl, parseAppOriginTemplate, type Permission } from "@graftweb/rootstock-protocol";
+import { scheduleBackups } from "./backup.js";
 import { readManifest } from "./build.js";
 import { admin, adminClient } from "./admin.js";
 import { deploy } from "./deploy.js";
@@ -386,6 +387,9 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       reset: { type: "boolean", default: false },
       "app-origin": { type: "string" },
       "retention-days": { type: "string" },
+      "backup-dir": { type: "string" },
+      "backup-every": { type: "string", default: "24" },
+      "backup-keep": { type: "string", default: "7" },
     },
   });
   const origins = v["app-origin"] ?? process.env.ROOTSTOCK_APP_ORIGIN;
@@ -414,12 +418,24 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const dir = resolve(positionals[0] ?? ".");
   const dataDir = resolve(v.data ?? (cmd === "dev" ? join(dir, ".rootstock", "dev") : ".rootstock/data"));
   const url = v.url ?? process.env.ROOTSTOCK_URL ?? "http://localhost:" + port;
+  const backups = v["backup-dir"]
+    ? scheduleBackups({
+        dataDir,
+        dir: resolve(v["backup-dir"]),
+        everyMs: seconds("backup-every", v["backup-every"]) * 3_600_000,
+        keep: Math.ceil(seconds("backup-keep", v["backup-keep"])),
+      })
+    : undefined;
   if (cmd === "serve") {
     const adminKeys = process.env.ROOTSTOCK_ADMIN_KEYS;
     const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
-    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)"));
-    process.once("SIGINT", () => void run.stop());
-    process.once("SIGTERM", () => void run.stop());
+    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)") + (backups ? "  backups " + v["backup-dir"] : ""));
+    const stop = () => {
+      backups?.stop();
+      void run.stop();
+    };
+    process.once("SIGINT", stop);
+    process.once("SIGTERM", stop);
     return run.done;
   }
 
@@ -438,6 +454,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const onLine = (line: string) => console.log(formatLogLine(line, appId));
   const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine, ...(origins ? { appOrigin: origins } : {}), ...(retentionDays !== undefined ? { retentionDays } : {}) });
   const stop = () => {
+    backups?.stop();
     void run.stop().then(() => process.exit(0));
   };
   process.once("SIGINT", stop);

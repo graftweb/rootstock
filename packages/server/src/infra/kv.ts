@@ -5,6 +5,7 @@ import { contentId, contentStore, newContentRef } from "./content.js";
 import { byteLength, checkKey } from "./names.js";
 import { capture, unwrap, type Result } from "./result.js";
 import { shardName, shardOf } from "./shards.js";
+import { bookmark, restore } from "./pitr.js";
 
 /*
  * KvObject: the storage of a KV namespace or of a blob store's metadata; an instance only ever
@@ -100,6 +101,14 @@ export class KvObject extends DurableObject<PlatformEnv> {
 
   /** Moves of rows from the base to the shards run one at a time (release and the alarm). */
   private moving: Promise<unknown> = Promise.resolve();
+  /** A point-in-time bookmark: now, or at a past time (pitr.ts). Only KV instances are restored. */
+  bookmark(at?: number): Promise<Result<string>> {
+    return bookmark(this.ctx.storage, at);
+  }
+
+  restore(to: string): Promise<Result<void>> {
+    return restore(this.ctx, to);
+  }
 
   /**
    * Delete every entry, blob and reservation. Blob contents are deleted from BLOBS by the alarm,

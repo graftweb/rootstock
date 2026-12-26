@@ -1,0 +1,23 @@
+{
+  "rootstock": 1,
+  "id": "conformance.restore",
+  "version": "1.0.0",
+  "compatibilityDate": "2026-12-01",
+  "resources": {
+    "DB": {
+      "type": "sql"
+    },
+    "CACHE": {
+      "type": "kv"
+    }
+  },
+  "auth": {
+    "scopes": {
+      "items.write": {
+        "principals": [
+          "user"
+        ]
+      }
+    }
+  }
+}

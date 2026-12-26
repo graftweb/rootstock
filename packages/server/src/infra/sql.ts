@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { bookmark, restore } from "./pitr.js";
 import { capture, type Result } from "./result.js";
 import { checkSingle, checkSql, executable, type Statement } from "./sql-guard.js";
 
@@ -181,6 +182,16 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       }
       return { schemaVersion: applied.size + pending.length, applied: pending.map((p) => p.migration.name), dryRun: Boolean(options.dryRun) };
     });
+  }
+
+  /** A point-in-time bookmark: now, or at a past time (pitr.ts). */
+  bookmark(at?: number): Promise<Result<string>> {
+    return bookmark(this.ctx.storage, at);
+  }
+
+  /** Go back to a bookmark: the database, migrations and counters as they were then. */
+  restore(to: string): Promise<Result<void>> {
+    return restore(this.ctx, to);
   }
 
   /** Delete the database: the app's tables, applied migrations and usage counters. */

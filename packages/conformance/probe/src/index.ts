@@ -107,6 +107,33 @@ export class Store extends DurableObject<Env> {
   async alarmState(): Promise<{ armedAt?: number; firedAt?: number }> {
     return { armedAt: await this.ctx.storage.get<number>("armedAt"), firedAt: await this.ctx.storage.get<number>("firedAt") };
   }
+  /** Point-in-time recovery: a bookmark, a later write, then a restore to the bookmark. */
+  async pitrMark(): Promise<string> {
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS p (n INTEGER)");
+    this.ctx.storage.sql.exec("INSERT INTO p VALUES (1)");
+    return this.ctx.storage.getCurrentBookmark();
+  }
+  pitrWrite(): number {
+    this.ctx.storage.sql.exec("INSERT INTO p VALUES (2)");
+    return this.pitrCount();
+  }
+  async pitrRestore(bookmark: string): Promise<string> {
+    const undo = await this.ctx.storage.onNextSessionRestoreBookmark(bookmark);
+    this.ctx.abort();
+    return undo;
+  }
+  pitrCount(): number {
+    return this.ctx.storage.sql.exec<{ n: number }>("SELECT count(*) AS n FROM p").one().n;
+  }
+  /** deleteAll() on a SQLite object: tables and the alarm. */
+  async wipe(): Promise<{ tables: string[]; alarm: number | null }> {
+    this.ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS w (n INTEGER)");
+    await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    const tables = this.ctx.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_cf\\_%' ESCAPE '\\'").toArray().map((r) => r.name);
+    return { tables, alarm: await this.ctx.storage.getAlarm() };
+  }
 }
 
 function loadApp(env: Env, exports: Exports, id: string, props: Props, extra: Partial<WorkerCodeLike>): LoadedWorker {
@@ -220,6 +247,17 @@ export default {
         await env.BLOBS.delete(key);
         return { text, meta: got?.customMetadata, listed, afterDelete: (await env.BLOBS.head(key)) === null };
       },
+      pitr: async () => {
+        const object = env.STORE.get(env.STORE.idFromName("pitr-" + crypto.randomUUID()));
+        const bookmark = await object.pitrMark();
+        const before = await object.pitrWrite();
+        const restore = await object.pitrRestore(bookmark).then(
+          (undo) => ({ undo: typeof undo }),
+          (e: unknown) => ({ aborted: String(e) }),
+        );
+        return { bookmark: typeof bookmark, before, restore, after: await object.pitrCount() };
+      },
+      deleteAll: async () => env.STORE.get(env.STORE.idFromName("wipe-" + crypto.randomUUID())).wipe(),
       concurrent4: async () => concurrent(env, exports, 4, "a"),
       concurrent5: async () => concurrent(env, exports, 5, "b"),
     };

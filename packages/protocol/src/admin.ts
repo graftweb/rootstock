@@ -13,6 +13,7 @@ import type { PrincipalKind } from "./principal.js";
  *   POST   /v1/apps/{appId}/deployments                 deploy a digest: migrate, then switch
  *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory, newest first (?limit, ≤ 200)
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
+ *   POST   /v1/apps/{appId}/restore                     { before, expectedActive? }: data and code as they were before a deployment (Cloudflare)
  *   POST   /v1/apps/{draftId}/promote                   the draft's package becomes the next deployment of its app
  *   DELETE /v1/apps/{appId}                             uninstall (data kept for the retention period)
  *   GET    /v1/apps/{appId}/data                        AppDataStatus: installed, scheduled purge, last purge
@@ -110,6 +111,8 @@ export interface Deployment {
   check?: DeploymentCheck;
   /** The canary phase, when the deployment asked for one: settings, counts and how it ended. */
   canary?: CanaryState;
+  /** A restore: the deployment whose state from before it this one brought back. */
+  restoredBefore?: string;
 }
 
 /**
@@ -171,6 +174,16 @@ export interface DeployRequest {
 export interface RollbackRequest {
   to: string;
   allowSchemaMismatch?: boolean;
+}
+
+/**
+ * POST /v1/apps/{appId}/restore: bring the app's SQL databases and KV namespaces back to the
+ * moment before deployment `before` started, and deploy the package that was active then.
+ */
+export interface RestoreRequest {
+  before: string;
+  /** Restore only if the active deployment is still this one. */
+  expectedActive?: string | null;
 }
 
 export interface ResourceDecision {

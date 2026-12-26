@@ -28,6 +28,7 @@ import {
   type Deployment,
   type DeploymentCheck,
   type DeployRequest,
+  type RestoreRequest,
   type RollbackRequest,
   type RootstockManifest,
   type StrikeKind,
@@ -35,7 +36,7 @@ import {
   type UserPurgeResult,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import type { ActiveApp, Control, ControlDeps } from "../internal.js";
+import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { CanaryEnd, Pointer, RegistryObject, Result, StoredPackage } from "./registry.js";
 import { readLimited, safeDecode } from "../http.js";
@@ -263,7 +264,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     tenantId: string,
     appId: string,
     digest: string,
-    options: { expectedActive?: string | null; migrate: boolean; dryRunFirst?: boolean; check: boolean; canary?: Required<CanaryOptions> },
+    options: { expectedActive?: string | null; migrate: boolean; dryRunFirst?: boolean; check: boolean; canary?: Required<CanaryOptions>; restore?: { before: string; time: number; points: RestorePoint[] } },
   ): Promise<Deployment> {
     const reg = registry(tenantId);
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
@@ -277,8 +278,16 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (options.dryRunFirst) {
       for (const m of migrations) await deps.infra.migrate(tenantId, appId, m.binding, m.files, { dryRun: true });
     }
-    const deployment = unwrap((await reg.begin({ appId, digest, version: pkg.manifest.version, schemaVersion: version, expectedActive: options.expectedActive })) as Result<Deployment>);
+    const deployment = unwrap(
+      (await reg.begin({ appId, digest, version: pkg.manifest.version, schemaVersion: version, expectedActive: options.expectedActive, ...(options.restore ? { restoredBefore: options.restore.before } : {}) })) as Result<Deployment>,
+    );
     try {
+      if (options.restore) {
+        await deps.infra.restore(tenantId, appId, options.restore.points);
+        await reg.markRestored(appId, options.restore.time);
+      } else {
+        await bookmark(reg, tenantId, appId, deployment.id);
+      }
       for (const m of migrations) await deps.infra.migrate(tenantId, appId, m.binding, m.files);
     } catch (e) {
       const error = e instanceof RootstockError ? e : new RootstockError("E_MIGRATION_FAILED", (e as Error).message);
@@ -324,6 +333,44 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     // The schema stays where it is: rollback switches code only.
     // Not checked either: the target ran before, and a rollback must not be held up.
     return deploy(tenantId, appId, target.digest, { expectedActive: current?.deployment.id ?? null, migrate: false, check: false });
+  }
+
+  /**
+   * Before a deployment's migrations: remember where each SQL database and KV namespace of the
+   * app was, so a restore can go back to it. Best effort: without bookmarks a restore asks the
+   * platform for the point at the deployment's start time.
+   */
+  async function bookmark(reg: Registry, tenantId: string, appId: string, id: string): Promise<void> {
+    try {
+      const resources = (await reg.ownResources(appId)) as { type: "sql" | "kv" | "blob" | "queue"; binding: string }[];
+      await reg.setBookmarks(id, await deps.infra.bookmarks(tenantId, appId, resources));
+    } catch {
+      // A deployment does not fail for want of a bookmark.
+    }
+  }
+
+  /**
+   * Bring the app back to how it was before a deployment: its SQL databases and KV namespaces to
+   * the bookmarks taken when that deployment began, and its code to the deployment active then,
+   * as a new deployment. Blobs, queues and secrets keep their current state.
+   */
+  async function restore(tenantId: string, appId: string, body: RestoreRequest): Promise<Deployment> {
+    if (typeof body?.before !== "string") throw new RootstockError("E_INVALID_REQUEST", "restore needs { before: <deployment id> }");
+    const reg = registry(tenantId);
+    const target = (await reg.deployment(appId, body.before)) as Deployment | null;
+    if (!target) throw new RootstockError("E_NOT_FOUND", "no such deployment of this app", { deployment: body.before });
+    if (target.activatedAt === undefined) throw new RootstockError("E_CONFLICT", "only a deployment that was active can be restored before", { status: target.status });
+    const previous = (await reg.previous(appId, target.id)) as Deployment | null;
+    if (!previous) throw new RootstockError("E_CONFLICT", "no deployment was active before this one; uninstall and purge the app instead", { deployment: target.id });
+    let points = (await reg.bookmarks(target.id)) as RestorePoint[];
+    if (points.length === 0) {
+      const resources = (await reg.ownResources(appId)) as { type: "sql" | "kv" | "blob" | "queue"; binding: string }[];
+      points = await deps.infra.bookmarks(tenantId, appId, resources, target.createdAt);
+    }
+    const current = await pointer(tenantId, appId, true);
+    const expectedActive = body.expectedActive !== undefined ? body.expectedActive : (current?.deployment.id ?? null);
+    // Like a rollback, a restore goes back to code that ran before, so it is not smoke-checked again.
+    return deploy(tenantId, appId, previous.digest, { expectedActive, migrate: false, check: false, restore: { before: target.id, time: target.createdAt, points } });
   }
 
   async function promote(tenantId: string, draftId: string, body: { expectedActive?: string | null }): Promise<Deployment> {
@@ -398,7 +445,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const rest = m[2] ?? "";
     const method = request.method;
     const route = (path: string | RegExp, verb: string) => method === verb && (typeof path === "string" ? rest === path : path.test(rest));
-    const known = rest === "" || rest === "/data" || rest === "/deployments" || rest === "/rollback" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
+    const known = rest === "" || rest === "/data" || rest === "/deployments" || rest === "/rollback" || rest === "/restore" || rest === "/promote" || rest === "/describe" || rest === "/suspension" || rest === "/canary" || rest.startsWith("/packages/");
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_INVALID_REQUEST", "not a valid app id: " + appId);
 
@@ -416,6 +463,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       return Response.json(await registry(tenantId).deployments(appId, limit));
     }
     if (route("/rollback", "POST")) return Response.json(await rollback(tenantId, appId, await json<RollbackRequest>(request)), { status: 201 });
+    if (route("/restore", "POST")) return Response.json(await restore(tenantId, appId, await json<RestoreRequest>(request)), { status: 201 });
     if (route("/promote", "POST")) return Response.json(await promote(tenantId, appId, await json<{ expectedActive?: string | null }>(request, true)), { status: 201 });
     if (route("/describe", "GET")) return Response.json(await describe(tenantId, appId));
     if (route("/suspension", "GET")) return Response.json((await registry(tenantId).suspension(appId, breaker())) as AppSuspension);

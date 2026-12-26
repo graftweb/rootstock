@@ -39,6 +39,8 @@ export default { plugins: [graft(), rootstock()] };
 
 `rootstock({ dir, entry, out, minify, sourcemap })`: `dir` is where `rootstock.json` is (default: the Vite root), `out` a path relative to the root or `false`. It warns when `graft.json` and `rootstock.json` have different ids or versions, and a backend that does not build fails the build. During development, run `vite` and `rootstock dev` side by side.
 
+`rootstock backup --data <dir> --out <new dir>` copies a data directory consistently, also while `serve` runs (Node ≥ 22.13 for `node:sqlite`); restore by starting `serve` on the copy. `serve --backup-dir <dir>` backs up every `--backup-every` hours (default 24) into `<dir>/<time>` and keeps the newest `--backup-keep` (default 7); each run logs a JSON line with `source: "rootstock-backup"` on stderr. A backup contains the data directory's keys (the KEK opens every secret): protect it accordingly.
+
 `serve` and `dev` keep an uninstalled app's data for `--retention-days` (or `ROOTSTOCK_RETENTION_DAYS`; default 30, `0` until it is deleted through `DELETE /v1/apps/<id>/data`), then purge it.
 
 ## Watchdog
