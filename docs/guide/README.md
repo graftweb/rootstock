@@ -14,6 +14,7 @@ Rootstock and [Graft](https://github.com/graftweb/graft) work together without d
 | [Key rotation and revocation](keys.md) | replace a key routinely, or stop what a leaked one allowed |
 | [Error codes](errors.md) | look up an error code: what raises it, what to do |
 | [Upgrading](upgrading.md) | move a deployment to a newer version: what moves, what behaves differently |
+| [Operations](operations.md) | run a deployment in production: topology, proxy and TLS, keys, backups, monitoring, the circuit breaker, upgrades, limits, incidents |
 
 ## The pieces
 
