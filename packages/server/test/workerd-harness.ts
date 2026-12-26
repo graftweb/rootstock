@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { freePorts } from "./helpers/port.js";
 
 /*
  * Runs a test worker in a real workerd process: bundles the entry with esbuild, writes a config
@@ -21,16 +21,6 @@ export interface Workerd {
   fetch(path: string, init?: RequestInit): Promise<Response>;
   restart(): Promise<void>;
   stop(): Promise<void>;
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => (typeof address === "object" && address ? resolve(address.port) : reject(new Error("no port"))));
-    });
-  });
 }
 
 /** `replace`: imports whose path matches a pattern resolve to the given file instead (test doubles). */
@@ -58,7 +48,7 @@ export async function startWorkerd(options: { entry: string; replace?: [RegExp, 
     logLevel: "silent",
   });
   await writeFile(join(dir, "worker.js"), bundle.outputFiles[0]!.text);
-  const port = await freePort();
+  const port = await freePorts();
   const vars = Object.entries(options.vars ?? {})
     .map(([name, value]) => `(name = ${JSON.stringify(name)}, text = ${JSON.stringify(value)}),`)
     .join("\n    ");
@@ -105,6 +95,8 @@ const main :Workerd.Worker = (
     child.stdout?.on("data", (d: Buffer) => (log += d.toString()));
     child.stderr?.on("data", (d: Buffer) => (log += d.toString()));
     for (let i = 0; i < 100; i++) {
+      // Exited: its port was taken, and an answer would come from someone else.
+      if (child.exitCode !== null) throw new Error("workerd exited:\n" + log);
       try {
         await fetch(url + "/");
         return;

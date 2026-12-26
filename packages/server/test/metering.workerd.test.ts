@@ -13,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { generateSigningKey, importSigningKey, signAdminJwt, verifyWebhook, type SigningKey } from "@graftweb/rootstock-host";
 import { packageDigest, type MetricsSeries, type UsageAlertEvent, type UsageAlerts } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
+import { freePorts, untilReady } from "./helpers/port.js";
 import { storedZip } from "./helpers/zip.js";
 
 const KEY = "test-admin-key";
@@ -63,6 +64,11 @@ beforeAll(async () => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
+      // Only the webhook's calls: a stray request (another test's, to a port it took for its own) is not one.
+      if (req.method !== "POST" || req.url !== "/hook" || !req.headers["rootstock-webhook-id"]) {
+        res.statusCode = 404;
+        return res.end();
+      }
       received.push({ body, signature: req.headers["rootstock-signature"] as string, id: req.headers["rootstock-webhook-id"] as string });
       res.statusCode = failNext-- > 0 ? 500 : 204;
       res.end();
@@ -70,7 +76,7 @@ beforeAll(async () => {
   });
   await new Promise<void>((r) => hooks.listen(0, "127.0.0.1", () => r()));
   hookUrl = "http://127.0.0.1:" + (hooks.address() as { port: number }).port + "/hook";
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  const port = await freePorts();
   base = "http://127.0.0.1:" + port;
   const config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + KEY, operatorKey: OPERATOR, workerScript: script, configDir: dir });
   for (const d of workerdDirectories({ dataDir: dir })) await mkdir(d, { recursive: true });
@@ -78,7 +84,7 @@ beforeAll(async () => {
   const workerd = "workerd";
   const bin = ((await import(workerd)) as { default: string }).default;
   child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "inherit", "inherit"] });
-  for (let i = 0; i < 300 && !(await fetch(base + "/").then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  await untilReady(child, base + "/", 30_000);
   const { publicJwk, privateJwk } = await generateSigningKey();
   host = await importSigningKey(privateJwk);
   const reg = await fetch(base + "/v1/tenants/acme", {

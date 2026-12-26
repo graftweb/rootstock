@@ -12,6 +12,7 @@ import { request as httpRequest } from "node:http";
 import { appOriginKey, packageDigest } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
 import { hostCredentials } from "./helpers/host-jwt.js";
+import { freePorts, untilReady } from "./helpers/port.js";
 import { storedZip } from "./helpers/zip.js";
 
 const ADMIN = "test-admin-key";
@@ -129,7 +130,8 @@ beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "rootstock-"));
   const script = join(dir, "worker.js");
   execFileSync(process.execPath, [fileURLToPath(new URL("../scripts/bundle.mjs", import.meta.url)), script], { stdio: "inherit" });
-  const port = 20000 + Math.floor(Math.random() * 20000);
+  // The gateway and the events door.
+  const port = await freePorts(2);
   base = "http://127.0.0.1:" + port;
   events = "http://127.0.0.1:" + (port + 1);
   let config = workerdConfig({
@@ -166,7 +168,7 @@ beforeAll(async () => {
   const workerd = "workerd";
   const bin = ((await import(workerd)) as { default: string }).default;
   child = spawn(bin, ["serve", join(dir, "workerd.capnp"), "--experimental"], { stdio: ["ignore", "inherit", "inherit"] });
-  for (let i = 0; i < 100 && !(await fetch(base + "/").then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 100));
+  await untilReady(child, base + "/");
   hostAuth = await hostCredentials(base, OPERATOR, "acme");
 }, 30_000);
 
