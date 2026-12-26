@@ -9,6 +9,7 @@ Rootstock and [Graft](https://github.com/graftweb/graft) work together without d
 | [Getting started: host](getting-started-host.md) | connect your host backend: register, sign assertions, publish packages, record decisions |
 | [Getting started: app](getting-started-app.md) | write a Mini App backend: `rootstock.json`, the worker, bindings, migrations, local development |
 | [Identity and authorization](auth.md) | know who a request comes from, what it may do, and how apps call each other |
+| [App origins](app-origins.md) | serve each app on a host name of its own, with its own pages and cookies (optional) |
 | [Security model](security.md) | know the trust boundaries, what isolates tenants and apps, and the known limits |
 | [Key rotation and revocation](keys.md) | replace a key routinely, or stop what a leaked one allowed |
 | [Error codes](errors.md) | look up an error code: what raises it, what to do |

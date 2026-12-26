@@ -47,6 +47,8 @@ export interface WorkerdConfigOptions {
   inflightLog?: boolean;
   /** ROOTSTOCK_BREAKER: overrides of the circuit breaker's policy (JSON). */
   breaker?: string;
+  /** App origins: a template such as "https://{key}.rsapps.example" (ROOTSTOCK_APP_ORIGIN). */
+  appOrigin?: string;
 }
 
 /** Directories the config refers to; workerd does not start until they exist. */
@@ -85,6 +87,7 @@ export function workerdConfig(o: WorkerdConfigOptions): string {
     ...text("ROOTSTOCK_INFLIGHT_LOG", o.inflightLog ? "stdout" : undefined),
     ...text("ROOTSTOCK_BREAKER", o.breaker),
     ...text("ROOTSTOCK_AUTH_CACHE_MS", o.authCacheMs === undefined ? undefined : String(o.authCacheMs)),
+    ...text("ROOTSTOCK_APP_ORIGIN", o.appOrigin),
   ];
   const namespaces = objects.map(
     (b) => `(className = ${str(DURABLE_OBJECT_CLASSES[b])}, uniqueKey = ${str("rootstock-" + b.toLowerCase())}, enableSql = true)`,

@@ -347,6 +347,41 @@ describe("revocation", () => {
   });
 });
 
+// App origins (ROOTSTOCK_APP_ORIGIN): the workerd target always serves them; a remote one when
+// CONFORMANCE_APP_ORIGIN names its template.
+describe("app origins", () => {
+  const on = () => Boolean(target.appOrigin);
+
+  it("serves the app on its own origin with __Host- cookies and no sandbox", async (c) => {
+    if (!on()) return c.skip();
+    const r = await t.callOrigin(MAIN, "/origin/cookies", { headers: { cookie: "__Host-session=0; wide=1; __Host-other=2" } });
+    const text = await r.text();
+    expect(r.status, text).toBe(200);
+    const body = JSON.parse(text) as { cookie: string; url: string };
+    expect(new URL(body.url).origin).toBe(await t.origin(MAIN));
+    expect(body.cookie).toBe("__Host-session=0; __Host-other=2");
+    expect(r.headers.getSetCookie()).toEqual(["__Host-session=1; Secure; Path=/; HttpOnly; SameSite=Lax"]);
+    expect(r.headers.get("content-security-policy")).toBeNull();
+    expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+
+  it("keeps the gateway's origin sandboxed and cookie-free", async () => {
+    const r = await t.call(MAIN, "/origin/cookies", { headers: { cookie: "__Host-session=0" } });
+    expect(((await r.json()) as { cookie: string | null }).cookie).toBeNull();
+    expect(r.headers.getSetCookie()).toEqual([]);
+    expect(r.headers.get("content-security-policy")).toBe("sandbox");
+  });
+
+  it("serves only the app on its origin: platform paths are the app's, other keys are not found", async (c) => {
+    if (!on()) return c.skip();
+    const own = await t.callOrigin(MAIN, "/v1/tenants/" + t.tenantId);
+    expect(own.status).toBe(404);
+    expect(((await own.json()) as { error: { message: string } }).error.message).toBe("GET /v1/tenants/" + t.tenantId);
+    const other = await t.callOrigin("conformance.nothing-here", "/hello", { as: "none" });
+    expect(await errorCode(other)).toBe("E_NOT_FOUND");
+  });
+});
+
 describe("deployments", () => {
   it("refuses a deployment whose required secret is missing, then deploys once it is set", async () => {
     await expect(t.deploy("secret")).rejects.toMatchObject({ code: "E_SECRET_MISSING" });

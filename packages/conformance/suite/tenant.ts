@@ -4,8 +4,9 @@
  */
 import { randomBytes } from "node:crypto";
 import { appendFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { fileURLToPath } from "node:url";
-import { appUrl, packageDigest, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import { appOrigin, appUrl, packageDigest, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
 import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
 import { build } from "../../cli/src/build.js";
 import { writeZip } from "../../cli/src/zip.js";
@@ -22,6 +23,10 @@ export interface Tenant {
   grantAll(appId: string, extra?: { appPermissions?: Permission[]; delegable?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
   /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
   call(appId: string, path: string, init?: RequestInit & { as?: { userId?: string; scope?: string } | "anonymous" | "none" }): Promise<Response>;
+  /** The same as call, on the app's own origin (the target must serve app origins). */
+  callOrigin(appId: string, path: string, init?: RequestInit & { as?: { userId?: string; scope?: string } | "anonymous" | "none" }): Promise<Response>;
+  /** The app's origin under the target's template. */
+  origin(appId: string): Promise<string>;
   dispose(): Promise<void>;
 }
 
@@ -81,14 +86,29 @@ export async function createTenant(target: Target): Promise<Tenant> {
     if (decisions.length) await admin.putResources(appId, decisions);
   }
 
-  async function call(appId: string, path: string, init: Parameters<Tenant["call"]>[2] = {}): Promise<Response> {
-    const { as = {}, ...rest } = init;
+  async function authorized(appId: string, init: Parameters<Tenant["call"]>[2]): Promise<RequestInit> {
+    const { as = {}, ...rest } = init ?? {};
     const headers = new Headers(rest.headers);
     if (as !== "none") {
       const t = await tokens.exchange(as === "anonymous" ? { app: appId } : { app: appId, userId: as.userId ?? "alice", ...(as.scope ? { scope: as.scope } : {}) });
       headers.set("authorization", "Bearer " + t.access_token);
     }
-    return fetch(appUrl(target.url, tenantId, appId, path), { ...rest, headers });
+    return { ...rest, headers };
+  }
+
+  async function call(appId: string, path: string, init: Parameters<Tenant["call"]>[2] = {}): Promise<Response> {
+    return fetch(appUrl(target.url, tenantId, appId, path), await authorized(appId, init));
+  }
+
+  async function origin(appId: string): Promise<string> {
+    if (!target.appOrigin) throw new Error("the target serves no app origins");
+    return appOrigin(target.appOrigin, tenantId, appId);
+  }
+
+  async function callOrigin(appId: string, path: string, init: Parameters<Tenant["call"]>[2] = {}): Promise<Response> {
+    const url = new URL(path, await origin(appId));
+    const req = await authorized(appId, init);
+    return target.name === "workerd" ? onLocalHost(target.url, url, req) : fetch(url, req);
   }
 
   return {
@@ -99,10 +119,36 @@ export async function createTenant(target: Target): Promise<Tenant> {
     deploy,
     grantAll,
     call,
+    callOrigin,
+    origin,
     async dispose() {
       await operator.deleteTenant(tenantId).catch(() => {});
     },
   };
+}
+
+/**
+ * A bodiless request to a host name that only the local workerd serves (*.localhost does not resolve
+ * everywhere, and fetch() cannot set Host): sent to the gateway's address with that Host.
+ */
+function onLocalHost(gateway: string, url: URL, init: RequestInit): Promise<Response> {
+  const local = new URL(gateway);
+  const headers: Record<string, string> = {};
+  new Headers(init.headers).forEach((value, name) => (headers[name] = value));
+  headers.host = url.host;
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: local.hostname, port: local.port, path: url.pathname + url.search, method: init.method ?? "GET", headers }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => {
+        const out = new Headers();
+        for (const [name, value] of Object.entries(res.headers)) for (const v of [value ?? []].flat()) out.append(name, v);
+        resolve(new Response(res.statusCode === 204 ? null : Buffer.concat(chunks), { status: res.statusCode ?? 0, headers: out }));
+      });
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 /** The Rootstock error code of a response, if its body is a Rootstock error. */

@@ -3,6 +3,8 @@
  *
  *   /.well-known/jwks.json, /v1/...      auth first, then the admin API of control and infra
  *   /<tenant>/<appId>/<path>             an app: authenticate, rate limit, forward to its worker
+ *   <key>.<domain>/<path>                the same app on its own origin, when ROOTSTOCK_APP_ORIGIN is set
+ *                                        (origins.ts): nothing else is served on such a host
  *
  * Rate limits (ratelimit.ts): per address for failed authentications, per tenant for the admin API
  * and token exchange, per caller and per app for apps.
@@ -24,6 +26,7 @@ import { appRequestUrl } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
 import { clientAddress, createLimiter, type Limiter } from "../ratelimit.js";
+import { appCookies, appForHost, appOriginResponse } from "./origins.js";
 
 /** Largest request body the gateway forwards to an app. */
 export const MAX_REQUEST_BYTES = 100 << 20;
@@ -100,6 +103,10 @@ async function dispatch(
   const m = compose(env, ctx);
   const platform = (response: Response) => ({ response, platform: true });
 
+  // An app's own origin: every path is the app's.
+  const own = await appForHost(env, url.host, { tenantIds: () => m.auth.tenantIds(), appIds: (tenantId) => m.control.appIds(tenantId) });
+  if (own) return serveApp(request, url, m, requestId, served, limiter, address, { ...own, path: url.pathname, origin: true });
+
   if (url.pathname === "/.well-known/jwks.json" || url.pathname.startsWith("/v1/")) {
     if (url.pathname.startsWith("/v1/") && !NOT_ADMIN.test(url.pathname)) {
       // auth.admin verifies a request once; the handlers below get the same answer.
@@ -135,6 +142,21 @@ async function dispatch(
   const appId = safeDecode(parts[2]!);
   const path = parts[3] ?? "/";
   if (!TENANT_ID_PATTERN.test(tenantId) || appId === undefined || !isAppId(appId)) throw new RootstockError("E_NOT_FOUND", "no such tenant or app");
+  return serveApp(request, url, m, requestId, served, limiter, address, { tenantId, appId, path, origin: false });
+}
+
+/** A request to an app, on the gateway's origin (/<tenant>/<appId>/<path>) or on the app's own. */
+async function serveApp(
+  request: Request,
+  url: URL,
+  m: ReturnType<typeof compose>,
+  requestId: string,
+  served: { app?: Served },
+  limiter: Limiter,
+  address: string | undefined,
+  to: { tenantId: string; appId: string; path: string; origin: boolean },
+): Promise<{ response: Response; platform: boolean }> {
+  const { tenantId, appId, path } = to;
   // The URL the app sees; refuses event paths, and "//host/…" cannot change its host.
   const target = appRequestUrl(url.origin, path, url.search);
   if (Number(request.headers.get("content-length") ?? "0") > MAX_REQUEST_BYTES) throw new RootstockError("E_PAYLOAD_TOO_LARGE", "the request body is over " + MAX_REQUEST_BYTES + " bytes");
@@ -155,11 +177,13 @@ async function dispatch(
   log.principal = principal.kind;
   await limiter.app(tenantId, appId, principal, address);
 
-  // The app sees its own path on the gateway's origin, without credentials or platform headers.
+  // The app sees its own path, without credentials or platform headers; on its own origin, its __Host- cookies.
   const headers = new Headers(inbound);
   headers.delete("authorization");
   headers.delete("cookie");
   headers.delete(REQUEST_ID_HEADER);
+  const cookies = to.origin ? appCookies(request.headers.get("cookie")) : undefined;
+  if (cookies) headers.set("cookie", cookies);
   const forwarded = new Request(target, {
     method: request.method,
     headers,
@@ -167,11 +191,11 @@ async function dispatch(
     redirect: "manual",
   });
   const res = await m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId });
-  return { response: appResponse(res), platform: false };
+  return { response: to.origin ? appOriginResponse(res) : appResponse(res), platform: false };
 }
 
 /**
- * Apps share the gateway's origin, so nothing an app returns may act on that origin: no cookies
+ * On the gateway's origin apps share one origin, so nothing an app returns may act on it: no cookies
  * (they would reach every app), no sniffing, and any document it serves runs sandboxed in an
  * opaque origin. An app's own Content-Security-Policy only adds restrictions to this one.
  */

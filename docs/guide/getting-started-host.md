@@ -16,6 +16,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 | `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens, so changing it invalidates every token issued so far |
 | `ROOTSTOCK_KEK` | 32 random bytes, base64: seals secrets and signing keys at rest. Generated into the data directory on first `serve` if unset |
 | `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Without it the operator API is closed |
+| `ROOTSTOCK_APP_ORIGIN` | optional: `https://{key}.<domain>`, to serve each app on its own origin too ([App origins](app-origins.md)) |
 | `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` or `tenant:key:expiry` pairs (expiry an ISO 8601 date or date-time), comma separated: static admin keys for the admin API, for development and single-tenant deployments |
 | `ROOTSTOCK_CLIENT_IP_HEADER` | the request header with the client's address, set by whatever is in front of the gateway: `cf-connecting-ip` on Cloudflare (preset), the reverse proxy's header (such as `x-real-ip`) on your own server. Unset, nothing is limited per address |
 | `ROOTSTOCK_RATE_LIMITS` | overrides of the rate limits, JSON: `{ "app": { "rate": 100, "burst": 200 } }`; the names and defaults are in [docs/design](../design/README.md) §8.1 |

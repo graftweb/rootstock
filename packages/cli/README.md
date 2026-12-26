@@ -21,7 +21,7 @@ The admin commands take `--url` and `--key` (or `--tenant` and `--private-key`),
 
 A project has `rootstock.json`, a worker entry (`server/index.ts` by default) and, for each SQL resource, a migrations directory of `NNNN_<name>.sql` files. See [docs/design](../../docs/design/README.md) §4–§5.
 
-`rootstock dev` prints the local host's address. `POST /token` with `{ "app": "<appId>", "azp"?: "<source app>", "sub"?: "<user>" }` returns an access token; `/apps/<appId>/<path>` forwards a request as the default user (`--user`, or the `x-dev-user` header; an empty header means anonymous). `rootstock dev` prints the app's log as it happens: one line per request (`12:00:01.234 GET /notes 200 3ms client  #1a2b3c4d`), per event, and per `console.*` call or exception of the worker. `rootstock dev --reset` deletes the local data first, for when an applied migration was edited (`E_MIGRATION_CHANGED`).
+`rootstock dev` prints the local host's address. `POST /token` with `{ "app": "<appId>", "azp"?: "<source app>", "sub"?: "<user>" }` returns an access token; `/apps/<appId>/<path>` forwards a request as the default user (`--user`, or the `x-dev-user` header; an empty header means anonymous). `rootstock dev` prints the app's log as it happens: one line per request (`12:00:01.234 GET /notes 200 3ms client  #1a2b3c4d`), per event, and per `console.*` call or exception of the worker. `rootstock dev --reset` deletes the local data first, for when an applied migration was edited (`E_MIGRATION_CHANGED`). `--app-origin "http://{key}.localhost:8787"` (`serve` and `dev`, or `ROOTSTOCK_APP_ORIGIN`) also serves each app on its own origin; see [App origins](../../docs/guide/app-origins.md).
 
 ## Watchdog
 

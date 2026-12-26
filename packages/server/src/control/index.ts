@@ -70,6 +70,8 @@ export interface PlatformControl extends Control {
   exists(tenantId: string, appId: string): Promise<boolean>;
   /** The operator's part of control (POST /v1/tenants/{t}/apps/{a}/strikes); the caller has checked the operator key. */
   handleOperator(request: Request, url: URL): Promise<Response | undefined>;
+  /** Every app of a tenant (app origins resolve their keys with it). */
+  appIds(tenantId: string): Promise<string[]>;
 }
 
 export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformControl {
@@ -350,7 +352,11 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return (await registry(tenantId).known(appId)) as boolean;
   }
 
-  return { active, strike, handle, handleOperator, exists };
+  async function appIds(tenantId: string): Promise<string[]> {
+    return (await registry(tenantId).appIds()) as string[];
+  }
+
+  return { active, strike, handle, handleOperator, exists, appIds };
 }
 
 function allowFor(rest: string): string {

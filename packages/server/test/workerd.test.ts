@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { packageDigest } from "@graftweb/rootstock-protocol";
+import { request as httpRequest } from "node:http";
+import { appOriginKey, packageDigest } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
 import { hostCredentials } from "./helpers/host-jwt.js";
 import { storedZip } from "./helpers/zip.js";
@@ -50,6 +51,12 @@ export default {
         }
         return new Response("made " + n);
       }
+      case "/cookies": {
+        const res = new Response(request.headers.get("cookie") ?? "");
+        res.headers.append("Set-Cookie", "__Host-s=1; Secure; Path=/; HttpOnly");
+        res.headers.append("Set-Cookie", "wide=2; Domain=localhost; Path=/");
+        return res;
+      }
       case "/throw":
         throw new Error("boom");
       case "/limit":
@@ -90,6 +97,21 @@ async function pkg(version: string, extra: Record<string, string> = {}, more: Re
   return { digest, zip: storedZip(files) };
 }
 
+/** A request with its own Host header (fetch() cannot set it, and *.localhost does not resolve here). */
+function onHost(host: string, path: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; body: string }> {
+  const { port } = new URL(base);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: "127.0.0.1", port, path, headers: { ...headers, host: host + ":" + port } }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (c: string) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 const admin = (path: string, init: RequestInit = {}) =>
   fetch(base + path, { ...init, headers: { authorization: "Bearer " + ADMIN, "content-type": "application/json", ...(init.headers as Record<string, string>) } });
 
@@ -123,6 +145,7 @@ beforeAll(async () => {
     clientIpHeader: "x-test-client",
     rateLimits: JSON.stringify({ failure: { rate: 0.1, burst: 3 } }),
     breaker: JSON.stringify({ strikes: 2, restarts: 2 }),
+    appOrigin: `http://{key}.localhost:${port}`,
   });
   // A test-only front door to the events entrypoint, as infra's schedulers would call it.
   config = config.replace(
@@ -269,6 +292,33 @@ describe("gateway, control and runtime on workerd", () => {
     expect(call.status).toBe(200);
     const body = (await call.json()) as Record<string, any>;
     expect(body.principal).toMatchObject({ kind: "app", appId: "com.acme.hello", chain: ["com.acme.hello"] });
+  });
+
+  it("serves an app on its own origin: every path, __Host- cookies, no sandbox", async () => {
+    const host = (await appOriginKey("acme", "com.acme.hello")) + ".localhost";
+    const auth = { authorization: "Bearer " + ADMIN };
+    const who = await onHost(host, "/whoami", auth);
+    expect(who.status, who.body).toBe(200);
+    expect(new URL(JSON.parse(who.body).url).host).toBe(host + ":" + new URL(base).port);
+    // Platform paths are the app's on its origin.
+    expect((await onHost(host, "/v1/apps/com.acme.hello/deployments", auth)).body).toBe("v1.0.0 /v1/apps/com.acme.hello/deployments");
+    const c = await onHost(host, "/cookies", { ...auth, cookie: "__Host-s=1; wide=2; __Host-t=3" });
+    expect(c.body).toBe("__Host-s=1; __Host-t=3");
+    expect(c.headers["set-cookie"]).toEqual(["__Host-s=1; Secure; Path=/; HttpOnly"]);
+    expect(c.headers["content-security-policy"]).toBeUndefined();
+    expect(c.headers["x-content-type-options"]).toBe("nosniff");
+    // The same app on the gateway's origin is still sandboxed, without cookies.
+    const shared = await fetch(base + "/acme/com.acme.hello/cookies", { headers: { ...auth, cookie: "__Host-s=1" } });
+    expect(await shared.text()).toBe("");
+    expect(shared.headers.get("set-cookie")).toBeNull();
+    expect(shared.headers.get("content-security-policy")).toBe("sandbox");
+    // A key of no app, and names that are not app origins.
+    const unknown = await onHost((await appOriginKey("acme", "com.acme.none")) + ".localhost", "/whoami", auth);
+    expect(unknown.status).toBe(404);
+    expect(JSON.parse(unknown.body).error.code).toBe("E_NOT_FOUND");
+    expect((await onHost((await appOriginKey("nobody", "com.acme.hello")) + ".localhost", "/", auth)).status).toBe(404);
+    expect((await onHost("www.localhost", "/", auth)).status).toBe(404);
+    expect(JSON.parse((await onHost("localhost", "/", auth)).body)).toEqual({ rootstock: 1 });
   });
 
   it("switches deployments, guards concurrent deploys and rolls back", async () => {

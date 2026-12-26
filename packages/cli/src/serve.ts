@@ -18,7 +18,7 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RootstockApiError, createOperatorClient, createTokenClient, generateSigningKey, importSigningKey, type AdminClient, type SigningPublicJwk, type TokenClient } from "@graftweb/rootstock-host";
-import { appUrl, type Permission } from "@graftweb/rootstock-protocol";
+import { appOrigin, appUrl, parseAppOriginTemplate, type Permission } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
 import { admin, adminClient } from "./admin.js";
 import { deploy } from "./deploy.js";
@@ -46,6 +46,7 @@ interface WorkerdOptions {
   rateLimits?: string;
   inflightLog?: boolean;
   breaker?: string;
+  appOrigin?: string;
 }
 interface ServerWorkerd {
   workerdConfig(opts: WorkerdOptions): string;
@@ -78,6 +79,8 @@ export interface ServeOptions {
   url: string;
   adminKeys?: string;
   operatorKey?: string;
+  /** App origins: a template such as "http://{key}.localhost:8787" (ROOTSTOCK_APP_ORIGIN). */
+  appOrigin?: string;
   /** Inherit workerd's output (default) or keep it quiet. */
   quiet?: boolean;
   /** Each line workerd writes to stdout, except the platform's in-flight lines. Default: write it to stdout (unless quiet). */
@@ -131,6 +134,7 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
   if (process.env.ROOTSTOCK_CLIENT_IP_HEADER) opts.clientIpHeader = process.env.ROOTSTOCK_CLIENT_IP_HEADER;
   if (process.env.ROOTSTOCK_RATE_LIMITS) opts.rateLimits = process.env.ROOTSTOCK_RATE_LIMITS;
   if (process.env.ROOTSTOCK_BREAKER) opts.breaker = process.env.ROOTSTOCK_BREAKER;
+  if (o.appOrigin) opts.appOrigin = o.appOrigin;
   for (const d of server.workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const configFile = join(dataDir, "workerd.capnp");
   await writeFile(configFile, server.workerdConfig(opts), { mode: 0o600 });
@@ -376,8 +380,17 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       "watchdog-failures": { type: "string", default: "3" },
       "no-watchdog": { type: "boolean", default: false },
       reset: { type: "boolean", default: false },
+      "app-origin": { type: "string" },
     },
   });
+  const origins = v["app-origin"] ?? process.env.ROOTSTOCK_APP_ORIGIN;
+  if (origins) {
+    try {
+      parseAppOriginTemplate(origins);
+    } catch (e) {
+      throw new CliError((e as Error).message, [], 'For example --app-origin "http://{key}.localhost:' + v.port + '"');
+    }
+  }
   const seconds = (name: string, value: string | undefined) => {
     const n = Number(value);
     if (!Number.isFinite(n) || n <= 0) throw new CliError("--" + name + " must be a positive number", []);
@@ -396,8 +409,8 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   const url = v.url ?? process.env.ROOTSTOCK_URL ?? "http://localhost:" + port;
   if (cmd === "serve") {
     const adminKeys = process.env.ROOTSTOCK_ADMIN_KEYS;
-    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}) });
-    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (watchdog ? "" : "  (no watchdog)"));
+    const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, ...(adminKeys ? { adminKeys } : {}), ...(origins ? { appOrigin: origins } : {}) });
+    console.error("rootstock: " + url + "  data " + (relative(process.cwd(), dataDir) || ".") + (origins ? "  app origins " + origins : "") + (watchdog ? "" : "  (no watchdog)"));
     process.once("SIGINT", () => void run.stop());
     process.once("SIGTERM", () => void run.stop());
     return run.done;
@@ -416,7 +429,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
   // The app's log lines, readable; the id of the app in dir is left out.
   let appId: string | undefined;
   const onLine = (line: string) => console.log(formatLogLine(line, appId));
-  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine });
+  const run = await superviseWorkerd({ port, host: v.host!, dataDir, url, watchdog, adminKeys: tenant + ":" + adminKey, onLine, ...(origins ? { appOrigin: origins } : {}) });
   const stop = () => {
     void run.stop().then(() => process.exit(0));
   };
@@ -449,6 +462,7 @@ export async function runServer(cmd: "serve" | "dev", argv: string[]): Promise<n
       tokens.clear();
       console.error("deployed " + manifest.id + "@" + manifest.version + " " + r.digest.slice(0, 12) + " in " + (Date.now() - started) + " ms");
       console.error("  " + local.url + "/apps/" + manifest.id + "/   (as " + v.user + ")");
+      if (origins) console.error("  " + (await appOrigin(origins, tenant, manifest.id)) + "/   (the app's origin: public paths, or a token)");
     } catch (e) {
       if (e instanceof CliError) {
         console.error((e.issues.length ? formatIssues(e.issues) + "\n" : "") + "error: " + e.message + (e.hint ? "\n  hint: " + e.hint : ""));

@@ -15,6 +15,8 @@ export interface Target {
   name: "workerd" | "remote";
   url: string;
   operatorKey: string;
+  /** The app origin template the target serves (ROOTSTOCK_APP_ORIGIN), if any. */
+  appOrigin?: string;
   stop(): Promise<void>;
 }
 
@@ -43,6 +45,7 @@ interface WorkerdOptions {
   kek: string;
   operatorKey: string;
   workerScript: string;
+  appOrigin?: string;
 }
 
 const load = (specifier: string): Promise<unknown> => import(specifier);
@@ -56,7 +59,9 @@ async function startWorkerd(): Promise<Target> {
   const dataDir = await mkdtemp(join(tmpdir(), "rootstock-conformance-"));
   const url = `http://127.0.0.1:${port}`;
   const operatorKey = "op_" + randomBytes(24).toString("base64url");
-  const opts: WorkerdOptions = { port, host: "127.0.0.1", dataDir, configDir: dataDir, url, kek: randomBytes(32).toString("base64"), operatorKey, workerScript };
+  // App origins on *.localhost; the suite sends their requests to 127.0.0.1 with the Host header.
+  const appOrigin = `http://{key}.localhost:${port}`;
+  const opts: WorkerdOptions = { port, host: "127.0.0.1", dataDir, configDir: dataDir, url, kek: randomBytes(32).toString("base64"), operatorKey, workerScript, appOrigin };
   for (const d of workerdDirectories(opts)) await mkdir(d, { recursive: true });
   const configFile = join(dataDir, "workerd.capnp");
   await writeFile(configFile, workerdConfig(opts), { mode: 0o600 });
@@ -78,6 +83,7 @@ async function startWorkerd(): Promise<Target> {
     name: "workerd",
     url,
     operatorKey,
+    appOrigin,
     async stop() {
       child.kill();
       await rm(dataDir, { recursive: true, force: true });
@@ -90,5 +96,6 @@ export async function startTarget(): Promise<Target> {
   if (!url) return startWorkerd();
   const operatorKey = process.env.CONFORMANCE_OPERATOR_KEY;
   if (!operatorKey) throw new Error("CONFORMANCE_URL needs CONFORMANCE_OPERATOR_KEY");
-  return { name: "remote", url: url.replace(/\/+$/, ""), operatorKey, stop: async () => {} };
+  const appOrigin = process.env.CONFORMANCE_APP_ORIGIN;
+  return { name: "remote", url: url.replace(/\/+$/, ""), operatorKey, ...(appOrigin ? { appOrigin } : {}), stop: async () => {} };
 }
