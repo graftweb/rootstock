@@ -135,9 +135,12 @@ async function startWorkerd(): Promise<Target> {
   const stop = async () => {
     proxy?.close();
     // Wait for the exits: deleting the test tenant leaves purges running that still write to dataDir.
-    const exited = children.map((c) => (c.exitCode !== null ? Promise.resolve() : new Promise((resolve) => c.once("exit", resolve))));
-    for (const c of children.reverse()) c.kill();
+    const exited = children.map((c) => (c.exitCode !== null || c.signalCode !== null ? Promise.resolve() : new Promise((resolve) => c.once("exit", resolve))));
+    for (const c of children) c.kill();
+    // A process still draining connections from the others gets SIGKILL, as rootstock serve does.
+    const timer = setTimeout(() => children.forEach((c) => c.kill("SIGKILL")), 2000);
     await Promise.all(exited);
+    clearTimeout(timer);
     await rm(dataDir, { recursive: true, force: true });
   };
   try {
