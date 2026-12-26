@@ -8,6 +8,7 @@ import { RootstockError, isAppId, type AuditActor, type AuditPage } from "@graft
 import type { PlatformEnv } from "./env.js";
 import type { AuditQuery, NewAuditEntry, RegistryObject } from "./control/registry.js";
 import { safeDecode } from "./http.js";
+import { clientIp } from "./ratelimit.js";
 
 export type { NewAuditEntry } from "./control/registry.js";
 
@@ -154,7 +155,8 @@ export async function auditRequest(
   const entry: NewAuditEntry = { at: Date.now(), action: r.action, actor: who.actor, requestId };
   if (r.appId) entry.appId = r.appId;
   if (r.target) entry.target = r.target;
-  const ip = request.headers.get("cf-connecting-ip");
+  // The header the deployment trusts for the client's address (ROOTSTOCK_CLIENT_IP_HEADER), not one a client can set.
+  const ip = clientIp(request, env);
   if (ip) entry.ip = ip;
   if (r.detail && response.headers.get("content-type")?.includes("json")) {
     const body = (await response.clone().json().catch(() => undefined)) as unknown;

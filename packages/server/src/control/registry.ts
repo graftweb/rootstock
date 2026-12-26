@@ -159,6 +159,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE TABLE IF NOT EXISTS usage_alerts (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, action TEXT NOT NULL, app_id TEXT, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS audit_app ON audit (app_id, seq) WHERE app_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
       CREATE TABLE IF NOT EXISTS strikes (app_id TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, deployment TEXT NOT NULL, request_id TEXT, cause TEXT);
       CREATE INDEX IF NOT EXISTS strikes_app ON strikes (app_id, at);
       CREATE TABLE IF NOT EXISTS suspensions (app_id TEXT PRIMARY KEY, deployment TEXT NOT NULL, since INTEGER NOT NULL, reason TEXT NOT NULL);
@@ -205,7 +206,9 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   appendAudit(entry: NewAuditEntry): void {
     this.sql.exec("INSERT INTO audit (at, action, app_id, data) VALUES (?, ?, ?, ?)", entry.at, entry.action, entry.appId ?? null, JSON.stringify(entry));
     const last = this.sql.exec<{ seq: number }>("SELECT max(seq) AS seq FROM audit").one().seq;
-    this.sql.exec("DELETE FROM audit WHERE seq <= ? OR at < ?", last - AUDIT_MAX_ENTRIES, Date.now() - AUDIT_RETENTION_MS);
+    // Two range deletes on indexes: one with OR would scan the table.
+    this.sql.exec("DELETE FROM audit WHERE seq <= ?", last - AUDIT_MAX_ENTRIES);
+    this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_RETENTION_MS);
   }
 
   audit(q: AuditQuery): AuditPage {

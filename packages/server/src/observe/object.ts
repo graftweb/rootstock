@@ -63,6 +63,7 @@ export class LogObject extends DurableObject<PlatformEnv> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, type TEXT NOT NULL, request_id TEXT, data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS entries_request ON entries (request_id) WHERE request_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS entries_at ON entries (at);
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS usage_5m (bucket INTEGER PRIMARY KEY, ${COLUMNS});
       CREATE TABLE IF NOT EXISTS usage_1d (bucket INTEGER PRIMARY KEY, ${COLUMNS});
@@ -85,7 +86,9 @@ export class LogObject extends DurableObject<PlatformEnv> {
       for (const e of entries) this.sql.exec("INSERT INTO entries (at, type, request_id, data) VALUES (?, ?, ?, ?)", e.at, e.type, e.requestId ?? null, JSON.stringify(e));
       if (entries.length) {
         const last = this.sql.exec<{ seq: number }>("SELECT max(seq) AS seq FROM entries").one().seq;
-        this.sql.exec("DELETE FROM entries WHERE seq <= ? OR at < ?", last - MAX_ENTRIES, Date.now() - RETENTION_MS);
+        // Two range deletes on indexes: one with OR would scan the table.
+        this.sql.exec("DELETE FROM entries WHERE seq <= ?", last - MAX_ENTRIES);
+        this.sql.exec("DELETE FROM entries WHERE at < ?", Date.now() - RETENTION_MS);
       }
       if (metered) {
         const values = METRICS.map((m) => Math.round(counters[m] ?? 0));

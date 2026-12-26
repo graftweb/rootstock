@@ -35,6 +35,8 @@ export interface Auth {
   appPrincipal(tenantId: string, appId: string, requestId: string): Principal;
   /** Every tenant of the deployment: registered with the operator API or named in ROOTSTOCK_ADMIN_KEYS. */
   tenantIds(): Promise<string[]>;
+  /** Whether the tenant exists (registered, or named in ROOTSTOCK_ADMIN_KEYS): from the isolate's cache, at most its window old. */
+  hasTenant(tenantId: string): Promise<boolean>;
   /** Handle /v1/token, /.well-known/jwks.json and the auth part of the admin API; undefined when the path is not auth's. */
   handle(request: Request, url: URL): Promise<Response | undefined>;
 }

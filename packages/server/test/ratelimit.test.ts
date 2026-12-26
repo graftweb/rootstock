@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RootstockError } from "@graftweb/rootstock-protocol";
-import { Buckets, DEFAULT_RATE_LIMITS, Leases, addressKey, callerKey, clientAddress, createLimiter, leaseSize, rateLimits, type LeaseSource, type RateLimit } from "../src/ratelimit.js";
+import { Buckets, DEFAULT_RATE_LIMITS, Leases, addressKey, callerKey, clientAddress, clientIp, countsAsFailure, createLimiter, leaseSize, rateLimits, type LeaseSource, type RateLimit } from "../src/ratelimit.js";
 
 /** A RateLimitObject in memory, counting the calls it gets. */
 function source(now: () => number): LeaseSource & { calls: number; fail: boolean } {
@@ -141,6 +141,9 @@ describe("callers", () => {
     expect(clientAddress(r, {})).toBeUndefined();
     expect(clientAddress(r, { ROOTSTOCK_CLIENT_IP_HEADER: "x-forwarded-for" })).toBe("1.2.3.4");
     expect(clientAddress(r, { ROOTSTOCK_CLIENT_IP_HEADER: "x-real-ip" })).toBeUndefined();
+    // The address as given, for the audit log: a client's own cf-connecting-ip is not trusted elsewhere.
+    expect(clientIp(new Request("http://x/", { headers: { "x-real-ip": "2001:db8::1" } }), { ROOTSTOCK_CLIENT_IP_HEADER: "x-real-ip" })).toBe("2001:db8::1");
+    expect(clientIp(r, {})).toBeUndefined();
   });
 
   it("count IPv6 addresses by their /64", () => {
@@ -205,6 +208,17 @@ describe("limiter", () => {
     expect(await code(limiter.admin(t))).toBeUndefined();
     expect(await code(limiter.admin(t))).toMatchObject({ limit: "admin" });
     expect(await code(limiter.token(t + "x"))).toBeUndefined();
+  });
+
+  it("counts only wrong credentials as failures, not missing, expired or revoked ones", () => {
+    const sent = new Request("http://x/", { headers: { authorization: "Bearer x" } });
+    const none = new Request("http://x/", { method: "OPTIONS" });
+    expect(countsAsFailure(sent, new RootstockError("E_TOKEN_INVALID", "signature does not verify"))).toBe(true);
+    expect(countsAsFailure(sent, new RootstockError("E_UNAUTHENTICATED", "unknown admin key"))).toBe(true);
+    expect(countsAsFailure(none, new RootstockError("E_UNAUTHENTICATED", "credentials are required"))).toBe(false);
+    expect(countsAsFailure(sent, new RootstockError("E_TOKEN_INVALID", "expired", { reason: "expired" }))).toBe(false);
+    expect(countsAsFailure(sent, new RootstockError("E_TOKEN_INVALID", "revoked", { reason: "revoked" }))).toBe(false);
+    expect(countsAsFailure(sent, new RootstockError("E_FORBIDDEN", "no scope"))).toBe(false);
   });
 
   it("refuses an address after repeated failures, and only that address", () => {

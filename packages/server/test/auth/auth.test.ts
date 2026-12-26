@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeJwt, importJwk, signJwt, verifyJwtSignature } from "@graftweb/rootstock-protocol";
+import { RootstockError, decodeJwt, importJwk, signJwt, verifyJwtSignature } from "@graftweb/rootstock-protocol";
 import type { AccessTokenClaims, AppGrant, Principal } from "@graftweb/rootstock-protocol";
 import { AuthImpl } from "../../src/auth/auth.js";
 import { ISSUER, URL_BASE, errorCode, hostKey, manifests, memoryBackend, setup, testEnv } from "./helpers.js";
@@ -164,6 +164,36 @@ describe("authenticate", () => {
     const [h, , sig] = tok.split(".");
     const payload = btoa(JSON.stringify({ ...decodeJwt(tok).payload, scope: "*" })).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
     expect(await errorCode(s.authenticate(`${h}.${payload}.${sig}`, "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+  });
+
+  it("tells an expired or revoked token from a wrong one", async () => {
+    const s = await setup();
+    const reason = async (p: Promise<unknown>) => p.then(() => undefined, (e: RootstockError) => e.detail?.reason);
+    const expired = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "contacts.read" }, "com.acme.crm");
+    s.clock.advance(2 * 3600_000);
+    expect(await reason(s.authenticate(expired, "com.acme.crm"))).toBe("expired");
+    const revoked = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "contacts.read" }, "com.acme.crm");
+    s.clock.advance(1500);
+    expect((await s.admin("POST", "/v1/users/u1/revoke")).status).toBe(200);
+    expect(await reason(s.authenticate(revoked, "com.acme.crm"))).toBe("revoked");
+    const [h, p] = revoked.split(".");
+    expect(await reason(s.authenticate(h + "." + p + ".AAAA", "com.acme.crm"))).toBeUndefined();
+  });
+
+  it("serves nothing of a tenant that does not exist, public paths included", async () => {
+    const s = await setup();
+    const publicPath = (tenantId: string) =>
+      s.auth.authenticate(new Request(URL_BASE + "/" + tenantId + "/com.acme.crm/webhooks/pay"), { tenantId, appId: "com.acme.crm", path: "/webhooks/pay" }, manifests["com.acme.crm"]!);
+    expect(await errorCode(publicPath("nobody"))).toBe("E_NOT_FOUND");
+    expect(await s.auth.hasTenant("nobody")).toBe(false);
+    // Named in ROOTSTOCK_ADMIN_KEYS without a registration.
+    expect(await s.auth.hasTenant("other")).toBe(true);
+    expect((await s.call("PUT", "/v1/tenants/beta", { token: "op-key", body: { issuer: "https://beta.test", jwks: { keys: [s.host.publicJwk] } } })).status).toBe(200);
+    expect(await s.auth.hasTenant("beta")).toBe(true);
+    expect(await errorCode(publicPath("beta"))).toBe("E_UNAUTHENTICATED");
+    expect((await s.call("DELETE", "/v1/tenants/beta", { token: "op-key" })).status).toBe(204);
+    expect(await s.auth.hasTenant("beta")).toBe(false);
+    expect(await errorCode(publicPath("beta"))).toBe("E_NOT_FOUND");
   });
 
   it("public paths need the declaration and the grant; other paths need credentials", async () => {
