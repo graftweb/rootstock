@@ -5,6 +5,7 @@
 | `notes/` | A Graft Mini App with a backend: `graft.json` + `index.html` (the front end), `rootstock.json` + `server/index.ts` + `migrations/` (the backend). Each user's notes live in the app's SQL database; the front end calls the backend with `backend(app).fetch`. Export streams the notes back as NDJSON (`GET /notes/export?pace=<ms>`, a line at a time); import uploads an NDJSON file as a stream (`POST /notes/import`). |
 | `host/` | A minimal Graft host: installs the app, registers `rootstockProxy`, and gets tokens from `rootstock dev`'s local host. Plain ES modules with an import map, no build; the app's package gets `@graftweb/rootstock-graft/app.bundle.js` as `/rootstock-graft.js`. |
 | `server.mjs` | Serves the host page, the Graft runtime origin on `*.localhost`, and `/rs/*` as a reverse proxy to the gateway. |
+| `online/` | The online end to end: `setup.mjs` and `teardown.mjs` (a fresh tenant with the notes app on a deployed Rootstock, and its deletion) and the platform checks from Node. |
 
 ## Run
 
@@ -27,3 +28,16 @@ Without a front end: `curl -X POST localhost:8788/apps/com.example.notes/notes -
 ## End to end
 
 `npx playwright install chromium firefox webkit` once, then `npm run test:e2e`: Playwright starts `rootstock dev` (fresh data) and `server.mjs` on their own ports and runs `e2e/` in Chromium, Firefox and WebKit — notes per user, a streamed export whose chunks must arrive spread out in time, and a streamed import of more than 5 MiB.
+
+## Online
+
+`playwright.online.config.ts` runs the same browser tests against a deployed Rootstock, with the front end loaded from a public Graft runtime origin (`GRAFT_RUNTIME_ORIGIN`, default `https://{app}.graftrun.top`). `server.mjs` then serves the host page on localhost and acts as the host backend: `POST /token` signs the user assertions with the key of the tenant that `online/setup.mjs` registered. `online/platform.spec.ts` adds checks from Node: the token exchange, revoking a user, and a request on the app's own origin (when `ROOTSTOCK_APP_ORIGIN` names the deployment's template).
+
+```sh
+export ROOTSTOCK_URL=https://<gateway> ROOTSTOCK_ONLINE_STATE=/tmp/online.json
+ROOTSTOCK_OPERATOR_KEY=<operator key> node online/setup.mjs
+ROOTSTOCK_APP_ORIGIN='https://{key}.<domain>' npm run test:online
+ROOTSTOCK_OPERATOR_KEY=<operator key> node online/teardown.mjs
+```
+
+The state file holds the tenant's private key: keep it out of the repository, and run the teardown. `.github/workflows/online-e2e.yml` runs this every 6 hours against the Cloudflare staging worker.

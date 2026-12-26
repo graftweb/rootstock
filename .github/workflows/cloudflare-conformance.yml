@@ -2,7 +2,9 @@ name: Cloudflare conformance
 # Deploys the platform worker to the rootstock-staging worker of the Cloudflare account in the repository secrets
 # (CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID) and runs the conformance suite against it, slow checks included.
 # Every run sets a fresh operator key; the suite's tenants are deleted afterwards, also when the run fails.
-# The staging worker has its own R2 bucket and Durable Objects: nothing is shared with other deployments.
+# The staging worker has its own R2 bucket and Durable Objects: nothing is shared with other deployments. It also owns
+# the route of its app origins (APP_ORIGIN, *.rootstock.top/*): scripts/staging/deploy.sh sets it on every deploy, here
+# and in online-e2e.yml.
 on:
   schedule:
     - cron: "17 19 * * *"
@@ -23,6 +25,8 @@ concurrency:
 env:
   STAGING_NAME: rootstock-staging
   STAGING_BUCKET: rootstock-staging-blobs
+  APP_ORIGIN: ${{ vars.ROOTSTOCK_STAGING_APP_ORIGIN || 'https://{key}.rootstock.top' }}
+  APP_ORIGIN_ZONE: ${{ vars.ROOTSTOCK_STAGING_APP_ZONE }}
 
 jobs:
   conformance:
@@ -48,34 +52,14 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           STAGING_URL: ${{ vars.ROOTSTOCK_STAGING_URL }}
         run: |
-          if [ -z "$STAGING_URL" ]; then
-            subdomain=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -er .result.subdomain)
-            STAGING_URL="https://$STAGING_NAME.$subdomain.workers.dev"
-          fi
-          key="rso_$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=\n')"
-          echo "::add-mask::$key"
-          echo "STAGING_URL=$STAGING_URL" >> "$GITHUB_ENV"
-          echo "OPERATOR_KEY=$key" >> "$GITHUB_ENV"
+          scripts/staging/deploy.sh env
           echo "TENANT_LOG=$RUNNER_TEMP/conformance-tenants" >> "$GITHUB_ENV"
-          echo "Staging: $STAGING_URL"
 
       - name: Deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: |
-          ROOTSTOCK_OPERATOR_KEY="$OPERATOR_KEY" node packages/server/scripts/deploy-cloudflare.mjs --no-build \
-            --url "$STAGING_URL" --name "$STAGING_NAME" --bucket "$STAGING_BUCKET"
-          # The generated KEK (first deploy only) stays with the worker; staging data is disposable.
-          rm -rf .rootstock
-          # Wait until the new version answers with the new operator key (404 for an unknown tenant, not 401).
-          for i in $(seq 1 30); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $OPERATOR_KEY" "$STAGING_URL/v1/tenants/conformance-probe-none")
-            [ "$code" = 404 ] && exit 0
-            sleep 2
-          done
-          echo "the staging worker does not accept the new operator key (last status $code)"; exit 1
+        run: scripts/staging/deploy.sh deploy
 
       - name: Conformance
         env:

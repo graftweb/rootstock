@@ -9,7 +9,8 @@ const config = await (await fetch("/config.json")).json();
 
 const host = await createHost({
   name: "Rootstock host example",
-  runtime: { origin: location.protocol + "//{app}." + location.host },
+  // This page's server serves the runtime origin on *.localhost, unless it names another (a public one).
+  runtime: { origin: config.runtimeOrigin ?? location.protocol + "//{app}." + location.host },
 });
 
 rootstockProxy(host, {

@@ -1,0 +1,133 @@
+name: Online end to end
+# The whole stack on the real network, every 6 hours and by hand: the current commit deployed as the Cloudflare staging
+# worker (scripts/staging/deploy.sh; it owns the route of its app origins, *.rootstock.top/*), a fresh tenant with the
+# notes example (examples/online/setup.mjs), the example host page on the runner loading the app's front end from the
+# public Graft runtime origin https://{app}.graftrun.top, and the app calling its backend on staging through
+# rootstockProxy. Chromium, Firefox and WebKit: install, calls, per-user data, streamed export and import; from Node:
+# token exchange, revocation and a request on the app's own origin (examples/playwright.online.config.ts).
+#
+# Credentials are the repository secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID only; the operator key and the
+# tenant's key are made per run, and the tenant is deleted afterwards, also when the run fails. A failed run opens an
+# issue (or leaves the open one); the next run that passes closes it.
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: cloudflare-staging
+  cancel-in-progress: false
+
+env:
+  STAGING_NAME: rootstock-staging
+  STAGING_BUCKET: rootstock-staging-blobs
+  APP_ORIGIN: ${{ vars.ROOTSTOCK_STAGING_APP_ORIGIN || 'https://{key}.rootstock.top' }}
+  APP_ORIGIN_ZONE: ${{ vars.ROOTSTOCK_STAGING_APP_ZONE }}
+  GRAFT_RUNTIME_ORIGIN: ${{ vars.GRAFT_RUNTIME_ORIGIN || 'https://{app}.graftrun.top' }}
+  TITLE: "Online end to end fails"
+
+jobs:
+  e2e:
+    if: github.repository == 'graftweb/rootstock'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # git describe in the version message needs the tags.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium firefox webkit
+        working-directory: examples
+
+      - name: Staging URL and operator key
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          STAGING_URL: ${{ vars.ROOTSTOCK_STAGING_URL }}
+        run: |
+          scripts/staging/deploy.sh env
+          echo "ROOTSTOCK_ONLINE_STATE=$RUNNER_TEMP/online-state.json" >> "$GITHUB_ENV"
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: scripts/staging/deploy.sh deploy
+
+      - name: Tenant and app
+        working-directory: examples
+        env:
+          ROOTSTOCK_URL: ${{ env.STAGING_URL }}
+          ROOTSTOCK_OPERATOR_KEY: ${{ env.OPERATOR_KEY }}
+        run: node online/setup.mjs
+
+      - name: End to end
+        working-directory: examples
+        env:
+          ROOTSTOCK_URL: ${{ env.STAGING_URL }}
+          ROOTSTOCK_APP_ORIGIN: ${{ env.APP_ORIGIN }}
+        run: |
+          set -o pipefail
+          npm run test:online 2>&1 | tee "$RUNNER_TEMP/report.txt"
+
+      - name: Delete the tenant
+        if: always() && env.OPERATOR_KEY != ''
+        working-directory: examples
+        env:
+          ROOTSTOCK_OPERATOR_KEY: ${{ env.OPERATOR_KEY }}
+        run: node online/teardown.mjs
+
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: online-e2e-traces
+          path: examples/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Open an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          open=$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then echo "already open: #$open"; exit 0; fi
+          {
+            echo "The online end to end failed ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+            if [ -s "$RUNNER_TEMP/report.txt" ]; then
+              echo
+              echo "The last lines of the test run:"
+              echo
+              echo '```'
+              tail -n 80 "$RUNNER_TEMP/report.txt"
+              echo '```'
+            else
+              echo
+              echo "It failed before the tests ran: see the run's log (deploy, tenant setup)."
+            fi
+            echo
+            echo "This issue closes itself when a later run passes. See .github/workflows/online-e2e.yml."
+          } > "$RUNNER_TEMP/issue.md"
+          gh issue create --title "$TITLE" --body-file "$RUNNER_TEMP/issue.md"
+
+      - name: Close the issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for n in $(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Passes again: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          done
