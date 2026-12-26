@@ -9,7 +9,8 @@
     "probe:dev": "wrangler dev -c probe/wrangler.jsonc",
     "probe:deploy": "wrangler deploy -c probe/wrangler.jsonc",
     "conformance": "vitest run -c vitest.config.ts",
-    "bench": "vite-node --config vitest.config.ts bench/run.ts --"
+    "bench": "vite-node --config vitest.config.ts bench/run.ts --",
+    "upgrade": "vite-node --config vitest.config.ts upgrade/run.ts --"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261223.1",

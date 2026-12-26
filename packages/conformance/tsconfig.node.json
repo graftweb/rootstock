@@ -21,6 +21,7 @@
   "include": [
     "suite",
     "bench",
+    "upgrade/run.ts",
     "vitest.config.ts"
   ]
 }
