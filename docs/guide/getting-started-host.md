@@ -4,10 +4,10 @@ A host backend connects to Rootstock once (a key pair and a tenant), then, as it
 
 ## 1. Run Rootstock
 
-For development, `rootstock dev` (from `@graftweb/rootstock-cli`) runs everything locally and registers a tenant for you; see [Getting started: app](getting-started-app.md#5-run-it-locally). To run Rootstock yourself:
+For development, `rootstock dev` (from `@graftweb/rootstock-cli`) runs everything locally and registers a tenant for you; see [Getting started: app](getting-started-app.md#7-run-it-locally). To run Rootstock yourself:
 
 ```sh
-npm install @graftweb/rootstock-cli
+npm install @graftweb/rootstock-cli @graftweb/rootstock-server workerd
 npx rootstock serve --port 8787 --data ./rootstock-data
 ```
 
@@ -15,7 +15,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 |---|---|
 | `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens, so changing it invalidates every token issued so far |
 | `ROOTSTOCK_KEK` | 32 random bytes, base64: seals secrets and signing keys at rest. Generated into the data directory on first `serve` if unset |
-| `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Without it the operator API is closed |
+| `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Generated into the data directory (`operator-key`) on first `serve` if unset; `serve` prints where |
 | `ROOTSTOCK_APP_ORIGIN` | optional: `https://{key}.<domain>`, to serve each app on its own origin too ([App origins](app-origins.md)) |
 | `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` or `tenant:key:expiry` pairs (expiry an ISO 8601 date or date-time), comma separated: static admin keys for the admin API, for development and single-tenant deployments |
 | `ROOTSTOCK_CLIENT_IP_HEADER` | the request header with the client's address, set by whatever is in front of the gateway: `cf-connecting-ip` on Cloudflare (preset), the reverse proxy's header (such as `x-real-ip`) on your own server. Unset, nothing is limited per address |
@@ -60,10 +60,13 @@ Every call signs a fresh short JWT with your key (`private_key_jwt`: iss = sub =
 ## 4. Publish a backend
 
 ```sh
+npx rootstock secrets set MAIL_KEY --app com.example.notes --url https://rs.example.com --key "$ROOTSTOCK_ADMIN_KEY" < mail-key.txt
 npx rootstock deploy ./notes --url https://rs.example.com --key "$ROOTSTOCK_ADMIN_KEY"
 ```
 
-or from your backend, for example when an AI assistant in your host built the package:
+Set the secrets the manifest marks `required` first (`admin.putSecret`, or as above): a deployment without them is refused with `E_SECRET_MISSING`. A secret can be set before the app's first deployment.
+
+Or from your backend, for example when an AI assistant in your host built the package:
 
 ```ts
 await admin.putPackage("com.example.notes", digest, zip);           // idempotent; the digest is checked
@@ -86,7 +89,11 @@ const req = await admin.authRequests("com.example.notes");
 await admin.putGrant(
   "com.example.notes",
   {
-    appPermissions: req.requested.app,      // with its own identity (cron, queues, { as: "app" })
+    appPermissions: [
+      ...req.requested.app,                 // with its own identity (cron, queues, { as: "app" })
+      ...req.requested.egress.map((origin) => ({ resource: "net:" + origin, access: ["fetch"] })),   // egress
+      ...req.requested.public.map((prefix) => ({ resource: "public:" + prefix, access: ["anonymous"] })), // public paths
+    ],
     delegable: req.requested.delegate,      // the most it may do for a user
     offline: req.requested.offline,         // whether it may act for users who are away
     basedOnManifest: req.manifestHash,
@@ -240,7 +247,8 @@ const secrets = await admin.audit({ action: "secret.put" });
 ```
 
 The log is append-only and keeps the last 100 000 entries of a tenant for at most 400 days; page with `after: page.cursor` or `before: page.items[0].id`.
-## 12. Remove data
+
+## 13. Remove data
 
 | To remove | Do |
 |---|---|
@@ -249,7 +257,7 @@ The log is append-only and keeps the last 100 000 entries of a tenant for at mos
 | a user's data in every app | `admin.purgeUser(userId)` — each installed app gets a `purgeUser` event and deletes what it keeps about the user; the result lists `purged`, `unsupported` (the app has no handler) or `failed` per app, so retry the failed ones. Rootstock only stores per-user data as consents: delete those with `deleteConsent`, or `revokeUser` |
 | a tenant | `createOperatorClient(…).deleteTenant(tenantId)` — every app is uninstalled at once; their data and the tenant's shared resources are deleted in the background, and deployments to the tenant id are refused until that is done |
 
-## 13. Back up and restore
+## 14. Back up and restore
 
 | Where | How |
 |---|---|

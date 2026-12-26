@@ -16,7 +16,7 @@ notes/
 
 ```sh
 npm install @graftweb/rootstock
-npm install -D @graftweb/rootstock-cli
+npm install -D @graftweb/rootstock-cli @graftweb/rootstock-server workerd   # the last two run Rootstock locally (rootstock dev)
 ```
 
 ## 2. rootstock.json
@@ -174,7 +174,7 @@ npx rootstock check notes
 npx rootstock dev notes
 ```
 
-`rootstock dev` runs Rootstock on `workerd` (port 8787, data in `notes/.rootstock/dev`), registers a local tenant `dev` with a key of its own, deploys `notes` on every change, and grants everything the app asks for. Secrets come from `notes/.dev.vars` (`MAIL_KEY=…`). It also runs a local host on port 8788, which signs assertions for a default user:
+`rootstock dev` runs Rootstock on `workerd` (port 8787, data in `notes/.rootstock/dev`), registers a local tenant `dev` with a key of its own, deploys `notes` on every change, and grants everything the app asks for. Secrets come from `notes/.dev.vars`, one `NAME=value` per line: create it before the first run when the manifest has a `required` secret (here `MAIL_KEY=…`), or the deployment fails with `E_SECRET_MISSING` until you do. Keep `.dev.vars` and `.rootstock/` out of version control. It also runs a local host on port 8788, which signs assertions for a default user:
 
 ```sh
 curl -X POST localhost:8788/apps/com.example.notes/notes -H 'content-type: application/json' -d '{"text":"hi"}'
@@ -194,6 +194,7 @@ Rootstock refuses a deployment whose already-applied migration was edited (`E_MI
 `@graftweb/rootstock/testing` runs the worker in Node.js (22.13 or later: SQL uses `node:sqlite`). It gives the worker in-memory bindings for `rootstock.json` with the migrations applied, and calls it with a principal of your choosing:
 
 ```ts
+// notes/test/notes.test.ts; run vitest from the directory that holds notes/ (dir is relative to it)
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createTestEnv, type TestEnv } from "@graftweb/rootstock/testing";
 import type { Env } from "../rootstock-env";

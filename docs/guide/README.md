@@ -41,4 +41,4 @@ Rootstock and [Graft](https://github.com/graftweb/graft) work together without d
 | `@graftweb/rootstock-server` | the platform: gateway, control plane, auth and infrastructure, for workerd and Cloudflare |
 | `@graftweb/rootstock-protocol` | shared types, the manifest schema, error codes |
 
-The design behind all this is in [docs/design](../design/README.md) (in Chinese), and the feasibility study in [docs/feasibility](../feasibility/README.md).
+These pages follow the repository's `main`; a feature added since the last release on npm needs the next one (see [docs/release-notes](../release-notes)). The design behind all this is in [docs/design](../design/README.md) (in Chinese, with an [English translation](../design/en/README.md)), and the feasibility study in [docs/feasibility](../feasibility/README.md).
