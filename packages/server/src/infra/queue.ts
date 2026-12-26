@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type DeadLetter, type PlatformEvent, type PlatformEventOutcome, type QueueInfo } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { ALARM_START_MS, DELIVERY_TIMEOUT_MS, OFFLINE_CODES, OFFLINE_RETRY_MS } from "../internal.js";
+import { hasObjects } from "../objects.js";
 import { logObject } from "../observe/index.js";
 import { deliverEvent } from "./delivery.js";
 import { capture, type Result } from "./result.js";
@@ -417,7 +418,7 @@ export class QueueObject extends DurableObject<PlatformEnv> {
     if (!alerting && backlog >= threshold) {
       this.setConfig("alerting", "true");
       const who = this.identity();
-      if (!who || !this.env.LOGS) return;
+      if (!who || !hasObjects(this.env, "LOGS")) return;
       const message = `queue ${who.binding}: backlog ${backlog} reached the alert threshold ${threshold}`;
       console.warn(JSON.stringify({ rootstock: "alert", tenantId: who.tenantId, appId: who.appId, resource: who.binding, backlog, threshold, message }));
       this.ctx.waitUntil(
