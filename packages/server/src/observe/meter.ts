@@ -29,13 +29,13 @@ export function isEmpty(c: Counters): boolean {
   return !Object.values(c).some((v) => v);
 }
 
-/** What request and event entries count. */
+/** What request and event entries count. The smoke check of a deployment (event "health") is the platform's, not the app's. */
 export function countEntries(entries: readonly NewLogEntry[]): Counters {
   const c: Counters = {};
   for (const e of entries) {
     if (e.type === "request") {
       add(c, { requests: 1, wallMs: e.wallMs, ...(e.status >= 500 ? { errors: 1 } : e.status >= 400 ? { clientErrors: 1 } : {}) });
-    } else if (e.type === "event") {
+    } else if (e.type === "event" && e.event !== "health") {
       add(c, { events: 1, eventWallMs: e.wallMs, ...(e.status < 200 || e.status >= 300 ? { eventErrors: 1 } : {}) });
     }
   }
