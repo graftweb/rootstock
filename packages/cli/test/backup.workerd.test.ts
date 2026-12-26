@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { createAdminClient } from "@graftweb/rootstock-host";
+import { createAdminClient, createOperatorClient, generateSigningKey, signAdminJwt } from "@graftweb/rootstock-host";
 import { backup } from "../src/backup.js";
 import { deploy } from "../src/deploy.js";
 import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
@@ -34,17 +34,21 @@ afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-async function start(dataDir: string): Promise<string> {
+async function start(dataDir: string): Promise<{ url: string; operatorKey: string }> {
   const port = await freePort();
   const url = "http://127.0.0.1:" + port;
-  runs.push(await superviseWorkerd({ port, host: "127.0.0.1", dataDir, url, adminKeys: "t1:key1", quiet: true, watchdog: false }));
-  return url;
+  const run = await superviseWorkerd({ port, host: "127.0.0.1", dataDir, url, adminKeys: "t1:key1", quiet: true, watchdog: false });
+  runs.push(run);
+  return { url, operatorKey: run.operatorKey };
 }
 
 describe.skipIf(!built)("backup with workerd", () => {
   it("copies a running data directory that another workerd then serves", { timeout: 60_000 }, async () => {
     dir = await mkdtemp(join(tmpdir(), "rootstock-backup-"));
-    const url = await start(join(dir, "data"));
+    const { url, operatorKey } = await start(join(dir, "data"));
+    // The host calls its apps with admin JWTs (a static admin key opens /v1 only); the copy keeps the registration.
+    const { key, publicJwk } = await generateSigningKey("EdDSA");
+    await createOperatorClient({ url, operatorKey }).putTenant("t1", { issuer: "https://host.test/t1", jwks: { keys: [publicJwk] } });
     const source = join(dir, "app");
     await mkdir(join(source, "server"), { recursive: true });
     await mkdir(join(source, "migrations"), { recursive: true });
@@ -80,7 +84,8 @@ describe.skipIf(!built)("backup with workerd", () => {
     const admin = createAdminClient({ url, tenantId: "t1", apiKey: "key1" });
     await admin.putSecret("com.test.notes", "TOKEN", "sealed-with-the-kek");
     await deploy({ url, key: "key1", source });
-    const call = (base: string, path: string) => fetch(base + "/t1/com.test.notes" + path, { headers: { authorization: "Bearer key1" } });
+    const call = async (base: string, path: string) =>
+      fetch(base + "/t1/com.test.notes" + path, { headers: { authorization: "Bearer " + (await signAdminJwt(key, { tenantId: "t1", url: base })) } });
     for (let n = 1; n <= 20; n++) expect(await (await call(url, "/?n=" + n)).text()).toBe("ok");
 
     // Writes go on while the backup runs.
@@ -97,7 +102,7 @@ describe.skipIf(!built)("backup with workerd", () => {
     expect(await readFile(join(dir, "copy", "kek"), "utf8")).toBe(await readFile(join(dir, "data", "kek"), "utf8"));
     await expect(backup({ dataDir: join(dir, "data"), out: join(dir, "copy") })).rejects.toThrow(/not empty/);
 
-    const copy = await start(join(dir, "copy"));
+    const { url: copy } = await start(join(dir, "copy"));
     const res = await call(copy, "/");
     expect(res.status, await res.clone().text()).toBe(200);
     const body = (await res.json()) as { notes: number[]; missing: number[]; kv: string; file: string; token: string };
