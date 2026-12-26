@@ -115,8 +115,10 @@ Webhooks and public APIs have no user and no host token. An app lists path prefi
 
 | What | Takes effect |
 |---|---|
-| deleting or changing a grant | on the next request, for every token |
-| deleting a consent | on the next offline call |
-| `POST /v1/users/{userId}/revoke` | the user's tokens issued, and offline consents recorded, before `before` (default now) |
+| deleting or changing a grant | for every token, within `ROOTSTOCK_AUTH_CACHE_MS` (default 2 s) |
+| deleting a consent | on offline calls, within the same window |
+| `POST /v1/users/{userId}/revoke` | the user's tokens issued, and offline consents recorded, before `before` (default now), within the same window |
 | removing a key from the tenant's JWKS | new assertions with it fail; tokens already issued live out their five minutes |
 | Rootstock's own signing keys | rotate every 30 days; the previous key stays published, so tokens in flight still verify |
+
+Requests reuse what an isolate read of the tenant's grants, consents, revocations and policy for up to `ROOTSTOCK_AUTH_CACHE_MS`. That way a request does not wait for the tenant's state. Token exchange always reads fresh, so a revoked user cannot get a new token.

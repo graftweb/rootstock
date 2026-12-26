@@ -61,6 +61,11 @@ export interface PlatformEnv {
    * can tell which app held up a process it restarts. Set by the workerd config; not for Cloudflare.
    */
   ROOTSTOCK_INFLIGHT_LOG?: "stdout";
+   * How long an isolate reuses what it read of a tenant's grants, consents, revocations and policy, in
+   * milliseconds (default 2000; "0" reads on every request). Changes made in other isolates take effect
+   * within it.
+   */
+  ROOTSTOCK_AUTH_CACHE_MS?: string;
 }
 
 /**

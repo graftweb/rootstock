@@ -19,11 +19,12 @@ import type { PlatformEnv } from "../env.js";
 import type { AdminIdentity, Auth, AuthDeps, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
 import { handleApi } from "./api.js";
+import { cacheWindow, ContextCache } from "./cache.js";
 import { TenantKeys } from "./jwks.js";
 import { KeyRing } from "./keys.js";
 import { effectiveAppScopes, effectiveHostScopes, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
 import type { Effective } from "./scopes.js";
-import type { RemoteAuthState, StoredConsent, TenantContext } from "./store.js";
+import type { AuthMethod, RemoteAuthState, StoredConsent, TenantContext } from "./store.js";
 
 /** Longest a host assertion or admin JWT may live (exp - iat), seconds. */
 export const MAX_ASSERTION_SECONDS = 300;
@@ -46,6 +47,28 @@ export interface AuthOptions extends AuthDeps {
   backend?: AuthBackend;
   now?: () => number;
   fetch?: typeof fetch;
+  /** How long a tenant context is reused, milliseconds. Default ROOTSTOCK_AUTH_CACHE_MS, or 2000. */
+  cacheMs?: number;
+}
+
+/** AuthState methods that do not change what context() returns; every other call drops cached contexts. */
+const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getGrant", "getConsent", "getRevokedBefore", "useJti", "tenantByIssuer", "signingKeys"]);
+
+/** The backend, telling `written` about every write to a tenant's state once it is done. */
+function watchWrites(backend: AuthBackend, written: (tenantId: string) => void): AuthBackend {
+  return {
+    platform: () => backend.platform(),
+    tenant(tenantId) {
+      const state = backend.tenant(tenantId);
+      return new Proxy(state, {
+        get(target, method: string) {
+          const fn = target[method as AuthMethod] as (...args: unknown[]) => Promise<unknown>;
+          if (READS.has(method as AuthMethod)) return fn;
+          return (...args: unknown[]) => fn.apply(target, args).finally(() => written(tenantId));
+        },
+      });
+    },
+  };
 }
 
 /** The AuthObject stubs of env.AUTH, as an AuthBackend. */
@@ -57,11 +80,13 @@ export function durableBackend(env: PlatformEnv): AuthBackend {
   return { tenant: (id) => stub(id), platform: () => stub(PLATFORM_OBJECT) };
 }
 
-// Isolate-wide caches, so that every createAuth in an isolate shares keys and JWKS.
 /** "key:expiry" at the end of a ROOTSTOCK_ADMIN_KEYS pair: the key, then an ISO 8601 date or date-time. */
 const STATIC_KEY_EXPIRY = /^(.*):(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?)$/;
+
+// Isolate-wide caches, so that every createAuth in an isolate shares keys and JWKS.
 const rings = new Map<string, KeyRing>();
 const tenantKeyCaches = new Map<string, TenantKeys>();
+const contextCaches = new Map<string, ContextCache>();
 
 export function createAuth(env: PlatformEnv, deps: AuthOptions = {}): Auth {
   return new AuthImpl(env, deps);
@@ -117,6 +142,7 @@ export class AuthImpl implements Auth {
   readonly backend: AuthBackend;
   readonly keys: KeyRing;
   readonly tenantKeys: TenantKeys;
+  readonly contexts: ContextCache;
   readonly manifestOf: (tenantId: string, appId: string) => Promise<RootstockManifest | undefined>;
 
   constructor(
@@ -125,17 +151,26 @@ export class AuthImpl implements Auth {
   ) {
     this.url = env.ROOTSTOCK_URL.replace(/\/+$/, "");
     this.now = options.now ?? Date.now;
-    this.backend = options.backend ?? durableBackend(env);
     this.manifestOf = options.manifest ?? (async () => undefined);
-    if (options.backend || options.now || options.fetch) {
+    const window = options.cacheMs ?? cacheWindow(env.ROOTSTOCK_AUTH_CACHE_MS);
+    if (options.backend || options.now || options.fetch || options.cacheMs !== undefined) {
       this.keys = new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       this.tenantKeys = new TenantKeys(options.fetch ?? fetch, this.now);
+      this.contexts = new ContextCache(window, this.now);
     } else {
       this.keys = rings.get(this.url) ?? new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       rings.set(this.url, this.keys);
       this.tenantKeys = tenantKeyCaches.get(this.url) ?? new TenantKeys(fetch, this.now);
       tenantKeyCaches.set(this.url, this.tenantKeys);
+      this.contexts = contextCaches.get(this.url) ?? new ContextCache(window, this.now);
+      contextCaches.set(this.url, this.contexts);
     }
+    this.backend = watchWrites(options.backend ?? durableBackend(env), (tenantId) => this.contexts.invalidate(tenantId));
+  }
+
+  /** What a request needs from the tenant: from the isolate's cache, at most the cache window old. */
+  context(tenantId: string, userId: string | undefined, appIds: string[]): Promise<TenantContext> {
+    return this.contexts.get(tenantId, userId, appIds, () => this.backend.tenant(tenantId).context(userId, appIds));
   }
 
   nowSeconds(): number {
@@ -291,13 +326,12 @@ export class AuthImpl implements Auth {
   async authenticate(request: Request, target: Target, manifest: RootstockManifest): Promise<Principal> {
     const requestId = requestIdOf(request);
     const token = bearer(request);
-    const state = this.backend.tenant(target.tenantId);
     if (!token) {
-      const grant = (await state.context(undefined, [target.appId])).grants[target.appId];
+      const grant = (await this.context(target.tenantId, undefined, [target.appId])).grants[target.appId];
       if (publicPrefixFor(target.path, manifest, grant) !== undefined) return { tenantId: target.tenantId, kind: "anonymous", scopes: [], requestId };
       throw new RootstockError("E_UNAUTHENTICATED", "credentials are required");
     }
-    if (isAccessToken(token)) return this.principalFromToken(token, target, manifest, state, requestId);
+    if (isAccessToken(token)) return this.principalFromToken(token, target, manifest, requestId);
     // A static admin key opens the admin API only: on app paths the host signs an admin JWT.
     if (!isJwt(token)) throw new RootstockError("E_UNAUTHENTICATED", "static admin keys are accepted on /v1 only; send an access token or an admin JWT");
     const { tenantId } = await this.admin(request);
@@ -305,11 +339,11 @@ export class AuthImpl implements Auth {
     return { tenantId, kind: "host", scopes: ["*"], requestId };
   }
 
-  async principalFromToken(token: string, target: Target, manifest: RootstockManifest, state: RemoteAuthState, requestId: string): Promise<Principal> {
+  async principalFromToken(token: string, target: Target, manifest: RootstockManifest, requestId: string): Promise<Principal> {
     const c = await this.verifyAccessToken(token, `app:${target.appId}`, target.tenantId);
     const sub = str(c.sub);
     const azp = str(c.azp);
-    const ctx = await state.context(sub, azp !== undefined ? [azp] : []);
+    const ctx = await this.context(target.tenantId, sub, azp !== undefined ? [azp] : []);
     if (!ctx.tenant) throw new RootstockError("E_TOKEN_INVALID", "unknown tenant");
     if (sub !== undefined && ctx.revokedBefore !== undefined && c.iat * 1000 < ctx.revokedBefore) throw new RootstockError("E_TOKEN_INVALID", "revoked");
     const hostDelegated = c.act?.sub === "host";
@@ -368,7 +402,7 @@ export class AuthImpl implements Auth {
     if (chain.length > MAX_CHAIN) throw new RootstockError("E_CHAIN_TOO_LONG", `${chain.join(" → ")} → ${target.appId}`, { chain });
     const mode = this.mode(from, options);
     const userId = mode.kind === "app" ? undefined : mode.userId;
-    const ctx = await this.backend.tenant(caller.tenantId).context(userId, [caller.appId]);
+    const ctx = await this.context(caller.tenantId, userId, [caller.appId]);
     const grant = ctx.grants[caller.appId];
     const self = caller.appId === target.appId;
     const base = { tenantId: caller.tenantId, requestId: from.requestId, chain };
@@ -408,7 +442,7 @@ export class AuthImpl implements Auth {
     if (from.tenantId !== caller.tenantId) throw new RootstockError("E_FORBIDDEN", "the principal belongs to another tenant");
     const mode = this.mode(from, options);
     const userId = mode.kind === "app" ? undefined : mode.userId;
-    const ctx = await this.backend.tenant(caller.tenantId).context(userId, [caller.appId]);
+    const ctx = await this.context(caller.tenantId, userId, [caller.appId]);
     const url = ctx.tenant?.hostUrl;
     if (!url) throw new RootstockError("E_NOT_FOUND", "the tenant registered no hostUrl");
     const grant = ctx.grants[caller.appId];

@@ -39,6 +39,7 @@ interface WorkerdOptions {
   kek: string;
   adminKeys?: string;
   operatorKey?: string;
+  authCacheMs?: number;
   workerScript: string;
   clientIpHeader?: string;
   rateLimits?: string;
@@ -110,6 +111,8 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
   const kek = process.env.ROOTSTOCK_KEK ?? (await persisted(join(o.dataDir, "kek"), () => randomBytes(32).toString("base64")));
   const operatorKey = o.operatorKey ?? process.env.ROOTSTOCK_OPERATOR_KEY ?? (await persisted(join(o.dataDir, "operator-key"), () => "op_" + randomBytes(24).toString("base64url")));
   const dataDir = resolve(o.dataDir);
+  const cacheMs = process.env.ROOTSTOCK_AUTH_CACHE_MS;
+  if (cacheMs !== undefined && !/^\d+$/.test(cacheMs.trim())) throw new CliError("ROOTSTOCK_AUTH_CACHE_MS must be a whole number of milliseconds");
   const opts: WorkerdOptions = {
     port: o.port,
     host: o.host,
@@ -121,6 +124,7 @@ async function prepare(o: ServeOptions, inflight = false): Promise<Prepared> {
     workerScript,
     ...(o.adminKeys ? { adminKeys: o.adminKeys } : {}),
     ...(inflight ? { inflightLog: true } : {}),
+    ...(cacheMs !== undefined ? { authCacheMs: Number(cacheMs) } : {}),
   };
   // Behind a reverse proxy: the header it sets to the client's address, and limit overrides.
   if (process.env.ROOTSTOCK_CLIENT_IP_HEADER) opts.clientIpHeader = process.env.ROOTSTOCK_CLIENT_IP_HEADER;

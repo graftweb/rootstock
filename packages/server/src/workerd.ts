@@ -21,6 +21,8 @@ export interface WorkerdConfigOptions {
   adminKeys?: string;
   /** ROOTSTOCK_OPERATOR_KEY. */
   operatorKey?: string;
+  /** ROOTSTOCK_AUTH_CACHE_MS: how long the gateway reuses a tenant's grants, consents and revocations. Default 2000. */
+  authCacheMs?: number;
   /** Absolute path of the bundled platform worker (@graftweb/rootstock-server/worker.js). */
   workerScript: string;
   /**
@@ -80,6 +82,7 @@ export function workerdConfig(o: WorkerdConfigOptions): string {
     ...text("ROOTSTOCK_RATE_LIMITS", o.rateLimits),
     ...text("ROOTSTOCK_INFLIGHT_LOG", o.inflightLog ? "stdout" : undefined),
     ...text("ROOTSTOCK_BREAKER", o.breaker),
+    ...text("ROOTSTOCK_AUTH_CACHE_MS", o.authCacheMs === undefined ? undefined : String(o.authCacheMs)),
   ];
   const namespaces = objects.map(
     (b) => `(className = ${str(DURABLE_OBJECT_CLASSES[b])}, uniqueKey = ${str("rootstock-" + b.toLowerCase())}, enableSql = true)`,
