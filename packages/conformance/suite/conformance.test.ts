@@ -491,16 +491,26 @@ describe("deployment safety", () => {
 
 describe("rate limits", () => {
   const BENCH = "bench.main";
+  const FLOOD_CONNECTIONS = 50;
   const ping = (userId: string) => t.call(BENCH, "/ping", { as: { userId } });
   const flood = async (users: string[], each: number) => {
     // Tokens first (the token client caches them), so the flood is only app requests.
     for (const u of users) await t.tokens.exchange({ app: BENCH, userId: u });
-    const responses = await Promise.all(users.flatMap((u) => Array.from({ length: each }, () => ping(u))));
+    // At most FLOOD_CONNECTIONS requests at once: hundreds of simultaneous connections overflow a local listen
+    // backlog (ECONNRESET on macOS). The default app limit (100/s, burst 200) is still far exceeded.
+    const queue = users.flatMap((u) => Array.from({ length: each }, () => u));
+    const results: { status: number; body: string; retryAfter: string | null }[] = [];
+    const worker = async () => {
+      for (let u = queue.shift(); u !== undefined; u = queue.shift()) {
+        const r = await ping(u);
+        results.push({ status: r.status, body: await r.text(), retryAfter: r.headers.get("retry-after") });
+      }
+    };
+    await Promise.all(Array.from({ length: FLOOD_CONNECTIONS }, worker));
     const limited: { limit?: string; retryAfter: string | null }[] = [];
-    for (const r of responses) {
-      const body = await r.text();
-      if (r.status === 429) limited.push({ limit: (JSON.parse(body) as { error: { detail?: { limit?: string } } }).error.detail?.limit, retryAfter: r.headers.get("retry-after") });
-      else expect(r.status, body).toBe(200);
+    for (const r of results) {
+      if (r.status === 429) limited.push({ limit: (JSON.parse(r.body) as { error: { detail?: { limit?: string } } }).error.detail?.limit, retryAfter: r.retryAfter });
+      else expect(r.status, r.body).toBe(200);
     }
     return limited;
   };
