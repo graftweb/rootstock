@@ -26,6 +26,7 @@ import { admin, adminClient } from "./admin.js";
 import { deploy } from "./deploy.js";
 import { formatLogLine } from "./logs.js";
 import { trackInflight, type InflightTracker } from "./inflight.js";
+import { reap } from "./reaper.js";
 import { CliError, formatIssues } from "./report.js";
 import { TYPES_FILE, writeTypes } from "./types.js";
 import { logWatchdog, supervise, type Probe, type Supervised, type WatchdogEvent, type WatchdogHooks, type WatchdogOptions } from "./watchdog.js";
@@ -268,6 +269,7 @@ async function launch(p: Prepared, o: Pick<ServeOptions, "quiet" | "onLine">): P
   // With the in-flight log or onLine, stdout is read here: the platform's in-flight lines are kept, the rest passed on.
   const read = p.inflight || o.onLine !== undefined;
   const child = spawn(p.bin, ["serve", p.configFile, "--experimental"], { stdio: ["ignore", read ? "pipe" : o.quiet ? "ignore" : "inherit", o.quiet ? "ignore" : "inherit"] });
+  reap(child);
   if (read) {
     const tracker = trackInflight(child, o.onLine ?? (o.quiet ? undefined : (line) => process.stdout.write(line + "\n")));
     if (p.inflight) trackers.set(child, tracker);
