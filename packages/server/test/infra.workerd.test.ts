@@ -39,7 +39,7 @@ export default {
         out.attach = await error(() => db.exec("ATTACH 'x' AS x"));
         out.two = await error(() => db.prepare("SELECT 1; SELECT 2").all());
         out.undefinedParam = await error(() => db.prepare("SELECT ?").bind(undefined).all());
-        out.exec = await db.exec("CREATE TABLE IF NOT EXISTS t2 (x); INSERT INTO t2 VALUES (1);");
+        out.exec = await db.exec("CREATE TABLE IF NOT EXISTS t2 (x); INSERT INTO t2 VALUES (1); -- done\n");
         out.master = (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '_cf%' ORDER BY name").all()).results.map((r) => r.name);
         return json(out);
       }
@@ -243,6 +243,18 @@ describe("infra in workerd", () => {
     expect(await again.json()).toEqual({ schemaVersion: 3, applied: ["0003_ok.sql"] });
     const tx = await post("/migrate", { binding: "DB", migrations: [...migrations.DB, { name: "0003_ok.sql", sql: "CREATE TABLE three (x);" }, { name: "0004.sql", sql: "BEGIN;" }] });
     expect(((await tx.json()) as any).error.code).toBe("E_MIGRATION_FAILED");
+    const commented = await post("/migrate", {
+      binding: "DB",
+      migrations: [
+        ...migrations.DB,
+        { name: "0003_ok.sql", sql: "CREATE TABLE three (x);" },
+        { name: "0004_comments.sql", sql: "-- four\nCREATE TABLE four (x); -- trailing\n/* a block\n   comment */\n" },
+        { name: "0005_unterminated.sql", sql: "CREATE TABLE five (x) -- no semicolon" },
+        { name: "0006_empty.sql", sql: "-- nothing yet\n" },
+      ],
+      dryRun: true,
+    });
+    expect(await commented.json()).toEqual({ schemaVersion: 6, applied: ["0004_comments.sql", "0005_unterminated.sql", "0006_empty.sql"] });
   });
 
   it("stores KV values, large ones too", async () => {

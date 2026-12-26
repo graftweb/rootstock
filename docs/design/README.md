@@ -225,7 +225,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.4 迁移
 
-`migrate(tenant, app, binding, migrations, { dryRun })`：按文件名排序；已执行的迁移按 SHA-256 比对，被改动或从包里消失 → `E_MIGRATION_CHANGED`；所有待执行迁移在**一个事务**里执行，任一失败 → `E_MIGRATION_FAILED`（`detail.migration`），库保持原状——因此不需要迁移前快照。`dryRun` 执行后回滚（草稿 promote 前在生产库上试跑）。迁移内同样不允许事务语句。schemaVersion = 已执行迁移数。
+`migrate(tenant, app, binding, migrations, { dryRun })`：按文件名排序；已执行的迁移按 SHA-256 比对，被改动或从包里消失 → `E_MIGRATION_CHANGED`；所有待执行迁移在**一个事务**里执行，任一失败 → `E_MIGRATION_FAILED`（`detail.migration`），库保持原状——因此不需要迁移前快照。`dryRun` 执行后回滚（草稿 promote 前在生产库上试跑）。迁移内同样不允许事务语句。执行前去掉末尾的注释与空白（`executable()`；SQLite 的多语句 exec 遇到只有注释的结尾会报 "SQL code did not contain a statement"），只有注释的迁移照常记为已执行、不跑 SQL；`env.DB.exec()` 同样处理。schemaVersion = 已执行迁移数。
 
 ### 10.5 KV 与 Blob
 

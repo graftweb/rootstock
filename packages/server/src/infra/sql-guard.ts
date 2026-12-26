@@ -28,6 +28,8 @@ const RESERVED_PREFIXES = ["_rootstock_", "_cf_"];
 interface Token {
   kind: "word" | "quoted" | "symbol";
   text: string;
+  /** The offset just past the token in the SQL text. */
+  end: number;
 }
 
 /** Split SQL into tokens, dropping comments, whitespace and string literals. */
@@ -45,25 +47,35 @@ export function tokenize(sql: string): Token[] {
       i = end < 0 ? n : end + 2;
     } else if (c === "'") {
       i = skipQuoted(sql, i, "'");
-      tokens.push({ kind: "symbol", text: "'" });
+      tokens.push({ kind: "symbol", text: "'", end: i });
     } else if (c === '"' || c === "`" || c === "[") {
       const close = c === "[" ? "]" : c;
       const end = skipQuoted(sql, i, close);
-      tokens.push({ kind: "quoted", text: sql.slice(i + 1, end - 1).replaceAll(close + close, close) });
+      tokens.push({ kind: "quoted", text: sql.slice(i + 1, end - 1).replaceAll(close + close, close), end });
       i = end;
     } else if (/[A-Za-z_]/.test(c)) {
       let j = i + 1;
       while (j < n && /[A-Za-z0-9_$]/.test(sql[j]!)) j++;
-      tokens.push({ kind: "word", text: sql.slice(i, j) });
+      tokens.push({ kind: "word", text: sql.slice(i, j), end: j });
       i = j;
     } else if (/\s/.test(c)) {
       i++;
     } else {
-      tokens.push({ kind: "symbol", text: c });
+      tokens.push({ kind: "symbol", text: c, end: i + 1 });
       i++;
     }
   }
   return tokens;
+}
+
+/**
+ * The text up to the end of its last statement: SQLite's multi-statement exec fails on a tail that holds only
+ * comments ("SQL code did not contain a statement"), so trailing comments and whitespace go. "" when the text
+ * has no statement at all.
+ */
+export function executable(sql: string): string {
+  const tokens = tokenize(sql);
+  return tokens.length ? sql.slice(0, tokens[tokens.length - 1]!.end) : "";
 }
 
 function skipQuoted(sql: string, start: number, close: string): number {
@@ -87,7 +99,7 @@ export function checkSql(sql: string): Statement[] {
   let current: Token[] = [];
   // BEGIN … END (trigger bodies) and CASE … END nest; a ";" inside them does not end the statement.
   let depth = 0;
-  for (const token of [...tokenize(sql), { kind: "symbol", text: ";" } as Token]) {
+  for (const token of [...tokenize(sql), { kind: "symbol", text: ";", end: sql.length } as Token]) {
     if (token.kind === "word") {
       const word = token.text.toUpperCase();
       if (word === "CASE" || (word === "BEGIN" && current.length > 0)) depth++;

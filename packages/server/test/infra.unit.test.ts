@@ -3,7 +3,7 @@ import { nextRun, parseCron } from "../src/infra/cron.js";
 import { fingerprint, openSecret, sealSecret } from "../src/infra/crypto.js";
 import { parseQuota } from "../src/infra/names.js";
 import { BINDINGS_SHIM_SOURCE } from "../src/infra/shim.js";
-import { checkSingle, checkSql } from "../src/infra/sql-guard.js";
+import { checkSingle, checkSql, executable } from "../src/infra/sql-guard.js";
 import { crc32, zipStream } from "../src/infra/zip.js";
 
 const code = (fn: () => unknown) => {
@@ -16,6 +16,13 @@ const code = (fn: () => unknown) => {
 };
 
 describe("SQL guard", () => {
+  it("cuts trailing comments off for exec", () => {
+    expect(executable("CREATE TABLE t (x); -- done\n/* more */\n")).toBe("CREATE TABLE t (x);");
+    expect(executable("SELECT '-- not a comment' -- one\n")).toBe("SELECT '-- not a comment'");
+    expect(executable('SELECT "a/*b" /* c */')).toBe('SELECT "a/*b"');
+    expect(executable("-- only\n/* comments */  ")).toBe("");
+  });
+
   it("classifies reads and writes", () => {
     expect(checkSingle("SELECT * FROM t")).toEqual({ keyword: "SELECT", writes: false });
     expect(checkSingle("WITH x AS (SELECT 1) SELECT * FROM x").writes).toBe(false);

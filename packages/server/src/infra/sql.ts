@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { RootstockError, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { capture, type Result } from "./result.js";
-import { checkSingle, checkSql, type Statement } from "./sql-guard.js";
+import { checkSingle, checkSql, executable, type Statement } from "./sql-guard.js";
 
 /*
  * An app's SQL database: one SQLite Durable Object per (tenant, app, binding). Same code and
@@ -114,12 +114,15 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       const statements = checkSql(text);
       for (const s of statements) this.checkQuota(s, quota);
       const started = Date.now();
-      try {
-        const cursor = this.sql.exec(text);
-        cursor.toArray();
-        this.count(cursor.rowsRead, cursor.rowsWritten);
-      } catch (error) {
-        throw sqlError(error);
+      const sql = executable(text);
+      if (sql) {
+        try {
+          const cursor = this.sql.exec(sql);
+          cursor.toArray();
+          this.count(cursor.rowsRead, cursor.rowsWritten);
+        } catch (error) {
+          throw sqlError(error);
+        }
       }
       return { count: statements.length, durationMs: Date.now() - started };
     });
@@ -158,8 +161,10 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       try {
         this.ctx.storage.transactionSync(() => {
           for (const { migration } of pending) {
+            const sql = executable(migration.sql);
+            if (!sql) continue;
             try {
-              this.sql.exec(migration.sql).toArray();
+              this.sql.exec(sql).toArray();
             } catch (error) {
               throw migrationError(migration.name, sqlError(error));
             }
