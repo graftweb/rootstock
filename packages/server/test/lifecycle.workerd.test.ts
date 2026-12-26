@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { generateSigningKey, importSigningKey, signAdminJwt } from "@graftweb/rootstock-host";
 import { packageDigest } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
 import { storedZip } from "./helpers/zip.js";
@@ -21,6 +22,20 @@ interface Server {
   dir: string;
   base: string;
   child: ChildProcess;
+}
+
+/** A tenant's key pair: the host calls its apps with admin JWTs (a static admin key opens /v1 only). */
+async function hostKey() {
+  const { publicJwk, privateJwk } = await generateSigningKey();
+  return { publicJwk, key: await importSigningKey(privateJwk) };
+}
+
+async function registerHost(server: Server, tenantId: string, publicJwk: JsonWebKey): Promise<Response> {
+  return fetch(server.base + "/v1/tenants/" + tenantId, {
+    method: "PUT",
+    headers: { authorization: "Bearer " + OPERATOR, "content-type": "application/json" },
+    body: JSON.stringify({ issuer: "https://" + tenantId + ".example", jwks: { keys: [publicJwk] } }),
+  });
 }
 
 let script: string;
@@ -108,7 +123,7 @@ const MIGRATION = "CREATE TABLE notes (id INTEGER PRIMARY KEY, user TEXT NOT NUL
 type Resources = Record<string, Record<string, unknown>>;
 const FULL: Resources = { DB: { type: "sql" }, KV: { type: "kv" }, FILES: { type: "blob" }, JOBS: { type: "queue" } };
 
-function client(server: Server, tenant = "acme", key = KEY) {
+function client(server: Server, host: Awaited<ReturnType<typeof hostKey>>, tenant = "acme", key = KEY) {
   const admin = (path: string, init: RequestInit = {}) =>
     fetch(server.base + path, { ...init, headers: { authorization: "Bearer " + key, "content-type": "application/json", ...(init.headers as Record<string, string>) } });
   async function deploy(appId: string, resources: Resources, worker = WORKER) {
@@ -126,7 +141,8 @@ function client(server: Server, tenant = "acme", key = KEY) {
     // The active pointer is cached for a second per isolate.
     await new Promise((r) => setTimeout(r, 1100));
   }
-  const app = (appId: string, path: string) => fetch(server.base + "/" + tenant + "/" + appId + path, { headers: { authorization: "Bearer " + key } });
+  const app = async (appId: string, path: string) =>
+    fetch(server.base + "/" + tenant + "/" + appId + path, { headers: { authorization: "Bearer " + (await signAdminJwt(host.key, { tenantId: tenant, url: server.base })) } });
   const read = async (appId: string) => {
     const res = await app(appId, "/read");
     expect(res.status, await res.clone().text()).toBe(200);
@@ -154,12 +170,15 @@ async function eventually<T>(read: () => Promise<T>, ok: (v: T) => boolean, ms =
 
 describe("data lifecycle on workerd", () => {
   let server: Server;
+  let acme: Awaited<ReturnType<typeof hostKey>>;
   beforeAll(async () => {
     server = await start();
-  }, 30_000);
+    acme = await hostKey();
+    expect((await registerHost(server, "acme", acme.publicJwk)).status).toBe(200);
+  }, 60_000);
 
   it("keeps data on uninstall and purges every resource any deployment declared on request", { timeout: 60_000 }, async () => {
-    const c = client(server);
+    const c = client(server, acme);
     await c.deploy("com.acme.life", FULL);
     await c.write("com.acme.life");
     expect(await c.read("com.acme.life")).toEqual({ notes: ["u1"], kv: ["k-u1"], files: ["f-u1"], shared: null });
@@ -204,7 +223,7 @@ describe("data lifecycle on workerd", () => {
   });
 
   it("asks each installed app to purge a user's data", { timeout: 60_000 }, async () => {
-    const c = client(server);
+    const c = client(server, acme);
     await c.deploy("com.acme.users", { DB: { type: "sql" } });
     await c.deploy("com.acme.plain", { DB: { type: "sql" } }, WORKER.replace("async purgeUser(", "async notPurgeUser("));
     for (const user of ["u1", "u2"]) {
@@ -230,11 +249,10 @@ describe("data lifecycle on workerd", () => {
 
   it("deletes a tenant's apps, data and shared resources with the tenant", { timeout: 60_000 }, async () => {
     const op = (path: string, init: RequestInit = {}) => fetch(server.base + path, { ...init, headers: { authorization: "Bearer " + OPERATOR, "content-type": "application/json" } });
-    const { publicKey } = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
-    const jwk = await crypto.subtle.exportKey("jwk", publicKey);
-    const register = () => op("/v1/tenants/beta", { method: "PUT", body: JSON.stringify({ issuer: "https://beta.example", jwks: { keys: [{ ...jwk, alg: "EdDSA", kid: "k1" }] } }) });
+    const beta = await hostKey();
+    const register = () => registerHost(server, "beta", beta.publicJwk);
     expect((await register()).status).toBe(200);
-    const c = client(server, "beta", KEY + "-beta");
+    const c = client(server, beta, "beta", KEY + "-beta");
     const resources: Resources = { ...FULL, SHARED: { type: "kv", shared: "beta.crm/contacts", access: "rw" } };
     const grant = () =>
       c.admin("/v1/apps/com.beta.app/grant", { method: "PUT", body: JSON.stringify({ appPermissions: [{ resource: "infra:kv:beta.crm/contacts", access: ["r", "w"] }], delegable: [] }) });
@@ -264,12 +282,15 @@ describe("data lifecycle on workerd", () => {
 
 describe("retention on workerd", () => {
   let server: Server;
+  let acme: Awaited<ReturnType<typeof hostKey>>;
   beforeAll(async () => {
     server = await start(String(3 / 86_400)); // three seconds
-  }, 30_000);
+    acme = await hostKey();
+    expect((await registerHost(server, "acme", acme.publicJwk)).status).toBe(200);
+  }, 60_000);
 
   it("purges an uninstalled app's data when the retention period ends, unless it was installed again", { timeout: 60_000 }, async () => {
-    const c = client(server);
+    const c = client(server, acme);
     await c.deploy("com.acme.short", FULL);
     await c.write("com.acme.short");
     await c.deploy("com.acme.back", FULL);
