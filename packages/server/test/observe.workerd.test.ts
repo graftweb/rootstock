@@ -11,9 +11,11 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { packageDigest, type LogEntry, type LogPage } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
+import { hostCredentials } from "./helpers/host-jwt.js";
 import { storedZip } from "./helpers/zip.js";
 
 const ADMIN = "test-admin-key";
+const OPERATOR = "test-operator-key";
 const APP = "com.acme.logs";
 let dir: string;
 let child: ChildProcess;
@@ -52,7 +54,8 @@ export default {
 
 const admin = (path: string, init: RequestInit = {}) =>
   fetch(base + path, { ...init, headers: { authorization: "Bearer " + ADMIN, "content-type": "application/json", ...(init.headers as Record<string, string>) } });
-const app = (path: string) => fetch(base + "/acme/" + APP + path, { headers: { authorization: "Bearer " + ADMIN } });
+let hostAuth: () => Promise<Record<string, string>>;
+const app = async (path: string) => fetch(base + "/acme/" + APP + path, { headers: await hostAuth() });
 const logs = async (query = "") => {
   const res = await admin("/v1/apps/" + APP + "/logs" + query);
   expect(res.status, await res.clone().text()).toBe(200);
@@ -76,7 +79,7 @@ beforeAll(async () => {
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = "http://127.0.0.1:" + port;
   events = "http://127.0.0.1:" + (port + 1);
-  let config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, workerScript: script, configDir: dir });
+  let config = workerdConfig({ port, dataDir: dir, url: base, kek: btoa("k".repeat(32)), adminKeys: "acme:" + ADMIN, operatorKey: OPERATOR, workerScript: script, configDir: dir });
   // A test-only front door to the events entrypoint, as infra's schedulers would call it.
   config = config.replace("  sockets = [", `  sockets = [
     (name = "events", address = "127.0.0.1:${port + 1}", http = (), service = "events-door"),`).replace(
@@ -98,6 +101,7 @@ beforeAll(async () => {
     if (await fetch(base + "/").then((r) => r.ok, () => false)) break;
     await new Promise((r) => setTimeout(r, 100));
   }
+  hostAuth = await hostCredentials(base, OPERATOR, "acme");
 
   const manifest = { rootstock: 1, id: APP, version: "1.0.0", compatibilityDate: "2026-12-01", secrets: [{ name: "API_KEY", required: true }], auth: { scopes: { "logs.read": { description: "read" } } } };
   const files = { "rootstock.json": JSON.stringify(manifest), "worker/index.js": WORKER };

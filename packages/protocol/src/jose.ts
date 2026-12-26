@@ -85,6 +85,8 @@ export function decodeJwt(token: string): DecodedJwt {
   const header = JSON.parse(decoder.decode(base64urlDecode(h))) as JwtHeader;
   const payload = JSON.parse(decoder.decode(base64urlDecode(p))) as Record<string, unknown>;
   if (typeof header !== "object" || header === null || !(JWT_ALGS as readonly string[]).includes(header.alg)) throw new TypeError("unsupported alg");
+  // RFC 7515 §4.1.11: no extensions are understood, so any critical header parameter must be refused.
+  if ("crit" in header) throw new TypeError("unsupported critical header");
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) throw new TypeError("payload is not an object");
   return { header, payload, signingInput: encoder.encode(h + "." + p), signature: base64urlDecode(s) };
 }

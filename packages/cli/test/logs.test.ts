@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createAdminClient, createOperatorClient, generateSigningKey } from "@graftweb/rootstock-host";
+import { createAdminClient, createOperatorClient, generateSigningKey, signAdminJwt, type SigningKey } from "@graftweb/rootstock-host";
 import type { LogEntry } from "@graftweb/rootstock-protocol";
 import { deploy } from "../src/deploy.js";
 import { followLogs, formatEntry, formatLogLine, runLogs } from "../src/logs.js";
@@ -56,7 +56,9 @@ afterAll(async () => {
   if (dir) await rm(dir, { recursive: true, force: true });
 });
 
-const call = (path: string) => fetch(url + "/t1/" + APP + path, { headers: { authorization: "Bearer key1" } });
+let hostKey: SigningKey;
+/** A request to the app as the host, with an admin JWT (a static admin key opens /v1 only). */
+const call = async (path: string) => fetch(url + "/t1/" + APP + path, { headers: { authorization: "Bearer " + (await signAdminJwt(hostKey, { tenantId: "t1", url })) } });
 
 describe.skipIf(!built)("rootstock logs with workerd", () => {
   beforeAll(async () => {
@@ -64,7 +66,8 @@ describe.skipIf(!built)("rootstock logs with workerd", () => {
     const port = await freePort();
     url = "http://127.0.0.1:" + port;
     run = await startWorkerd({ port, host: "127.0.0.1", dataDir: join(dir, "data"), url, adminKeys: "t1:key1", onLine: (l) => lines.push(l) });
-    const { publicJwk } = await generateSigningKey("EdDSA");
+    const { key, publicJwk } = await generateSigningKey("EdDSA");
+    hostKey = key;
     await createOperatorClient({ url, operatorKey: run.operatorKey }).putTenant("t1", { issuer: "https://host.test", jwks: { keys: [publicJwk] } });
     const src = join(dir, "app");
     await mkdir(join(src, "server"), { recursive: true });

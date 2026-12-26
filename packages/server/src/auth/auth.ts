@@ -58,6 +58,8 @@ export function durableBackend(env: PlatformEnv): AuthBackend {
 }
 
 // Isolate-wide caches, so that every createAuth in an isolate shares keys and JWKS.
+/** "key:expiry" at the end of a ROOTSTOCK_ADMIN_KEYS pair: the key, then an ISO 8601 date or date-time. */
+const STATIC_KEY_EXPIRY = /^(.*):(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?)$/;
 const rings = new Map<string, KeyRing>();
 const tenantKeyCaches = new Map<string, TenantKeys>();
 
@@ -159,13 +161,25 @@ export class AuthImpl implements Auth {
     if (!(await state.useJti(jti, (exp + CLOCK_SKEW_SECONDS) * 1000, this.now()))) throw new RootstockError(code, "jti was already used");
   }
 
-  staticAdminTenant(token: string): string | undefined {
+  /**
+   * The tenant of a static admin key from ROOTSTOCK_ADMIN_KEYS: "tenant:key" or "tenant:key:expiry" pairs, comma
+   * separated, the expiry an ISO 8601 date or date-time. A key whose expiry does not parse is never accepted.
+   */
+  staticAdminTenant(token: string): { tenantId: string } | { expired: true } | undefined {
     for (const pair of (this.env.ROOTSTOCK_ADMIN_KEYS ?? "").split(",")) {
       const i = pair.indexOf(":");
       if (i <= 0) continue;
-      const tenant = pair.slice(0, i).trim();
-      const key = pair.slice(i + 1).trim();
-      if (key !== "" && safeEqual(key, token)) return tenant;
+      const tenantId = pair.slice(0, i).trim();
+      let key = pair.slice(i + 1).trim();
+      let expires: number | undefined;
+      const dated = STATIC_KEY_EXPIRY.exec(key);
+      if (dated) {
+        key = dated[1]!;
+        expires = Date.parse(dated[2]!);
+        if (Number.isNaN(expires)) continue;
+      }
+      if (key === "" || !safeEqual(key, token)) continue;
+      return expires !== undefined && this.now() >= expires ? { expired: true } : { tenantId };
     }
     return undefined;
   }
@@ -186,9 +200,10 @@ export class AuthImpl implements Auth {
     const token = bearer(request);
     if (!token) throw new RootstockError("E_UNAUTHENTICATED", "admin credentials are required");
     if (!isJwt(token)) {
-      const tenantId = this.staticAdminTenant(token);
-      if (!tenantId) throw new RootstockError("E_UNAUTHENTICATED", "unknown admin key");
-      return { tenantId, actor: { kind: "admin-key" } };
+      const found = this.staticAdminTenant(token);
+      if (!found) throw new RootstockError("E_UNAUTHENTICATED", "unknown admin key");
+      if ("expired" in found) throw new RootstockError("E_UNAUTHENTICATED", "the admin key has expired");
+      return { tenantId: found.tenantId, actor: { kind: "admin-key" } };
     }
     let jwt: DecodedJwt;
     try {
@@ -283,6 +298,8 @@ export class AuthImpl implements Auth {
       throw new RootstockError("E_UNAUTHENTICATED", "credentials are required");
     }
     if (isAccessToken(token)) return this.principalFromToken(token, target, manifest, state, requestId);
+    // A static admin key opens the admin API only: on app paths the host signs an admin JWT.
+    if (!isJwt(token)) throw new RootstockError("E_UNAUTHENTICATED", "static admin keys are accepted on /v1 only; send an access token or an admin JWT");
     const { tenantId } = await this.admin(request);
     if (tenantId !== target.tenantId) throw new RootstockError("E_TOKEN_INVALID", "the admin credentials are for another tenant");
     return { tenantId, kind: "host", scopes: ["*"], requestId };

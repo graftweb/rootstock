@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { decodeJwt, importJwk, signJwt, verifyJwtSignature } from "@graftweb/rootstock-protocol";
 import type { AccessTokenClaims, AppGrant, Principal } from "@graftweb/rootstock-protocol";
-import { ISSUER, URL_BASE, errorCode, hostKey, manifests, setup } from "./helpers.js";
+import { AuthImpl } from "../../src/auth/auth.js";
+import { ISSUER, URL_BASE, errorCode, hostKey, manifests, memoryBackend, setup, testEnv } from "./helpers.js";
 
 const crmGrant = {
   appPermissions: [{ resource: "app:com.acme.mail", access: ["send"] }, { resource: "host:profile.read", access: ["call"] }, { resource: "public:/webhooks/", access: ["anonymous"] }],
@@ -173,11 +174,20 @@ describe("authenticate", () => {
     expect(await errorCode(s.authenticate(undefined, "com.acme.crm", "/contacts"))).toBe("E_UNAUTHENTICATED");
   });
 
-  it("admin credentials make a host principal of their own tenant only", async () => {
+  it("an admin JWT makes a host principal of its own tenant only; a static admin key opens /v1 only", async () => {
     const s = await setup();
-    expect(await s.authenticate("dev-admin-key", "com.acme.crm")).toMatchObject({ kind: "host", scopes: ["*"] });
-    expect(await errorCode(s.authenticate("other-key", "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+    const adminJwt = async (tenant: string, jti: string) => {
+      const iat = Math.floor(s.clock.now() / 1000);
+      return signJwt({ alg: "EdDSA", kid: "h1" }, { iss: tenant, sub: tenant, aud: URL_BASE, iat, exp: iat + 60, jti }, s.host.privateKey);
+    };
+    expect(await s.authenticate(await adminJwt("acme", "a1"), "com.acme.crm")).toMatchObject({ kind: "host", scopes: ["*"] });
+    expect(await errorCode(s.authenticate("dev-admin-key", "com.acme.crm"))).toBe("E_UNAUTHENTICATED");
+    expect(await errorCode(s.authenticate("other-key", "com.acme.crm"))).toBe("E_UNAUTHENTICATED");
     expect(await errorCode(s.authenticate("nope", "com.acme.crm"))).toBe("E_UNAUTHENTICATED");
+    // Another tenant's admin JWT: that tenant shares the key here, so the signature checks out but the tenant does not.
+    const other = await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: "https://other.test", jwks: { keys: [s.host.publicJwk] } } });
+    expect(other.status).toBe(200);
+    expect(await errorCode(s.authenticate(await adminJwt("other", "o1"), "com.acme.crm"))).toBe("E_TOKEN_INVALID");
   });
 
   it("an app without declared scopes cannot be reached with a token", async () => {
@@ -197,6 +207,23 @@ describe("admin API", () => {
     const wrongAud = await signJwt({ alg: "EdDSA", kid: "h1" }, { iss: "acme", sub: "acme", aud: "https://elsewhere", iat, exp: iat + 60, jti: "adm2" }, s.host.privateKey);
     expect((await s.call("GET", "/v1/policy", { token: wrongAud })).status).toBe(401);
     expect((await s.call("GET", "/v1/policy")).headers.get("www-authenticate")).toBe("Bearer");
+  });
+
+  it("accepts a static admin key until its expiry", async () => {
+    const now = { t: Date.UTC(2026, 11, 31, 23, 0, 0) };
+    const keys = "acme:k-day:2027-01-01, acme:k-time:2026-12-31T23:30:00Z, acme:k:colon:2027-01-01T01:00:00+01:00, acme:k-bad:2026-13-45, acme:k-forever";
+    const auth = new AuthImpl(testEnv({ ROOTSTOCK_ADMIN_KEYS: keys }), { backend: memoryBackend(), now: () => now.t });
+    const tenantOf = (key: string) => errorCode(auth.admin(new Request(URL_BASE + "/v1/policy", { headers: { authorization: "Bearer " + key } })).then((a) => a.tenantId));
+    for (const key of ["k-day", "k-time", "k:colon", "k-forever"]) expect(await tenantOf(key), key).toBe("resolved");
+    // An expiry that does not parse never lets the key in; without the expiry the text is not the key either.
+    expect(await tenantOf("k-bad")).toBe("E_UNAUTHENTICATED");
+    expect(await tenantOf("k-bad:2026-13-45")).toBe("E_UNAUTHENTICATED");
+    now.t = Date.UTC(2026, 11, 31, 23, 30, 0);
+    expect(await tenantOf("k-time")).toBe("E_UNAUTHENTICATED");
+    expect(await tenantOf("k-day")).toBe("resolved");
+    now.t = Date.UTC(2027, 0, 1);
+    for (const key of ["k-day", "k:colon"]) expect(await tenantOf(key), key).toBe("E_UNAUTHENTICATED");
+    expect(await tenantOf("k-forever")).toBe("resolved");
   });
 
   it("writes grants with If-Match on the revision", async () => {

@@ -114,7 +114,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 **租户登记**：运营端点 `PUT /v1/tenants/{id}`（`ROOTSTOCK_OPERATOR_KEY`）。issuer 全局唯一，先在平台实例占用新 issuer、再写租户、最后释放旧 issuer。JWKS 内联或 `jwksUri`（https；http 仅限 localhost），后者在 isolate 内缓存 5 分钟，遇到未知 kid 至多每 30 秒重取一次。只接受 Ed25519（EdDSA）与 P-256（ES256）。
 
-**管理认证**：`Authorization: Bearer` 后是 JWT 则按 private_key_jwt 验证（iss = sub = tenantId，aud = 网关 URL，exp − iat ≤ 300 s，jti 一次性，租户 JWKS 验签）；否则与 `ROOTSTOCK_ADMIN_KEYS` 逐个常数时间比较。静态 Key 不要求租户已登记（开发期先拿 Key 再登记）。管理凭据出现在 App 路径上时得到 `kind: "host"` 的 principal（只限本租户）。
+**管理认证**：`Authorization: Bearer` 后是 JWT 则按 private_key_jwt 验证（iss = sub = tenantId，aud = 网关 URL，exp − iat ≤ 300 s，jti 一次性，租户 JWKS 验签）；否则与 `ROOTSTOCK_ADMIN_KEYS` 逐个常数时间比较（`tenant:key` 或 `tenant:key:到期时间`，到期时间为 ISO 8601 日期或带时区的日期时间，过期即拒绝；到期时间无法解析的条目永不接受）。静态 Key 不要求租户已登记（开发期先拿 Key 再登记），且只用于 `/v1`。管理 JWT 出现在 App 路径上时得到 `kind: "host"` 的 principal（只限本租户）；静态 Key 出现在 App 路径上得到 `E_UNAUTHENTICATED`。
 
 **签名密钥**：Ed25519，由第一个需要它的 isolate 生成，私钥（PKCS#8）用 `ROOTSTOCK_KEK` 做 AES-GCM（AAD = kid）封存后写入平台实例；平台实例只存不解，且只在“最新密钥早于 30 天”时接受新密钥（多个 isolate 同时轮换时只有一个生效）。保留并公布最新两把，令牌 TTL ≤ 1 h，故轮换不会使在途令牌失效。kid 为公钥指纹。
 

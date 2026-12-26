@@ -97,15 +97,28 @@ function skipQuoted(sql: string, start: number, close: string): number {
 export function checkSql(sql: string): Statement[] {
   const statements: Statement[] = [];
   let current: Token[] = [];
-  // BEGIN … END (trigger bodies) and CASE … END nest; a ";" inside them does not end the statement.
-  let depth = 0;
-  for (const token of [...tokenize(sql), { kind: "symbol", text: ";", end: sql.length } as Token]) {
+  /*
+   * A ";" inside a trigger body (BEGIN … END) or a CASE … END does not end the statement. BEGIN and END are
+   * also valid identifiers in SQLite ("SELECT 1 AS begin"), so a BEGIN opens a body only in CREATE TRIGGER,
+   * and the body closes at an END outside any CASE that is followed by ";" or the end of the text. Getting
+   * this wrong in the other direction only splits too eagerly, and every piece is then checked on its own.
+   */
+  const tokens = tokenize(sql);
+  let caseDepth = 0;
+  let inBody = false;
+  for (let i = 0; i <= tokens.length; i++) {
+    const token = tokens[i] ?? ({ kind: "symbol", text: ";", end: sql.length } as Token);
     if (token.kind === "word") {
       const word = token.text.toUpperCase();
-      if (word === "CASE" || (word === "BEGIN" && current.length > 0)) depth++;
-      else if (word === "END" && depth > 0) depth--;
+      if (word === "CASE") caseDepth++;
+      else if (word === "END" && caseDepth > 0) caseDepth--;
+      else if (word === "BEGIN" && !inBody && isTrigger(current)) inBody = true;
+      else if (word === "END" && inBody) {
+        const next = tokens[i + 1];
+        if (next === undefined || (next.kind === "symbol" && next.text === ";")) inBody = false;
+      }
     }
-    if (token.kind === "symbol" && token.text === ";" && depth === 0) {
+    if (token.kind === "symbol" && token.text === ";" && caseDepth === 0 && !inBody) {
       if (current.length > 0) statements.push(checkStatement(current));
       current = [];
     } else {
@@ -114,6 +127,13 @@ export function checkSql(sql: string): Statement[] {
   }
   if (current.length > 0) statements.push(checkStatement(current));
   return statements;
+}
+
+/** Whether the statement so far is CREATE [TEMP|TEMPORARY] TRIGGER. */
+function isTrigger(tokens: Token[]): boolean {
+  const words = tokens.slice(0, 3).map((t) => (t.kind === "word" ? t.text.toUpperCase() : ""));
+  if (words[0] !== "CREATE") return false;
+  return words[1] === "TRIGGER" || ((words[1] === "TEMP" || words[1] === "TEMPORARY") && words[2] === "TRIGGER");
 }
 
 /** One statement, as prepare() takes. */

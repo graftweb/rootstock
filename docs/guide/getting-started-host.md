@@ -16,7 +16,7 @@ npx rootstock serve --port 8787 --data ./rootstock-data
 | `ROOTSTOCK_URL` | the gateway's public URL; also the issuer of Rootstock tokens, so changing it invalidates every token issued so far |
 | `ROOTSTOCK_KEK` | 32 random bytes, base64: seals secrets and signing keys at rest. Generated into the data directory on first `serve` if unset |
 | `ROOTSTOCK_OPERATOR_KEY` | registers tenants. Without it the operator API is closed |
-| `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` pairs, comma separated: static admin keys, for development and single-tenant deployments |
+| `ROOTSTOCK_ADMIN_KEYS` | `tenant:key` or `tenant:key:expiry` pairs (expiry an ISO 8601 date or date-time), comma separated: static admin keys for the admin API, for development and single-tenant deployments |
 | `ROOTSTOCK_CLIENT_IP_HEADER` | the request header with the client's address, set by whatever is in front of the gateway: `cf-connecting-ip` on Cloudflare (preset), the reverse proxy's header (such as `x-real-ip`) on your own server. Unset, nothing is limited per address |
 | `ROOTSTOCK_RATE_LIMITS` | overrides of the rate limits, JSON: `{ "app": { "rate": 100, "burst": 200 } }`; the names and defaults are in [docs/design](../design/README.md) §8.1 |
 
@@ -137,7 +137,10 @@ Without Graft, give the front end a token the same way, with `via: "direct"` and
 ## 7. Your backend calling apps
 
 ```ts
-// As the administrator: any static admin key or admin JWT is a "host" principal on app paths.
+import { signAdminJwt } from "@graftweb/rootstock-host";
+
+// As the administrator: an admin JWT is a "host" principal on app paths (a static admin key opens /v1 only).
+const adminJwt = await signAdminJwt(key, { tenantId: "acme", url: "https://rs.example.com" });
 await fetch("https://rs.example.com/acme/com.example.notes/admin/reindex", { headers: { authorization: "Bearer " + adminJwt } });
 // For a user: no via, no azp. The app sees kind "user-delegated" and the user id.
 const t = await tokens.exchange({ app: "com.example.notes", userId: "u1" });
@@ -163,7 +166,7 @@ The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.rea
 | an app doing anything new | `admin.deleteGrant(appId)` — live tokens stop working at once |
 | an app acting for a user offline | `admin.deleteConsent(userId, appId)` |
 | everything of a user (sign-out everywhere, leaving) | `admin.revokeUser(userId)` — tokens and offline consents from before now |
-| a leaked signing key | remove it from your JWKS; tokens already issued expire within five minutes |
+| a leaked signing key | remove it from your JWKS; tokens already issued expire within five minutes. The steps are in [Key rotation and revocation](keys.md) |
 
 ## 10. Logs
 
