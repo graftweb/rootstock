@@ -20,7 +20,7 @@ npm run conformance -w packages/conformance
 
 ### Cloudflare staging
 
-`.github/workflows/cloudflare-conformance.yml` runs nightly and by hand: it deploys the current commit as the `rootstock-staging` worker (its own Durable Objects and R2 bucket `rootstock-staging-blobs`) with the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, sets a fresh operator key, runs the suite with `CONFORMANCE_SLOW=1` and deletes the tenants it registered, also when the run fails. The URL is `https://rootstock-staging.<account subdomain>.workers.dev` unless the repository variable `ROOTSTOCK_STAGING_URL` says otherwise. The token needs Workers Scripts and R2 edit permissions.
+`.github/workflows/cloudflare-conformance.yml` runs nightly and by hand: it deploys the current commit as the `rootstock-staging` worker (its own Durable Objects and R2 bucket `rootstock-staging-blobs`) with the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, sets a fresh operator key, runs the suite with `CONFORMANCE_SLOW=1` and deletes the tenants it registered, also when the run fails. The URL is `https://rootstock-staging.<account subdomain>.workers.dev` unless the repository variable `ROOTSTOCK_STAGING_URL` says otherwise. The token needs Workers Scripts and R2 edit permissions. Deleting a tenant does not delete its blobs yet, so the staging bucket has a lifecycle rule that expires every object after a day (set once: `npx wrangler r2 bucket lifecycle add rootstock-staging-blobs expire-all --expire-days 1`).
 
 ## Benchmark
 
