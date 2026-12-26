@@ -304,7 +304,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 ### 10.9 数据生命周期
 
 - **数据范围**：一个 App 的数据 = 它的部署历史中任何清单声明过的私有资源（registry 按 digest 取各部署的清单求并集，所以后来的版本删掉的绑定也算）+ 它的各 `QueueObject`（消息、去重键、死信）+ 它的 `AppStateObject`（裁决、secrets、调度状态、活动设置，以及迁移前遗留的队列消息）+ 它的日志（`LogObject.clear`）。共享资源属于租户，只随租户删除。部署历史与包保留。
-- **清除**：`SqlObject.purge` 删除整个存储（表、已执行迁移、用量计数）；`KvObject.purge` 删除所有条目与 blob 元数据，把所有内容（已提交、预留中、待回收）标为立即回收，由 alarm 每批 1000 个删除，删完后删除整个存储；`AppStateObject.purgeData` 删除整个存储，只保留 identity，并把 revision 加一（不复用清除前的 env）。注册表在 `lifecycle` 表记 `purging_since`、`purged_at`：清除进行中该 App 的部署 `E_CONFLICT`（卡住超过 15 分钟的不再阻塞）；回滚的 schema 高水位只算 `purged_at` 之后激活的部署，因为清除后迁移从头执行。
+- **清除**：`SqlObject.purge` 删除整个存储（表、已执行迁移、用量计数）；KV 与 blob 命名空间的每个分片和 base（`Namespace.purge`，shards.ts）各自 `KvObject.purge`：删除所有条目、blob 元数据与设置，把所有内容（已提交、预留中、待回收）标为立即回收，由 alarm 每批 1000 个删除，删完后删除整个存储；`AppStateObject.purgeData` 删除整个存储，只保留 identity，并把 revision 加一（不复用清除前的 env）。注册表在 `lifecycle` 表记 `purging_since`、`purged_at`：清除进行中该 App 的部署 `E_CONFLICT`（卡住超过 15 分钟的不再阻塞）；回滚的 schema 高水位只算 `purged_at` 之后激活的部署，因为清除后迁移从头执行。
 - **按请求**：`DELETE /v1/apps/{id}/data` 只在 App 没有活动部署、也没有进行中的部署时执行（否则 `E_CONFLICT`，不存在的 App `E_NOT_FOUND`），同步完成元数据与数据库的删除，返回 `AppDataPurge`；blob 内容在后台删除。`GET /v1/apps/{id}/data` 返回 `AppDataStatus`（是否安装、计划清除时间、上次清除时间、是否正在清除）。
 - **保留期**：卸载时注册表记 `purge_at` = 现在 + `ROOTSTOCK_RETENTION_DAYS`（缺省 30 天，可为小数；`0` 表示不自动清除），由注册表的 alarm 执行，并以 actor `platform`、`detail.reason: "retention"` 记入审计（`data.purge`）；再次部署激活时取消。失败 5 分钟后重试。
 - **删除租户**：注册表记 `deleting`，立即把所有 App 的活动指针清空（请求得到 `E_NO_DEPLOYMENT`），之后 alarm 每次清除 10 个 App，全部完成后清除租户所有包里声明过的共享 KV/blob，最后删除注册表自身的存储。期间该租户 id 的部署 `E_CONFLICT`；同一 id 重新登记后从空开始。注册表按租户 id 命名但不知道自己的名字，所以调用方把租户 id 传给它，它记在 `meta` 表里供 alarm 使用。

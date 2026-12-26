@@ -664,8 +664,9 @@ export class KvObject extends DurableObject<PlatformEnv> {
     else if (this.empty()) await this.ctx.storage.deleteAll().then(() => this.schema());
   }
 
+  /** Nothing stored, not even settings (a base's quota): the storage can go. */
   private empty(): boolean {
-    return ["kv", "blobs", "blob_pending", "blob_doomed"].every((table) => this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length === 0);
+    return ["kv", "blobs", "blob_pending", "blob_doomed", "config"].every((table) => this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length === 0);
   }
 
   private async wakeAt(time: number): Promise<void> {
