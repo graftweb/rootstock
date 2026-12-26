@@ -26,6 +26,10 @@
     "./app": {
       "types": "./dist/app.d.ts",
       "default": "./dist/app.js"
+    },
+    "./app.bundle.js": {
+      "types": "./dist/app.d.ts",
+      "default": "./dist/app.bundle.js"
     }
   },
   "files": [
@@ -33,7 +37,7 @@
   ],
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json && esbuild src/app.ts --bundle --format=esm --platform=browser --target=es2022 --outfile=dist/app.bundle.js"
   },
   "dependencies": {
     "@graftweb/rootstock-protocol": "^0.0.0"
@@ -52,7 +56,8 @@
   },
   "devDependencies": {
     "@graftweb/host": "^0.2.0",
-    "@graftweb/app": "^0.2.0"
+    "@graftweb/app": "^0.2.0",
+    "esbuild": "^0.28.2"
   },
   "publishConfig": {
     "access": "public"
