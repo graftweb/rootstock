@@ -168,14 +168,18 @@ describe("sql", () => {
 });
 
 describe("kv", () => {
+  // KV is eventually consistent: each isolate caches reads (missing keys included) for 2 s, and the next request
+  // may run in another isolate, so a read in a later request waits for the write. list has no cache.
   it("puts, gets with metadata, lists and deletes", async () => {
+    const stored = { value: '{"n":1}', metadata: { by: "conformance" } };
+    const gone = { value: null, metadata: null };
     await value(t.call(MAIN, "/kv/user%2F1", { method: "PUT", body: JSON.stringify({ n: 1 }) }));
-    expect(await value(t.call(MAIN, "/kv/user%2F1"))).toEqual({ value: '{"n":1}', metadata: { by: "conformance" } });
-    expect(await value(t.call(MAIN, "/kv-json/user%2F1"))).toEqual({ n: 1 });
+    expect(await eventually(() => value(t.call(MAIN, "/kv/user%2F1")), (v) => JSON.stringify(v) === JSON.stringify(stored), 10_000)).toEqual(stored);
+    expect(await eventually(() => value(t.call(MAIN, "/kv-json/user%2F1")), (v) => v !== null, 10_000)).toEqual({ n: 1 });
     expect(await value(t.call(MAIN, "/kv?prefix=user%2F"))).toEqual(["user/1"]);
     await value(t.call(MAIN, "/kv/user%2F1", { method: "DELETE" }));
-    expect(await value(t.call(MAIN, "/kv/user%2F1"))).toEqual({ value: null, metadata: null });
-  });
+    expect(await eventually(() => value(t.call(MAIN, "/kv/user%2F1")), (v) => JSON.stringify(v) === JSON.stringify(gone), 10_000)).toEqual(gone);
+  }, 60_000);
 
   it("isolates apps: the same binding name and key in another app is another store", async () => {
     await value(t.call(MAIN, "/kv/isolated", { method: "PUT", body: "main's" }));
