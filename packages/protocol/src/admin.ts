@@ -1,6 +1,7 @@
 import type { PublicJwk } from "./jose.js";
 import type { AppGrant, Permission, TenantAuthPolicy, UserConsent } from "./grant.js";
 import type { ScopeDeclaration } from "./manifest.js";
+import type { PrincipalKind } from "./principal.js";
 
 /*
  * The admin API the host backend calls (base: <gateway>/v1). Authentication: private_key_jwt
@@ -27,7 +28,7 @@ import type { ScopeDeclaration } from "./manifest.js";
  *   DELETE /v1/apps/{appId}/queues/{binding}/dead-letter   { ids? } → { deleted }
  *   GET    /v1/apps/{appId}/schedules                   ScheduleInfo[]
  *   GET    /v1/apps/{appId}/usage                       AppUsage
- *   GET    /v1/apps/{appId}/logs
+ *   GET    /v1/apps/{appId}/logs                        LogPage (?limit, ?after, ?before, ?type, ?requestId)
  *   GET    /v1/apps/{appId}/export                      a ZIP of the app's data
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
@@ -200,6 +201,62 @@ export interface AppDescription {
   public?: string[];
   /** An API description the package ships (an OpenAPI document, or Markdown), if any. */
   api?: { format: "openapi"; document: Record<string, unknown> } | { format: "markdown"; text: string };
+}
+
+/** What a log entry is about: a request to the app, a platform event, or a line the app logged. */
+export type LogEntryType = "request" | "event" | "console" | "exception";
+
+export type ConsoleLevel = "debug" | "info" | "log" | "warn" | "error";
+
+interface LogEntryBase {
+  /** Increases with every entry of the app; pass it as ?after or ?before. */
+  id: string;
+  /** Epoch milliseconds. */
+  at: number;
+  /** The deployment that ran, when one did. */
+  deployment?: string;
+  /** The Rootstock-Request-Id of the request (or of the platform event). */
+  requestId?: string;
+}
+
+/** One request to the app, from the gateway or from another app. Paths never carry the query. */
+export interface RequestLogEntry extends LogEntryBase {
+  type: "request";
+  method: string;
+  path: string;
+  status: number;
+  /** Until the response headers arrived. */
+  wallMs: number;
+  /** The platform's error code when the platform answered with an error. */
+  code?: string;
+  principal?: PrincipalKind;
+  /** The calling app, for app-to-app requests. */
+  via?: string;
+}
+
+/** A scheduled or queue event delivered to the app. */
+export interface EventLogEntry extends LogEntryBase {
+  type: "event";
+  event: "scheduled" | "queue";
+  /** The app's status; 0 when it did not answer. */
+  status: number;
+  wallMs: number;
+  error?: string;
+}
+
+/** A console.* call of the app's worker, or an exception it threw. Secret values are masked. */
+export interface ConsoleLogEntry extends LogEntryBase {
+  type: "console" | "exception";
+  level: ConsoleLevel;
+  message: string;
+}
+
+export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry;
+
+/** GET /v1/apps/{appId}/logs: oldest first; cursor is the id of the last item (the next ?after). */
+export interface LogPage {
+  items: LogEntry[];
+  cursor?: string;
 }
 
 /** PUT /v1/apps/{appId}/grant: the fields the host decides; the rest is Rootstock's. */

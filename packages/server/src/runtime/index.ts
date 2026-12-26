@@ -21,6 +21,7 @@ import {
 import { compose } from "../compose.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
 import type { ActiveApp, Events, Runtime, RuntimeDeps } from "../internal.js";
+import { consoleEntries, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
 import { IDENTITY_SHIM, LIMIT_ERROR, META_KEY, SHIM_MODULE, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
@@ -83,7 +84,13 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
         },
         env: {
           ...appEnv,
-          [META_KEY]: { tenantId, appId: deployment.appId, deployment: { id: deployment.id, digest: deployment.digest, version: deployment.version } },
+          [META_KEY]: {
+            tenantId,
+            appId: deployment.appId,
+            deployment: { id: deployment.id, digest: deployment.digest, version: deployment.version },
+            // Values of these env keys are masked in what the worker logs.
+            secrets: (manifest.secrets ?? []).map((s) => s.name),
+          },
         },
         globalOutbound: exports.EgressEntrypoint!({ props: { tenantId, appId: deployment.appId } satisfies EgressProps }),
         limits: { cpuMs: manifest.limits?.cpuMs, subRequests: manifest.limits?.subrequests ?? DEFAULT_SUBREQUESTS },
@@ -185,6 +192,10 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
   /** Another app's backend, through the same authorization as the gateway. */
   async appFetch(appId: string, request: Request, options: { as?: "app"; userId?: string } = {}): Promise<Response> {
     const requestId = this.ctx.props.principal.requestId;
+    const started = Date.now();
+    // Set once the target app is known: the call goes into its log.
+    let served: { observe: Observe; entry: Extract<NewLogEntry, { type: "request" }> } | undefined;
+    let response: Response;
     try {
       const props = this.check();
       const m = compose(this.env, this.ctx);
@@ -195,16 +206,34 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
         if (!(await m.control.exists(props.tenantId, appId))) throw new RootstockError("E_NOT_FOUND", "no app " + appId + " in this tenant");
         throw new RootstockError("E_NO_DEPLOYMENT", "the app " + appId + " has no active deployment");
       }
+      served = {
+        observe: m.observe,
+        entry: { type: "request", at: started, requestId, deployment: app.deployment.id, method: request.method, path: url.pathname, status: 0, wallMs: 0, via: props.appId },
+      };
       const principal = await m.auth.delegate(props.principal, { tenantId: props.tenantId, appId: props.appId }, { appId, manifest: app.manifest }, options);
+      served.entry.principal = principal.kind;
       const forwarded = new Request(target, {
         method: request.method,
         headers: cleanHeaders(request.headers),
         body: request.body,
       });
-      return await m.runtime.invoke(app, forwarded, { ...principal, requestId });
+      response = await m.runtime.invoke(app, forwarded, { ...principal, requestId });
     } catch (e) {
-      return errorResponse(e, requestId);
+      if (served && e instanceof RootstockError) served.entry.code = e.code;
+      response = errorResponse(e, requestId);
     }
+    if (served) {
+      served.entry.status = response.status;
+      served.entry.wallMs = Date.now() - started;
+      served.observe.record(this.ctx, this.ctx.props.tenantId, appId, [served.entry]);
+    }
+    return response;
+  }
+
+  /** What the app's worker logged (the wrapper sends it after each request): into the app's own log. */
+  async log(entries: unknown): Promise<void> {
+    const { tenantId, appId, deployment } = this.ctx.props;
+    compose(this.env, this.ctx).observe.record(this.ctx, tenantId, appId, consoleEntries(entries, deployment.id));
   }
 
   /** The host backend, with a short-lived token (aud "host"). */
@@ -288,7 +317,19 @@ export class EventsEntrypoint extends WorkerEntrypoint<PlatformEnv> implements E
       const app = await m.control.active(tenantId, appId);
       if (!app) return { status: 0, error: "the app has no active deployment" };
       const principal = m.auth.appPrincipal(tenantId, appId, crypto.randomUUID());
-      const res = await m.runtime.deliver(app, event, principal);
+      const started = Date.now();
+      const entry: Extract<NewLogEntry, { type: "event" }> = { type: "event", at: started, requestId: principal.requestId, deployment: app.deployment.id, event: event.type, status: 0, wallMs: 0 };
+      let res: Response;
+      try {
+        res = await m.runtime.deliver(app, event, principal);
+        entry.status = res.status;
+      } catch (e) {
+        entry.error = e instanceof Error ? e.message : String(e);
+        throw e;
+      } finally {
+        entry.wallMs = Date.now() - started;
+        m.observe.record(this.ctx, tenantId, appId, [entry]);
+      }
       const outcome: PlatformEventOutcome = { status: res.status };
       if (event.type === "queue") {
         const text = await res.text();

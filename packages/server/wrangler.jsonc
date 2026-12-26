@@ -16,11 +16,13 @@
       { "name": "AUTH", "class_name": "AuthObject" },
       { "name": "SQL", "class_name": "SqlObject" },
       { "name": "KV", "class_name": "KvObject" },
-      { "name": "APPSTATE", "class_name": "AppStateObject" }
+      { "name": "APPSTATE", "class_name": "AppStateObject" },
+      { "name": "LOGS", "class_name": "LogObject" }
     ]
   },
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["RegistryObject", "AuthObject", "SqlObject", "KvObject", "AppStateObject"] }
+    { "tag": "v1", "new_sqlite_classes": ["RegistryObject", "AuthObject", "SqlObject", "KvObject", "AppStateObject"] },
+    { "tag": "v2", "new_sqlite_classes": ["LogObject"] }
   ],
   "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "rootstock-blobs" }],
   // Workers on Cloudflare cannot reach private networks, so granted egress may use fetch() directly.

@@ -15,6 +15,8 @@ export interface PlatformEnv {
   KV: DurableObjectNamespace;
   /** Per (tenant, app): queues, schedules and their alarms; secrets (infra). */
   APPSTATE: DurableObjectNamespace;
+  /** Per (tenant, app): the app's log of requests, events and console output (observe). */
+  LOGS: DurableObjectNamespace;
   /** Blob storage: an R2 bucket on Cloudflare, a writable disk service on workerd (infra wraps both). */
   BLOBS: R2Bucket | Fetcher;
   /** Public base URL of the gateway, also the issuer of Rootstock tokens. */
@@ -49,9 +51,10 @@ export const DURABLE_OBJECT_CLASSES = {
   SQL: "SqlObject",
   KV: "KvObject",
   APPSTATE: "AppStateObject",
+  LOGS: "LogObject",
 } as const satisfies Record<DurableObjectBinding, string>;
 
-export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE";
+export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE" | "LOGS";
 
 /** The subset of the Worker Loader binding Rootstock uses (workerd `workerLoader`, Cloudflare Dynamic Worker Loader). */
 export interface WorkerLoader {

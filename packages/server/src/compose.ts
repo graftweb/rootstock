@@ -8,6 +8,7 @@ import { createControl, type PlatformControl } from "./control/index.js";
 import type { PlatformEnv } from "./env.js";
 import { BINDINGS_SHIM_SOURCE, createInfra } from "./infra/index.js";
 import type { Auth, Infra } from "./internal.js";
+import { createObserve, type Observe } from "./observe/index.js";
 import { createRuntime, type PlatformRuntime } from "./runtime/index.js";
 
 export interface Modules {
@@ -15,6 +16,7 @@ export interface Modules {
   control: PlatformControl;
   infra: Infra;
   runtime: PlatformRuntime;
+  observe: Observe;
 }
 
 export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
@@ -24,5 +26,5 @@ export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
   const infra = createInfra(env, { auth });
   const control = createControl(env, { infra });
   const runtime = createRuntime(env, exports, { infra, auth, control }, { bindingsShim: BINDINGS_SHIM_SOURCE });
-  return { auth, control, infra, runtime };
+  return { auth, control, infra, runtime, observe: createObserve(env) };
 }
