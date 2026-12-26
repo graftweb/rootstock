@@ -13,6 +13,7 @@
  */
 import { RootstockError, type Principal } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
+import { hasObjects, objectStub } from "./objects.js";
 import type { RateLimitObject } from "./ratelimit-object.js";
 
 export interface RateLimit {
@@ -309,12 +310,11 @@ export interface Limiter {
   failed(address: string | undefined): void;
 }
 
-export function createLimiter(env: Pick<PlatformEnv, "RATELIMIT" | "ROOTSTOCK_RATE_LIMITS">): Limiter {
+export function createLimiter(env: Pick<PlatformEnv, "RATELIMIT" | "ROOTSTOCK_RATE_LIMITS" | "ROOTSTOCK_OBJECTS">): Limiter {
   const limits = rateLimits(env.ROOTSTOCK_RATE_LIMITS);
-  const ns = env.RATELIMIT;
-  const source: LeaseSource | undefined = ns && {
-    take: (object, key, limit, want) => (ns.get(ns.idFromName(object)) as unknown as DurableObjectStub<RateLimitObject>).take(key, limit, want),
-  };
+  const source: LeaseSource | undefined = hasObjects(env, "RATELIMIT")
+    ? { take: (object, key, limit, want) => objectStub<RateLimitObject>(env as PlatformEnv, "RATELIMIT", object).take(key, limit, want) }
+    : undefined;
   const total = async (object: string, name: keyof RateLimits) => {
     const wait = await leases.take(source, object, name, limits[name]);
     if (wait > 0) throw rateLimited(name, wait);

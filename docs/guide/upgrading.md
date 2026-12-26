@@ -12,6 +12,8 @@ Rehearse an upgrade with the drill in `packages/conformance/upgrade`: it writes 
 2. Upgrade `@graftweb/rootstock-cli`, `@graftweb/rootstock-server` and `workerd` (the version the server's peer range asks for).
 3. Start `rootstock serve` again with the same `--data`, `--url` and environment (`ROOTSTOCK_KEK`, `ROOTSTOCK_OPERATOR_KEY` and `ROOTSTOCK_ADMIN_KEYS`, if you set them; otherwise the KEK and operator key come from the data directory, as before).
 
+`serve` now runs several workerd processes: a control process, an SQL process and the gateway's worker processes ([CLI README](../../packages/cli/README.md#processes)). They use the data directory as 0.1.0's single process did, so nothing moves for this, and `--single-process` runs one process as before. With the default `--workers 1` the gateway is on `--port` as before; with `--workers N` it listens on `--port` … `--port` + N − 1, and a reverse proxy in front spreads requests over them. The processes talk over Unix sockets in `<data>/run/`, so the data directory must be on a local file system. Watchdog events carry a `process` field.
+
 What moves, and when:
 
 - **KV and blob metadata.** A namespace's rows move from its one Durable Object to 16 shards, starting with its first use, in the background. Until that is done, a key is moved before it is read or written, and lists include the rows not moved yet.

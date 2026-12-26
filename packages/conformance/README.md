@@ -16,7 +16,7 @@ CONFORMANCE_OPERATOR_KEY=<ROOTSTOCK_OPERATOR_KEY> \
 npm run conformance -w packages/conformance
 ```
 
-`CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_TENANT_LOG=<file>` appends the id of every tenant a run registers, for cleaning up after a run that did not finish; `CONFORMANCE_VERBOSE=1` shows workerd's output. Node's `fetch` ignores proxy variables: behind a proxy, run remote targets with `NODE_USE_ENV_PROXY=1` and `https_proxy` set.
+`CONFORMANCE_TOPOLOGY=split` runs the local target as `rootstock serve` does by default, split into a control, an SQL and two worker processes, behind a round-robin proxy (the check that one caller is limited before the app needs a single isolate and is skipped). `CONFORMANCE_SLOW=1` adds the cron check (it waits for the next minute); `CONFORMANCE_TENANT_LOG=<file>` appends the id of every tenant a run registers, for cleaning up after a run that did not finish; `CONFORMANCE_VERBOSE=1` shows workerd's output. Node's `fetch` ignores proxy variables: behind a proxy, run remote targets with `NODE_USE_ENV_PROXY=1` and `https_proxy` set.
 
 ### Cloudflare staging
 

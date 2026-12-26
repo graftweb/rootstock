@@ -203,6 +203,8 @@ export interface PlatformEnv {
     ROOTSTOCK_INFLIGHT_LOG?: "stdout";
     ROOTSTOCK_AUTH_CACHE_MS?: string;
     ROOTSTOCK_LARGE_OPS?: string;
+    ROOTSTOCK_OBJECTS?: string;
+    ROOTSTOCK_EVENTS?: string;
 }
 
 export declare class QueueBinding extends Binding {
@@ -335,6 +337,11 @@ export declare class SqlObject extends DurableObject<PlatformEnv> {
     }>>;
 }
 
+export declare class StateEntrypoint extends WorkerEntrypoint<PlatformEnv> {
+    call(binding: DurableObjectBinding, name: string, method: string, args: unknown[]): Promise<unknown>;
+    fetch(request: Request): Promise<Response>;
+}
+
 export declare function checkManifestInfra(manifest: RootstockManifest): void;
 
 export declare function createAuth(env: PlatformEnv, deps?: AuthOptions): Auth;
@@ -351,6 +358,21 @@ declare const _default: {
 
 ```ts
 export type DurableObjectBinding = "REGISTRY" | "AUTH" | "SQL" | "KV" | "APPSTATE" | "LOGS" | "RATELIMIT" | "QUEUES";
+
+export declare const STATE_PROCESSES: {
+    readonly control: readonly [
+        "REGISTRY",
+        "AUTH",
+        "KV",
+        "APPSTATE",
+        "QUEUES",
+        "LOGS",
+        "RATELIMIT"
+    ];
+    readonly sql: readonly [
+        "SQL"
+    ];
+};
 
 export interface WorkerdConfigOptions {
     port: number;
@@ -376,11 +398,35 @@ export interface WorkerdConfigOptions {
     largeOps?: number;
 }
 
+export interface WorkerdProcess {
+    name: string;
+    role: "control" | "sql" | "worker";
+    config: string;
+    port?: number;
+    health?: string;
+    sockets: string[];
+}
+
+export interface WorkerdTopologyOptions extends WorkerdConfigOptions {
+    workers: number;
+    runDir: string;
+}
+
 export declare function relativePath(from: string, to: string): string;
+
+export declare function topologySockets(runDir: string, workers: number): {
+    state: Record<"control" | "sql", {
+        calls: string;
+        health: string;
+    }>;
+    events: string[];
+};
 
 export declare function workerdConfig(o: WorkerdConfigOptions): string;
 
 export declare function workerdDirectories(o: Pick<WorkerdConfigOptions, "dataDir" | "blobDir">): string[];
+
+export declare function workerdTopology(o: WorkerdTopologyOptions): WorkerdProcess[];
 ```
 
 ## @graftweb/rootstock-server/worker.js

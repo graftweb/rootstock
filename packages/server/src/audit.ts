@@ -9,6 +9,7 @@ import type { PlatformEnv } from "./env.js";
 import type { AuditQuery, NewAuditEntry, RegistryObject } from "./control/registry.js";
 import { safeDecode } from "./http.js";
 import { clientIp } from "./ratelimit.js";
+import { objectStub } from "./objects.js";
 
 export type { NewAuditEntry } from "./control/registry.js";
 
@@ -110,8 +111,7 @@ function route(action: string, appId: string | undefined, target: string | undef
 }
 
 function registry(env: PlatformEnv, tenantId: string): DurableObjectStub<RegistryObject> {
-  const ns = env.REGISTRY as unknown as DurableObjectNamespace<RegistryObject>;
-  return ns.get(ns.idFromName(tenantId));
+  return objectStub<RegistryObject>(env, "REGISTRY", tenantId);
 }
 
 /** Append an entry to a tenant's audit log. Never throws: the change it records already happened. */

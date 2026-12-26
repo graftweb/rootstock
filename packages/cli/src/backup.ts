@@ -108,9 +108,9 @@ export async function backup(o: BackupOptions): Promise<BackupResult> {
     bytes += (await stat(target)).size;
   }
 
-  // The keys and other files of the data directory; workerd.capnp is written again by serve.
+  // The keys and other files of the data directory; the workerd configurations are written again by serve.
   for (const entry of await readdir(o.dataDir, { withFileTypes: true })) {
-    if (!entry.isFile() || entry.name === "workerd.capnp") continue;
+    if (!entry.isFile() || /^workerd(-[\w-]+)?\.capnp$/.test(entry.name)) continue;
     await copyFile(join(o.dataDir, entry.name), join(o.out, entry.name));
   }
   await writeFile(join(o.out, "rootstock-backup.json"), JSON.stringify({ format: 1, createdAt: new Date(started).toISOString(), databases, blobs, bytes }, null, 2) + "\n", { mode: 0o600 });

@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +8,7 @@ import { createAdminClient, createOperatorClient, generateSigningKey, signAdminJ
 import { backup } from "../src/backup.js";
 import { deploy } from "../src/deploy.js";
 import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
+import { freePorts } from "../../server/test/helpers/port.js";
 
 /*
  * A backup of a running workerd's data directory, while the app keeps writing, then a second
@@ -16,16 +16,6 @@ import { superviseWorkerd, type SupervisedWorkerd } from "../src/serve.js";
  */
 
 const built = existsSync(fileURLToPath(new URL("../../server/dist/worker.js", import.meta.url)));
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => resolve(port));
-    });
-  });
-}
 
 const runs: SupervisedWorkerd[] = [];
 let dir: string | undefined;
@@ -35,7 +25,7 @@ afterAll(async () => {
 });
 
 async function start(dataDir: string): Promise<{ url: string; operatorKey: string }> {
-  const port = await freePort();
+  const port = await freePorts();
   const url = "http://127.0.0.1:" + port;
   const run = await superviseWorkerd({ port, host: "127.0.0.1", dataDir, url, adminKeys: "t1:key1", quiet: true, watchdog: false });
   runs.push(run);
