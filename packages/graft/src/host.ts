@@ -3,7 +3,7 @@
  * every request is the router's ctx.caller; nothing the app sends can change it.
  */
 import { GraftError, type CallContext, type ExposeOptions } from "@graftweb/host";
-import { APP_VERSION_HEADER, RESERVED_HEADER_PREFIX, isAppId, type AppDescription } from "@graftweb/rootstock-protocol";
+import { APP_VERSION_HEADER, RESERVED_HEADER_PREFIX, isAppId, type AppDescription, type ErrorBody } from "@graftweb/rootstock-protocol";
 import { FETCH_METHOD, TOKEN_METHOD, type DirectToken, type FetchRequest, type FetchResponse, type TokenRequest, type WireBody } from "./wire.js";
 
 export * from "./wire.js";
@@ -29,6 +29,27 @@ export interface TokenParams {
   scope?: string;
 }
 
+/** A 403 from the gateway or a backend, for onDenied. */
+export interface Denial {
+  /** The calling app. */
+  azp: string;
+  /** The backend that was called. */
+  target: string;
+  /** options.user() when the request was sent. */
+  user?: string;
+  /** The response as the gateway sent it. Its body is a copy: reading it does not change what the app gets. */
+  response: Response;
+  /** The Rootstock error in the body (E_FORBIDDEN, E_SCOPE_NOT_GRANTED, E_CONSENT_REQUIRED, …), if it has one. */
+  error?: ErrorBody["error"];
+}
+
+/** Which tokens invalidate() drops: every field given must match; {} drops them all. */
+export interface TokenFilter {
+  azp?: string;
+  target?: string;
+  user?: string;
+}
+
 export interface RootstockProxyOptions {
   /** The tenant's base URL on the gateway: "https://rs.example.com/<tenant>". */
   gateway: string;
@@ -51,6 +72,14 @@ export interface RootstockProxyOptions {
    * Default: none, and rootstock.token is not registered.
    */
   direct?: boolean | ((params: TokenParams) => boolean);
+  /**
+   * Called when a request is refused with 403: the token lacks a permission (not granted, beyond the user's ceiling,
+   * no consent). The host may ask the user, change what it signs for them, and answer "retry": the cached tokens of
+   * (user, azp, target) are dropped and the request is sent once more with a new token from getToken. "pass", or
+   * nothing, gives the 403 to the app. A request whose body is a stream sent as a stream (streamUploads) is not
+   * retried. The call waits for onDenied, within its deadline.
+   */
+  onDenied?: (denial: Denial) => "retry" | "pass" | void | Promise<"retry" | "pass" | void>;
   /** Largest request body buffered from a stream, in bytes. Default 32 MiB. */
   maxUploadBytes?: number;
   /** Send request streams as streams (needs fetch upload streaming). Default false: they are buffered. */
@@ -68,9 +97,20 @@ interface Cached {
   expiresAt: number;
 }
 
+interface Key {
+  user: string;
+  azp: string;
+  target: string;
+}
+
 export interface RootstockProxy {
   /** Drop cached tokens. Call it when the host's session changes (sign-in, sign-out, another user), unless options.user is set. */
   clear(): void;
+  /**
+   * Drop the cached tokens that match, and forget tokens being fetched for them: the next request gets a new one.
+   * Call it when what the host signs for a user changes (a consent given or withdrawn, a role changed).
+   */
+  invalidate(filter?: TokenFilter): void;
   /** Unregister the methods. */
   dispose(): void;
 }
@@ -114,26 +154,59 @@ export function rootstockProxy(host: ProxyHost, options: RootstockProxyOptions):
   const maxUpload = options.maxUploadBytes ?? 32 * 1024 * 1024;
   const cache = new Map<string, Cached>();
   const pending = new Map<string, Promise<Cached>>();
+  const keys = new Map<string, Key>();
 
   const token = (p: TokenParams, fresh = false): Promise<Cached> => {
-    const key = (options.user?.() ?? "") + "\n" + p.azp + "\n" + p.target + "\n" + (p.scope ?? "");
+    const user = options.user?.() ?? "";
+    const key = JSON.stringify([user, p.azp, p.target, p.scope ?? ""]);
     const hit = cache.get(key);
     if (!fresh && hit && hit.expiresAt - MIN_TTL_MS > Date.now()) return Promise.resolve(hit);
     const inflight = pending.get(key);
     if (inflight && !fresh) return inflight;
-    const next = options
+    keys.set(key, { user, azp: p.azp, target: p.target });
+    const next: Promise<Cached> = options
       .getToken(p)
       .then((t) => {
         const c: Cached = typeof t === "string" ? { token: t, expiresAt: Date.now() + 90_000 } : { token: t.access_token, expiresAt: Date.now() + (t.expires_in ?? 90) * 1000 };
-        cache.set(key, c);
+        // Not if it was invalidated (or replaced by a fresh one) while it was being fetched.
+        if (pending.get(key) === next) cache.set(key, c);
         return c;
       })
       .catch((e: unknown) => {
         throw e instanceof GraftError ? e : new GraftError("E_REMOTE", "the host could not get a Rootstock token: " + ((e as Error)?.message ?? String(e)), { cause: e });
       })
-      .finally(() => pending.delete(key));
+      .finally(() => {
+        if (pending.get(key) === next) pending.delete(key);
+      });
     pending.set(key, next);
     return next;
+  };
+
+  const invalidate = (filter: TokenFilter = {}) => {
+    for (const [key, k] of keys) {
+      if ((filter.azp !== undefined && filter.azp !== k.azp) || (filter.target !== undefined && filter.target !== k.target) || (filter.user !== undefined && filter.user !== k.user)) continue;
+      cache.delete(key);
+      pending.delete(key);
+      keys.delete(key);
+    }
+  };
+
+  /** A 403 for onDenied: the body read once, a copy for the hook and one for the app. */
+  const denial = async (res: Response, azp: string, target: string, user: string): Promise<{ answer: "retry" | "pass"; res: Response }> => {
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const copy = () => new Response(bytes.slice(), { status: res.status, statusText: res.statusText, headers: res.headers });
+    let error: ErrorBody["error"] | undefined;
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(bytes)) as Partial<ErrorBody>;
+      if (parsed?.error && typeof parsed.error.code === "string") error = parsed.error;
+    } catch {
+      // Not a Rootstock error body.
+    }
+    const d: Denial = { azp, target, response: copy() };
+    if (user) d.user = user;
+    if (error) d.error = error;
+    const answer = (await options.onDenied!(d)) === "retry" ? "retry" : "pass";
+    return { answer, res: copy() };
   };
 
   const targetOf = (azp: string, target: unknown): string => {
@@ -182,11 +255,22 @@ export function rootstockProxy(host: ProxyHost, options: RootstockProxyOptions):
         throw new GraftError("E_REMOTE", "the gateway is unreachable: " + ((e as Error)?.message ?? String(e)), { cause: e });
       }
     };
+    const replayable = !(streaming && options.streamUploads);
     let res = await send(false);
     // An expired or revoked token: get a new one once, if the body can be sent again.
-    if (res.status === 401 && !(streaming && options.streamUploads)) {
+    if (res.status === 401 && replayable) {
       await res.body?.cancel();
       res = await send(true);
+    }
+    // A missing permission: the host may get it (ask the user) and retry once with a new token.
+    if (res.status === 403 && options.onDenied && replayable) {
+      const user = options.user?.() ?? "";
+      const d = await denial(res, azp, target, user);
+      res = d.res;
+      if (d.answer === "retry") {
+        invalidate({ azp, target, user });
+        res = await send(true);
+      }
     }
     const nullBody = method === "HEAD" || [101, 204, 205, 304].includes(res.status);
     return { status: res.status, statusText: res.statusText, headers: [...res.headers], body: nullBody ? null : res.body };
@@ -229,10 +313,11 @@ export function rootstockProxy(host: ProxyHost, options: RootstockProxyOptions):
     );
   }
   return {
-    clear: () => cache.clear(),
+    clear: () => invalidate(),
+    invalidate,
     dispose: () => {
       for (const off of offs) off();
-      cache.clear();
+      invalidate();
     },
   };
 }
