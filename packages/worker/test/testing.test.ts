@@ -112,6 +112,20 @@ describe("createTestEnv", () => {
     expect(await db.prepare("SELECT qty FROM stock").first("qty")).toBe(0);
     await expect(db.batch([db.prepare("SELECT 1")], { expect: [{ index: 1, rows: 1 }] })).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
     expect((await db.batch([db.prepare("SELECT 1 AS one UNION SELECT 2")], { expect: [{ index: 0, rows: { min: 2, max: 2 } }] }))[0]!.results).toHaveLength(2);
+    // A budget stops a statement past it, without its writes; here it counts the rows returned.
+    const small = db.withBudget({ rowsRead: 5 });
+    await expect(small.prepare("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c").all()).rejects.toMatchObject({
+      code: "E_SQL_BUDGET_EXCEEDED",
+      detail: { budget: { rowsRead: 5 }, rowsRead: 6 },
+    });
+    expect(await small.prepare("SELECT k FROM kv").raw()).toHaveLength(4);
+    await expect(small.prepare("INSERT INTO kv (k) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 9) SELECT 'n' || x FROM c RETURNING k").all()).rejects.toMatchObject({ code: "E_SQL_BUDGET_EXCEEDED" });
+    await expect(small.batch([small.prepare("INSERT INTO kv (k) VALUES ('e')"), small.prepare("SELECT x FROM (WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c)")])).rejects.toMatchObject({
+      code: "E_SQL_BUDGET_EXCEEDED",
+      detail: { index: 1 },
+    });
+    expect(await db.prepare("SELECT count(*) AS n FROM kv").first("n")).toBe(4);
+    expect(() => db.withBudget({ rowsRead: 0 })).toThrow(expect.objectContaining({ code: "E_REQUEST_INVALID" }));
     // The virtual table modules of the platform: fts5 and rtree; others are not authorized there, nor here.
     await db.exec("CREATE VIRTUAL TABLE docs USING fts5(body, tokenize = 'trigram'); CREATE VIRTUAL TABLE boxes USING rtree(id, a, b)");
     await db.prepare("INSERT INTO docs (body) VALUES (?)").bind("中文全文检索").run();

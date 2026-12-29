@@ -321,7 +321,7 @@ export declare class SqlBinding extends Binding {
     batch(queries: {
         sql: string;
         params?: SqlValue[];
-    }[], expect?: unknown): Promise<Result<unknown>>;
+    }[], expect?: unknown, budget?: unknown): Promise<Result<unknown>>;
     exec(sql: string): Promise<Result<unknown>>;
 }
 
@@ -331,7 +331,7 @@ export declare class SqlObject extends DurableObject<PlatformEnv> {
     batch(queries: {
         sql: string;
         params?: SqlValue[];
-    }[], quota: number | null, expect?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>>;
+    }[], quota: number | null, expect?: unknown, budget?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>>;
     exec(text: string, quota: number | null): Promise<Result<{
         count: number;
         durationMs: number;

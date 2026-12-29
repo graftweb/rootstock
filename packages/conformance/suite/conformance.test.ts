@@ -222,6 +222,20 @@ describe("sql", () => {
     });
   });
 
+  it("stops a statement that reads more rows than its budget, and rolls its writes back", async () => {
+    const exceeded = { ok: false, code: "E_SQL_BUDGET_EXCEEDED", budget: { rowsRead: 100 } };
+    expect(await (await t.call(MAIN, "/sql/budget")).json()).toEqual({
+      // A query that never ends is stopped as it returns rows; one that returns one row, when it is done.
+      endless: exceeded,
+      scan: exceeded,
+      small: { ok: true, rows: 10 },
+      update: exceeded,
+      batch: { ...exceeded, index: 1 },
+      invalid: { ok: false, code: "E_REQUEST_INVALID" },
+      unchanged: true,
+    });
+  });
+
   it("reports changes and raw rows", async () => {
     expect(await value(t.call(MAIN, "/sql/meta"))).toBe(1);
     expect(await value(t.call(MAIN, "/sql/raw"))).toEqual([["one", "two"], [1, "x"]]);

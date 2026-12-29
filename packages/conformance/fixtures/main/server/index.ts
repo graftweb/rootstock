@@ -113,6 +113,35 @@ export default {
       }
       return json({ ok: body.ok, code: body.code, qty, moves, detail });
     }
+    // Statement budgets: what a budget of 100 rows read stops, and that it leaves no writes behind.
+    if (path === "/sql/budget") {
+      await env.DB.exec("CREATE TABLE IF NOT EXISTS budget_rows (n INTEGER NOT NULL)");
+      if ((await env.DB.prepare("SELECT count(*) AS n FROM budget_rows").first<number>("n")) === 0) {
+        await env.DB.prepare("INSERT INTO budget_rows (n) WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) SELECT x FROM c").run();
+      }
+      const db = env.DB.withBudget({ rowsRead: 100 });
+      const sum = () => env.DB.prepare("SELECT sum(n) AS s FROM budget_rows").first<number>("s");
+      const before = await sum();
+      const tries: Record<string, () => Promise<unknown>> = {
+        endless: () => db.prepare("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c").all(),
+        scan: () => db.prepare("SELECT count(*) AS n FROM budget_rows").first("n"),
+        small: () => db.prepare("SELECT n FROM budget_rows WHERE rowid <= 10").raw(),
+        update: () => db.prepare("UPDATE budget_rows SET n = n + 1").run(),
+        batch: () => db.batch([db.prepare("UPDATE budget_rows SET n = n + 1 WHERE rowid = 1"), db.prepare("UPDATE budget_rows SET n = n + 1")]),
+        invalid: () => env.DB.withBudget({ rowsRead: 0 }).prepare("SELECT 1").all(),
+      };
+      const out: Record<string, unknown> = {};
+      for (const [name, run] of Object.entries(tries)) {
+        try {
+          const value = await run();
+          out[name] = { ok: true, rows: Array.isArray(value) ? value.length : undefined };
+        } catch (e) {
+          const error = e as { code?: string; detail?: Record<string, unknown> };
+          out[name] = { ok: false, code: error.code, budget: error.detail?.budget, index: error.detail?.index };
+        }
+      }
+      return json({ ...out, unchanged: (await sum()) === before });
+    }
     if (path === "/sql/meta") return attempt(async () => (await env.DB.prepare("UPDATE items SET name = name WHERE 1").run()).meta.changes);
     if (path === "/sql/raw") return attempt(() => env.DB.prepare("SELECT 1 AS one, 'x' AS two").raw({ columnNames: true }));
     if (path === "/sql/bad") return attempt(() => env.DB.prepare("SELEC nothing").all());
