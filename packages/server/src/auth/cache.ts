@@ -18,6 +18,38 @@ export function cacheWindow(value: string | undefined): number {
   return Number.isInteger(n) && n >= 0 ? n : AUTH_CACHE_MS;
 }
 
+/** How long an isolate trusts an issuer's tenant. A stale one is caught: the exchange checks the tenant's own issuer. */
+export const ISSUER_CACHE_MS = 60_000;
+
+/**
+ * The isolate's issuer → tenant index, so that a token exchange does not read the platform object, which
+ * every exchange of every tenant would otherwise go to. Only issuers that have a tenant are kept: an
+ * unknown one may be registered at any moment, and a failed read is no answer.
+ */
+export class IssuerCache {
+  private readonly entries = new Map<string, { at: number; tenantId: Promise<string | undefined> }>();
+
+  constructor(private readonly now: () => number) {}
+
+  get(issuer: string, load: () => Promise<string | undefined>): Promise<string | undefined> {
+    const now = this.now();
+    const hit = this.entries.get(issuer);
+    if (hit && now - hit.at < ISSUER_CACHE_MS) return hit.tenantId;
+    const entry = { at: now, tenantId: load() };
+    this.entries.set(issuer, entry);
+    const drop = () => {
+      if (this.entries.get(issuer) === entry) this.entries.delete(issuer);
+    };
+    entry.tenantId.then((t) => t === undefined && drop(), drop);
+    if (this.entries.size > MAX_ENTRIES) for (const [k, e] of this.entries) if (now - e.at >= ISSUER_CACHE_MS) this.entries.delete(k);
+    return entry.tenantId;
+  }
+
+  forget(issuer: string): void {
+    this.entries.delete(issuer);
+  }
+}
+
 export class ContextCache {
   private readonly entries = new Map<string, { tenantId: string; expires: number; value: Promise<TenantContext> }>();
 

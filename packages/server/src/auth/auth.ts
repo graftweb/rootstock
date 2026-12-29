@@ -21,8 +21,9 @@ import { objectStub } from "../objects.js";
 import type { AdminIdentity, Auth, AuthDeps, DeployGrants, InfraGrant, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
 import { outboundFetch } from "../outbound.js";
+import { retryRead } from "../retry.js";
 import { handleApi, parseGrantInput } from "./api.js";
-import { cacheWindow, ContextCache } from "./cache.js";
+import { cacheWindow, ContextCache, IssuerCache } from "./cache.js";
 import { TenantKeys } from "./jwks.js";
 import { KeyRing } from "./keys.js";
 import { authRequests, ceilingRoles, denialOf, effectiveAppScopes, effectiveHostScopes, expandCeiling, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
@@ -84,11 +85,23 @@ function watchWrites(backend: AuthBackend, written: (tenantId: string) => void):
   };
 }
 
-/** The AuthObject stubs of env.AUTH, as an AuthBackend. */
+/** The AuthObject stubs of env.AUTH, as an AuthBackend. Reads are tried once more after a transient failure. */
 export function durableBackend(env: PlatformEnv): AuthBackend {
+  type Stub = { run(method: string, args: unknown[]): Promise<unknown> };
   const stub = (name: string): RemoteAuthState => {
-    const s = objectStub(env, "AUTH", name) as unknown as { run(method: string, args: unknown[]): Promise<unknown> };
-    return new Proxy({} as RemoteAuthState, { get: (_t, method: string) => (...args: unknown[]) => s.run(method, args) });
+    const s = objectStub(env, "AUTH", name) as unknown as Stub;
+    return new Proxy({} as RemoteAuthState, {
+      get: (_t, method: string) => (...args: unknown[]) => {
+        // useJti records the jti: tried again, an assertion whose first try went through would be refused.
+        if (!READS.has(method as AuthMethod) || method === "useJti") return s.run(method, args);
+        let first = true;
+        return retryRead(() => {
+          const target = first ? s : (objectStub(env, "AUTH", name) as unknown as Stub);
+          first = false;
+          return target.run(method, args);
+        });
+      },
+    });
   };
   return { tenant: (id) => stub(id), platform: () => stub(PLATFORM_OBJECT) };
 }
@@ -100,6 +113,7 @@ const STATIC_KEY_EXPIRY = /^(.*):(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.
 const rings = new Map<string, KeyRing>();
 const tenantKeyCaches = new Map<string, TenantKeys>();
 const contextCaches = new Map<string, ContextCache>();
+const issuerCaches = new Map<string, IssuerCache>();
 
 /** The tenants ROOTSTOCK_ADMIN_KEYS names. */
 function staticTenantIds(env: Pick<PlatformEnv, "ROOTSTOCK_ADMIN_KEYS">): string[] {
@@ -194,6 +208,7 @@ export class AuthImpl implements Auth {
   readonly keys: KeyRing;
   readonly tenantKeys: TenantKeys;
   readonly contexts: ContextCache;
+  readonly issuers: IssuerCache;
   readonly manifestOf: (tenantId: string, appId: string) => Promise<RootstockManifest | undefined>;
   readonly packageManifestOf: (tenantId: string, appId: string, digest: string) => Promise<RootstockManifest | undefined>;
   readonly grants: DeployGrants;
@@ -213,6 +228,7 @@ export class AuthImpl implements Auth {
       this.keys = new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       this.tenantKeys = new TenantKeys(options.fetch ?? fetch, this.now);
       this.contexts = new ContextCache(window, this.now);
+      this.issuers = new IssuerCache(this.now);
     } else {
       this.keys = rings.get(this.url) ?? new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       rings.set(this.url, this.keys);
@@ -220,6 +236,8 @@ export class AuthImpl implements Auth {
       tenantKeyCaches.set(this.url, this.tenantKeys);
       this.contexts = contextCaches.get(this.url) ?? new ContextCache(window, this.now);
       contextCaches.set(this.url, this.contexts);
+      this.issuers = issuerCaches.get(this.url) ?? new IssuerCache(this.now);
+      issuerCaches.set(this.url, this.issuers);
     }
     this.backend = watchWrites(options.backend ?? durableBackend(env), (tenantId) => this.contexts.invalidate(tenantId));
     this.grants = {
@@ -621,7 +639,7 @@ export class AuthImpl implements Auth {
 
   // ---- token exchange ----
 
-  async exchange(form: Record<string, string>): Promise<{ access_token: string; expires_in: number; scope: string }> {
+  async exchange(form: Record<string, string>, fresh = false): Promise<{ access_token: string; expires_in: number; scope: string }> {
     if (form.grant_type !== TOKEN_EXCHANGE_GRANT) throw new RootstockError("E_REQUEST_INVALID", `grant_type must be ${TOKEN_EXCHANGE_GRANT}`);
     if (form.subject_token_type !== JWT_TOKEN_TYPE) throw new RootstockError("E_REQUEST_INVALID", `subject_token_type must be ${JWT_TOKEN_TYPE}`);
     const audience = form.audience ?? "";
@@ -635,7 +653,7 @@ export class AuthImpl implements Auth {
     }
     const p = jwt.payload;
     const issuer = str(p.iss);
-    const tenantId = issuer !== undefined ? await this.backend.platform().tenantByIssuer(issuer) : undefined;
+    const tenantId = issuer !== undefined ? await this.issuers.get(issuer, () => this.backend.platform().tenantByIssuer(issuer)) : undefined;
     if (tenantId === undefined) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
     const state = this.backend.tenant(tenantId);
     const sub = str(p.sub);
@@ -655,7 +673,12 @@ export class AuthImpl implements Auth {
     if (roles.length > MAX_CEILING_REFS) throw new RootstockError("E_ASSERTION_INVALID", `the assertion refers to ${roles.length} named ceilings, over ${MAX_CEILING_REFS}`);
     if (!audienceIncludes(p.aud, ["rootstock", this.url])) throw new RootstockError("E_ASSERTION_INVALID", `aud must be "rootstock" or ${this.url}`);
     const ctx = await state.context(sub, azp !== undefined ? [azp, appId] : [appId], roles);
-    if (!ctx.tenant || ctx.tenant.issuer !== issuer) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
+    if (!ctx.tenant || ctx.tenant.issuer !== issuer) {
+      // The isolate's index may be stale (the issuer moved to another tenant): read it once more.
+      this.issuers.forget(issuer!);
+      if (!fresh) return this.exchange(form, true);
+      throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
+    }
     await this.verifyHostJwt(jwt, ctx.tenant, state, "E_ASSERTION_INVALID");
     // Counted once the assertion is verified, so that nobody else can use up a tenant's exchanges.
     await createLimiter(this.env).token(tenantId);

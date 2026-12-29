@@ -45,6 +45,7 @@ import {
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { objectStub } from "../objects.js";
+import { retryRead } from "../retry.js";
 import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { BreakerChange, CanaryEnd, PackageChunk, Pointer, ProbeTicket, RegistryObject, Result, StoredPackage, StrikeInput } from "./registry.js";
@@ -138,7 +139,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const key = tenantId + "/" + appId;
     const hit = pointers.get(key);
     if (!fresh && hit && Date.now() - hit.at < POINTER_TTL_MS) return hit.value;
-    const value = (await registry(tenantId).active(appId, breaker())) as PointerEntry["value"];
+    const value = (await retryRead(() => registry(tenantId).active(appId, breaker()))) as PointerEntry["value"];
     pointers.set(key, { at: Date.now(), value });
     return value;
   }
@@ -147,7 +148,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const key = tenantId + "/" + digest;
     let hit = contents.get(key);
     if (!hit) {
-      const files = (await registry(tenantId).packageFiles(digest)) as Record<string, Uint8Array>;
+      const files = (await retryRead(() => registry(tenantId).packageFiles(digest))) as Record<string, Uint8Array>;
       hit = toModules(files, manifest);
       if (contents.size >= MAX_CONTENTS) contents.delete(contents.keys().next().value!);
       contents.set(key, hit);
