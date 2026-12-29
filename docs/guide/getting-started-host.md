@@ -77,6 +77,15 @@ await admin.putPackage("com.example.notes", digest, zip);           // idempoten
 const d = await admin.deploy("com.example.notes", { digest });     // migrations, the smoke check, then the switch
 ```
 
+When one package goes to many tenants (a SaaS whose every customer runs the same apps), the operator puts it in the **catalog** once and each tenant deploys it by digest, without uploading it:
+
+```ts
+await operator.putCatalogPackage(digest, zip);                      // operator key; stored once for every tenant
+await admin.deploy("com.example.notes", { digest: "catalog:" + digest });   // each tenant: no upload
+```
+
+A tenant reaches only what the operator put in the catalog, never another tenant's packages. See [operations](operations.md#a-package-catalog-for-many-tenants).
+
 Before the switch the new deployment is loaded and gets the platform event `health` (the app's `health()` handler); if it fails, the deployment fails with `E_DEPLOY_CHECK_FAILED`, the active one stays, and `d.check` says why. With `{ digest, canary: { percent: 10 } }` it becomes a canary instead: it serves 10% of the requests until its numbers promote it (or roll it back with `E_CANARY_FAILED`), or until `admin.endCanary(appId, "promote" | "abort")`; `deployment.canary` has its settings and counts.
 
 Apps that must change together (an order app, its inventory and its reports) go out as one **deployment group**: they all switch, or none does.

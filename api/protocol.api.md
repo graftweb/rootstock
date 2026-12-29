@@ -290,6 +290,8 @@ export interface BreakerAlertEvent {
     occurredAt: number;
 }
 
+export declare const CATALOG_PREFIX = "catalog:";
+
 export interface CanaryOptions {
     percent: number;
     requests?: number;
@@ -735,6 +737,15 @@ export declare const PACKAGE_EXTENSION = ".rootstock";
 export declare const PACKAGE_MEDIA_TYPE = "application/vnd.rootstock.package+zip";
 
 export declare const PRINCIPAL_HEADER = "Rootstock-Principal";
+
+export interface PackageInfo {
+    digest: string;
+    appId: string;
+    version: string;
+    size: number;
+    createdAt: number;
+    catalog?: true;
+}
 
 export interface Page<T> {
     items: T[];

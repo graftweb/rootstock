@@ -26,6 +26,10 @@ export interface Tenant {
   deploy(fixture: string, options?: DeployFixtureOptions): Promise<Deployment>;
   /** Build and upload a fixture without deploying it; resolves to the app and the package's digest. */
   upload(fixture: string, options?: DeployFixtureOptions): Promise<{ appId: string; digest: string }>;
+  /** Build a fixture without uploading it: the app, the package's digest and its .rootstock bytes. */
+  pack(fixture: string, options?: DeployFixtureOptions): Promise<{ appId: string; digest: string; zip: Uint8Array }>;
+  /** Deploy a digest (or "catalog:<digest>") the tenant can reach; resolves as deploy does. */
+  deployDigest(appId: string, digest: string, options?: DeployFixtureOptions): Promise<Deployment>;
   /** Grant an app every permission and resource its active deployment asks for. */
   grantAll(appId: string, extra?: { app?: Permission[]; delegate?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
   /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
@@ -62,7 +66,7 @@ export async function createTenant(target: Target): Promise<Tenant> {
   const admin = createAdminClient({ url: target.url, tenantId, key });
   const tokens = createTokenClient({ url: target.url, issuer, key });
 
-  async function upload(fixture: string, options: DeployFixtureOptions = {}): Promise<{ appId: string; digest: string }> {
+  async function pack(fixture: string, options: DeployFixtureOptions = {}): Promise<{ appId: string; digest: string; zip: Uint8Array }> {
     let dir = fixtureDir(fixture);
     let copy: string | undefined;
     if (options.manifest) {
@@ -81,13 +85,21 @@ export async function createTenant(target: Target): Promise<Tenant> {
       digest = await packageDigest(files);
       zip = writeZip(files);
     }
-    const appId = options.app ?? options.id ?? built.manifest.id;
+    return { appId: options.app ?? options.id ?? built.manifest.id, digest, zip };
+  }
+
+  async function upload(fixture: string, options: DeployFixtureOptions = {}): Promise<{ appId: string; digest: string }> {
+    const { appId, digest, zip } = await pack(fixture, options);
     await admin.putPackage(appId, digest, zip as Uint8Array<ArrayBuffer>);
     return { appId, digest };
   }
 
   async function deploy(fixture: string, options: DeployFixtureOptions = {}): Promise<Deployment> {
     const { appId, digest } = await upload(fixture, options);
+    return deployDigest(appId, digest, options);
+  }
+
+  async function deployDigest(appId: string, digest: string, options: DeployFixtureOptions = {}): Promise<Deployment> {
     let d = await admin.deploy(appId, {
       digest,
       ...(options.canary ? { canary: options.canary } : {}),
@@ -157,6 +169,8 @@ export async function createTenant(target: Target): Promise<Tenant> {
     tokens,
     deploy,
     upload,
+    pack,
+    deployDigest,
     grantAll,
     call,
     callOrigin,

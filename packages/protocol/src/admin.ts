@@ -8,7 +8,8 @@ import type { PrincipalKind } from "./principal.js";
  * The admin API the host backend calls (base: <gateway>/v1). Authentication: private_key_jwt
  * with the tenant's key, or a static API key in development and single-tenant deployments.
  *
- *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent)
+ *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent) → PackageInfo
+ *   PUT    /v1/apps/{appId}/packages/catalog:{digest}   take a package of the operator's catalog, no body (idempotent) → PackageInfo
  *   GET    /v1/apps/{appId}/packages/{digest|active}    download a stored package (Rootstock-Package-Digest)
  *   GET    /v1/apps/{appId}/packages/{digest}/auth-requests   AuthRequests of a stored package against the current grant
  *   POST   /v1/apps/{appId}/deployments                 DeployRequest: deploy a digest (and its grant): migrate, then switch
@@ -89,6 +90,9 @@ import type { PrincipalKind } from "./principal.js";
  *   POST   /v1/tenants/{tenantId}/apps/{appId}/strikes  StrikeRequest → AppSuspension (the watchdog of rootstock serve reports restarts here)
  *   PUT    /v1/tenants/{tenantId}/apps/{appId}/rate-limit-ceiling   AppRateLimitSettings: how far the tenant may raise the app's limits → AppRateLimits
  *   DELETE /v1/tenants/{tenantId}/apps/{appId}/rate-limit-ceiling   back to the platform's ceiling → AppRateLimits
+ *   PUT    /v1/catalog/packages/{digest}                upload a .rootstock to the catalog (idempotent) → PackageInfo
+ *   GET    /v1/catalog/packages                         Page<PackageInfo>, newest first: the catalog, which every tenant can deploy from
+ *   GET    /v1/catalog/packages/{digest}                download a package of the catalog
  *
  * private_key_jwt: Authorization: Bearer <JWT signed with a key of the tenant's JWKS>, claims
  * iss = sub = tenantId, aud = the gateway URL, exp - iat ≤ 300, and a fresh jti.
@@ -169,6 +173,7 @@ export interface DeploymentGroupRequest {
 
 export interface DeploymentGroupItemRequest {
   appId: string;
+  /** As DeployRequest.digest: a stored package, or "catalog:<digest>". */
   digest: string;
   /** Deploy only if the app's active deployment is still this one (null: it has none). */
   expectedActive?: string | null;
@@ -255,7 +260,21 @@ export type DeploymentHistory = Page<Deployment> & {
   active: string | null;
 };
 
+/** A stored package, as an upload answers and the catalog lists it. */
+export interface PackageInfo {
+  digest: string;
+  /** The manifest's id and version. */
+  appId: string;
+  version: string;
+  /** Bytes of the files, uncompressed. */
+  size: number;
+  createdAt: number;
+  /** The tenant took it from the operator's catalog: its files are the catalog's. */
+  catalog?: true;
+}
+
 export interface DeployRequest {
+  /** A package the tenant stored, or "catalog:<digest>": one of the operator's catalog, taken on the way. */
   digest: string;
   /** Deploy only if the active deployment is still this one. */
   expectedActive?: string | null;

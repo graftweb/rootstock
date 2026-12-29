@@ -228,6 +228,24 @@ describe("gateway, control and runtime on workerd", () => {
     expect(other.status).toBe(422);
   });
 
+  it("keeps the catalog to the operator", async () => {
+    const p = await pkg("1.0.0");
+    const asOperator = (path: string, init: RequestInit = {}) => fetch(base + path, { ...init, headers: { authorization: "Bearer " + OPERATOR, ...(init.headers as Record<string, string>) } });
+    expect((await admin("/v1/catalog/packages")).status).toBe(401);
+    expect((await admin("/v1/catalog/packages/" + p.digest, { method: "PUT", body: p.zip })).status).toBe(401);
+    expect((await asOperator("/v1/catalog/packages/" + p.digest, { method: "PUT", body: p.zip })).status).toBe(201);
+    expect((await asOperator("/v1/catalog/packages/" + p.digest, { method: "PUT", body: p.zip })).status).toBe(200);
+    expect((await asOperator("/v1/catalog/packages/" + "0".repeat(64), { method: "PUT", body: p.zip })).status).toBe(422);
+    expect((await asOperator("/v1/catalog/packages/" + p.digest, { method: "DELETE" })).status).toBe(405);
+    expect((await asOperator("/v1/catalog/packages", { method: "POST" })).status).toBe(405);
+    expect((await asOperator("/v1/catalog/packages/" + "1".repeat(64))).status).toBe(404);
+    const res = await asOperator("/v1/catalog/packages/" + p.digest);
+    expect(res.headers.get("rootstock-package-digest")).toBe(p.digest);
+    // A tenant names it with catalog:, and gets an error for a digest the catalog does not have.
+    expect((await admin("/v1/apps/com.acme.hello/packages/catalog:" + "1".repeat(64), { method: "PUT" })).status).toBe(404);
+    expect((await admin("/v1/apps/com.acme.hello/packages/catalog:nope", { method: "PUT" })).status).toBe(400);
+  });
+
   it("answers 404 for an app that was never deployed", async () => {
     const res = await asHost("/acme/com.acme.hello/whoami");
     expect(res.status).toBe(404);

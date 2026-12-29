@@ -1,4 +1,4 @@
-import { PACKAGE_MEDIA_TYPE } from "@graftweb/rootstock-protocol";
+import { CATALOG_PREFIX, PACKAGE_MEDIA_TYPE } from "@graftweb/rootstock-protocol";
 import type {
   AppDataPurge,
   AppDataStatus,
@@ -29,6 +29,7 @@ import type {
   QueueInfo,
   ResourceDecision,
   Page,
+  PackageInfo,
   ResourceState,
   RestoreRequest,
   StrikeRequest,
@@ -150,6 +151,8 @@ export function createAdminClient(options: AdminClientOptions) {
       return { digest: res.headers.get("rootstock-package-digest") ?? digest, sourceDigest: res.headers.get("rootstock-source-digest") ?? "", zip: new Uint8Array(await res.arrayBuffer()) };
     },
     putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
+    /** Take a package of the operator's catalog for the app, without uploading it; deploy it by its digest then. */
+    takeCatalogPackage: (appId: string, digest: string) => json<PackageInfo>(call({ method: "PUT", path: app(appId) + "/packages/" + seg(CATALOG_PREFIX + digest) })),
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
     listDeployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
     /** Deploy several apps together: they all switch in one transaction, or none does. */
@@ -316,6 +319,13 @@ export function createOperatorClient(options: { url: string; operatorKey: string
       json<AppRateLimits>(call({ method: "PUT", path: path(tenantId) + "/apps/" + seg(appId) + "/rate-limit-ceiling", json: ceiling })),
     /** Back to the platform's ceiling (ROOTSTOCK_RATE_LIMITS). */
     deleteRateLimitCeiling: (tenantId: string, appId: string) => json<AppRateLimits>(call({ method: "DELETE", path: path(tenantId) + "/apps/" + seg(appId) + "/rate-limit-ceiling" })),
+    /** Put a package in the catalog: every tenant can then deploy it as "catalog:<digest>" without uploading it. */
+    putCatalogPackage: (digest: string, zip: BodyInit) => json<PackageInfo>(call({ method: "PUT", path: "/v1/catalog/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
+    listCatalogPackages: () => json<Page<PackageInfo>>(call({ method: "GET", path: "/v1/catalog/packages" })),
+    /** A package of the catalog as .rootstock bytes. */
+    async getCatalogPackage(digest: string): Promise<Uint8Array> {
+      return new Uint8Array(await (await call({ method: "GET", path: "/v1/catalog/packages/" + seg(digest) })).arrayBuffer());
+    },
   };
 }
 

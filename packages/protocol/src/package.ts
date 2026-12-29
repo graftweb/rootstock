@@ -16,6 +16,8 @@ export const PACKAGE_EXTENSION = ".rootstock";
 export const PACKAGE_MEDIA_TYPE = "application/vnd.rootstock.package+zip";
 /** A package digest: 64 lowercase hex digits. */
 export const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+/** "catalog:<digest>" names a package of the operator's catalog where a tenant names a package to deploy. */
+export const CATALOG_PREFIX = "catalog:";
 /**
  * A package's source directory: the files the package was built from, for tools that change the app. They count
  * toward the digest and can be downloaded, but are never loaded as modules, migrations or API descriptions.

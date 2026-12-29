@@ -7,7 +7,7 @@
  * CONFORMANCE_SLOW=1 adds the cron check (waits for the next minute).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { appUrl, base64urlEncode, signJwt, type DeploymentGroup, type DeploymentGroupItemRequest, type Principal } from "@graftweb/rootstock-protocol";
+import { appUrl, base64urlEncode, packageDigest, signJwt, type DeploymentGroup, type DeploymentGroupItemRequest, type Principal } from "@graftweb/rootstock-protocol";
 import { createOperatorClient } from "@graftweb/rootstock-host";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
@@ -627,6 +627,41 @@ describe("deployments", () => {
     await new Promise((r) => setTimeout(r, 1500));
     expect(await items()).toEqual({ rows: ["before"], keys: ["before"] });
   });
+});
+
+describe("catalog", () => {
+  const APP = "conformance.cataloged";
+
+  it("lets every tenant deploy a package the operator put in the catalog, without uploading it", async () => {
+    const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
+    const p = await t.pack("peer", { id: APP });
+    expect(await operator.putCatalogPackage(p.digest, p.zip as Uint8Array<ArrayBuffer>)).toMatchObject({ digest: p.digest, appId: APP, version: "1.0.0" });
+    expect((await operator.listCatalogPackages()).items.map((i) => i.digest)).toContain(p.digest);
+    expect(await packageDigest(readZip(await operator.getCatalogPackage(p.digest)))).toBe(p.digest);
+
+    // A tenant deploys it by its digest; its package is the catalog's, served like its own.
+    expect(await t.deployDigest(APP, "catalog:" + p.digest)).toMatchObject({ status: "active", digest: p.digest });
+    await t.grantAll(APP);
+    expect((await t.call(APP, "/whoami")).status).toBe(200);
+    const stored = await t.admin.getPackage(APP, "active");
+    expect(stored.digest).toBe(p.digest);
+    expect(await packageDigest(readZip(stored.zip))).toBe(p.digest);
+    expect(await t.admin.takeCatalogPackage(APP, p.digest)).toMatchObject({ digest: p.digest, catalog: true });
+    await expect(t.admin.takeCatalogPackage("conformance.other", p.digest)).rejects.toMatchObject({ code: "E_PACKAGE_INVALID" });
+
+    // Another tenant too, in a deployment group; but it reaches only the catalog, not this tenant's own packages.
+    const other = await createTenant(target);
+    try {
+      const group = await other.admin.deployGroup({ items: [{ appId: APP, digest: "catalog:" + p.digest }] });
+      expect(group.status).toBe("active");
+      const own = await t.upload("peer", { id: "conformance.uncataloged" });
+      await expect(other.admin.takeCatalogPackage("conformance.uncataloged", own.digest)).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+      await expect(other.admin.deploy("conformance.uncataloged", { digest: "catalog:" + own.digest })).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+      await expect(other.admin.deploy("conformance.uncataloged", { digest: own.digest })).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+    } finally {
+      await other.dispose();
+    }
+  }, 60_000);
 });
 
 describe("grants decided with a deployment", () => {

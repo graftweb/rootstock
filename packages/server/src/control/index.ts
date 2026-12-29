@@ -6,6 +6,7 @@
  * tenant deletion, user purge).
  */
 import {
+  CATALOG_PREFIX,
   DEFAULT_MAIN,
   DEFAULT_MIGRATIONS,
   DIGEST_PATTERN,
@@ -38,6 +39,7 @@ import {
   type DeploymentGroupItemRequest,
   type DeploymentGroupRollbackRequest,
   type DeployRequest,
+  type PackageInfo,
   type RestoreRequest,
   type RollbackRequest,
   type RootstockManifest,
@@ -82,6 +84,8 @@ const MODULE_PATTERN = /\.(m?js|json|wasm)$/;
 export const CANARY = { requests: 100, maxErrorRate: 0.05, minutes: 30, maxMinutes: 1440, maxRequests: 1_000_000 } as const;
 /** Package paths the runtime uses for its own modules. */
 const RESERVED_PREFIX = "__rootstock/";
+/** The REGISTRY object of the operator's catalog: no tenant id can be this name. */
+const CATALOG_REGISTRY = "_catalog";
 /** How long an uninstalled app's data is kept when ROOTSTOCK_RETENTION_DAYS is not set. */
 export const DEFAULT_RETENTION_DAYS = 30;
 /** Most apps in one deployment group. */
@@ -125,6 +129,13 @@ export function purgeTime(env: Pick<PlatformEnv, "ROOTSTOCK_RETENTION_DAYS">, no
 
 export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformControl {
   const registry = (tenantId: string): Registry => objectStub(env, "REGISTRY", tenantId) as unknown as Registry;
+  /** The operator's catalog: packages every tenant can deploy by digest, stored once. */
+  const catalog = (): Registry => objectStub(env, "REGISTRY", CATALOG_REGISTRY) as unknown as Registry;
+  /** A package's files: the tenant's own, or the catalog's for a package the tenant took from it. */
+  async function filesOf(tenantId: string, digest: string, prefixes?: string[]): Promise<Record<string, Uint8Array>> {
+    const own = (await registry(tenantId).packageFiles(digest, prefixes)) as Record<string, Uint8Array> | null;
+    return own ?? ((await catalog().packageFiles(digest, prefixes)) as Record<string, Uint8Array>);
+  }
   let policy: BreakerPolicy | undefined;
   const breaker = () => {
     if (!policy) {
@@ -152,8 +163,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const key = tenantId + "/" + digest;
     let hit = contents.get(key);
     if (!hit) {
-      const files = (await retryRead(() => registry(tenantId).packageFiles(digest))) as Record<string, Uint8Array>;
-      hit = toModules(files, manifest);
+      hit = toModules(await retryRead(() => filesOf(tenantId, digest)), manifest);
       if (contents.size >= MAX_CONTENTS) contents.delete(contents.keys().next().value!);
       contents.set(key, hit);
     }
@@ -282,6 +292,20 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   async function handleOperator(request: Request, url: URL): Promise<Response | undefined> {
+    if (url.pathname === "/v1/catalog/packages") {
+      if (request.method !== "GET") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "GET" } });
+      return Response.json({ items: ((await catalog().listPackages()) as StoredPackage[]).map(describePackage) });
+    }
+    const k = /^\/v1\/catalog\/packages\/([^/]+)$/.exec(url.pathname);
+    if (k) {
+      const digest = safeDecode(k[1]!) ?? "";
+      if (request.method === "PUT") return upload(request, catalog(), digest);
+      if (request.method !== "GET") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "GET, PUT" } });
+      if (!DIGEST_PATTERN.test(digest)) throw new RootstockError("E_REQUEST_INVALID", "the digest must be 64 lowercase hex digits");
+      const pkg = (await catalog().hasPackage(digest)) as StoredPackage | null;
+      if (!pkg) throw new RootstockError("E_NOT_FOUND", "no package with this digest in the catalog", { digest });
+      return packageZip(pkg, (await catalog().packageFiles(digest)) as Record<string, Uint8Array>, pkg.manifest.id);
+    }
     const c = /^\/v1\/tenants\/([^/]+)\/apps\/([^/]+)\/rate-limit-ceiling$/.exec(url.pathname);
     if (c) {
       const tenantId = safeDecode(c[1]!) ?? "";
@@ -309,12 +333,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return Response.json(state);
   }
 
-  async function upload(request: Request, tenantId: string, appId: string, digest: string): Promise<Response> {
+  /** Upload a package into a tenant's registry, for appId, or into the catalog (no appId). */
+  async function upload(request: Request, reg: Registry, digest: string, appId?: string): Promise<Response> {
     if (!DIGEST_PATTERN.test(digest)) throw new RootstockError("E_REQUEST_INVALID", "the digest must be 64 lowercase hex digits");
-    const reg = registry(tenantId);
     const existing = (await reg.hasPackage(digest)) as StoredPackage | null;
     if (existing) {
-      checkOwner(existing.manifest, appId);
+      if (appId !== undefined) checkOwner(existing.manifest, appId);
       return Response.json(describePackage(existing), { status: 200 });
     }
     // Only the ZIP and one unpacked file at a time are in memory; files go to the registry in batches as they are unpacked.
@@ -360,7 +384,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         if (actual !== digest) throw new RootstockError("E_PACKAGE_INVALID", "the digest does not match the package's files", { expected: digest, actual });
         const paths = new Set(hashes.map(([path]) => path));
         const manifest = parseManifest(manifestFile ? new Map([[MANIFEST_FILE, manifestFile]]) : new Map());
-        checkOwner(manifest, appId);
+        if (appId !== undefined) checkOwner(manifest, appId);
         const main = manifest.main ?? DEFAULT_MAIN;
         if (!paths.has(main)) throw new RootstockError("E_PACKAGE_INVALID", "the entry module " + main + " is not in the package");
         const declared = manifest.provenance?.source?.digest;
@@ -381,6 +405,30 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         throw e;
       }
     });
+  }
+
+  /**
+   * The tenant takes a package of the catalog for an app (PUT /packages/catalog:{digest}, or a deployment of
+   * "catalog:{digest}"): its registry records the package, and the files stay in the catalog. A digest the tenant
+   * has already is used as it is; any other is looked up in the catalog only, never in another tenant's registry.
+   */
+  async function take(tenantId: string, appId: string, digest: string): Promise<{ pkg: StoredPackage; created: boolean }> {
+    if (!DIGEST_PATTERN.test(digest)) throw new RootstockError("E_REQUEST_INVALID", "a catalog package is named catalog:<digest>, 64 lowercase hex digits");
+    const reg = registry(tenantId);
+    const existing = (await reg.hasPackage(digest)) as StoredPackage | null;
+    if (existing) {
+      checkOwner(existing.manifest, appId, true);
+      return { pkg: existing, created: false };
+    }
+    const listed = (await catalog().hasPackage(digest)) as StoredPackage | null;
+    if (!listed) throw new RootstockError("E_NOT_FOUND", "no package with this digest in the catalog", { digest });
+    checkOwner(listed.manifest, appId, true);
+    return { pkg: (await reg.takePackage(listed)) as StoredPackage, created: true };
+  }
+
+  /** A deployment's digest: "catalog:<digest>" takes the package from the catalog first. */
+  async function resolveDigest(tenantId: string, appId: string, digest: string): Promise<string> {
+    return digest.startsWith(CATALOG_PREFIX) ? (await take(tenantId, appId, digest.slice(CATALOG_PREFIX.length))).pkg.digest : digest;
   }
 
   /**
@@ -408,7 +456,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
     if (!pkg) throw new RootstockError("E_NOT_FOUND", "no package with this digest; upload it first with PUT /v1/apps/{appId}/packages/{digest}", { digest });
     checkOwner(pkg.manifest, appId, true);
-    const all = await migrationsOf(reg, pkg);
+    const all = await migrationsOf((prefixes) => filesOf(tenantId, pkg.digest, prefixes), pkg);
     const version = Math.max(0, ...all.map((m) => m.schemaVersion));
     const migrations = options.migrate ? all : [];
 
@@ -532,10 +580,10 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const prepared: (Omit<GroupItem, "digest"> & { pkg: StoredPackage; migrations: Awaited<ReturnType<typeof migrationsOf>>; schemaVersion: number; previous?: AppGrant })[] = [];
     for (const item of items) {
       try {
-        const pkg = (await reg.hasPackage(item.digest)) as StoredPackage | null;
+        const pkg = (await reg.hasPackage(await resolveDigest(tenantId, item.appId, item.digest))) as StoredPackage | null;
         if (!pkg) throw new RootstockError("E_NOT_FOUND", "no package with this digest; upload it first with PUT /v1/apps/{appId}/packages/{digest}", { digest: item.digest });
         checkOwner(pkg.manifest, item.appId, true);
-        const all = await migrationsOf(reg, pkg);
+        const all = await migrationsOf((prefixes) => filesOf(tenantId, pkg.digest, prefixes), pkg);
         await deps.infra.preflight(tenantId, item.appId, pkg.manifest);
         // A grant decided with the group: refused now, before any migration, as for one deployment.
         const decided = item.grant || item.requireGrant ? await grantCheck(tenantId, item.appId, pkg.manifest, item.grant, item.requireGrant === true) : undefined;
@@ -716,7 +764,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     };
     if (p.manifest.auth?.public?.length) out.public = p.manifest.auth.public;
     if (p.manifest.provenance) out.provenance = p.manifest.provenance;
-    const files = (await registry(tenantId).packageFiles(p.deployment.digest, Object.values(API_FILES))) as Record<string, Uint8Array>;
+    const files = await filesOf(tenantId, p.deployment.digest, Object.values(API_FILES));
     const text = (path: string) => (files[path] ? new TextDecoder().decode(files[path]) : undefined);
     const openapi = text(API_FILES.openapi);
     const markdown = text(API_FILES.markdown);
@@ -776,7 +824,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (!known) return undefined;
     if (!isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid app id: " + appId);
 
-    if (route(/^\/packages\/[^/]+$/, "PUT")) return upload(request, tenantId, appId, rest.slice("/packages/".length));
+    if (route(/^\/packages\/[^/]+$/, "PUT")) {
+      const which = safeDecode(rest.slice("/packages/".length)) ?? "";
+      if (!which.startsWith(CATALOG_PREFIX)) return upload(request, registry(tenantId), which, appId);
+      const { pkg, created } = await take(tenantId, appId, which.slice(CATALOG_PREFIX.length));
+      return Response.json(describePackage(pkg), { status: created ? 201 : 200 });
+    }
     if (route(/^\/packages\/[^/]+$/, "GET")) return download(tenantId, appId, rest.slice("/packages/".length));
     if (route(/^\/packages\/[^/]+\/source$/, "GET")) return download(tenantId, appId, rest.slice("/packages/".length, -"/source".length), true);
     if (route("/deployments", "POST")) {
@@ -786,7 +839,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       if (body.requireGrant !== undefined && typeof body.requireGrant !== "boolean") throw new RootstockError("E_REQUEST_INVALID", "requireGrant must be a boolean");
       const grant = body.grant === undefined ? undefined : deployGrant(body.grant);
       return Response.json(
-        await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true, check: true, ...(canary ? { canary } : {}), ...(grant ? { grant } : {}), ...(body.requireGrant ? { requireGrant: true } : {}) }),
+        await deploy(tenantId, appId, await resolveDigest(tenantId, appId, body.digest), { expectedActive: body.expectedActive, migrate: true, check: true, ...(canary ? { canary } : {}), ...(grant ? { grant } : {}), ...(body.requireGrant ? { requireGrant: true } : {}) }),
         { status: 201 },
       );
     }
@@ -872,7 +925,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
     // Another app's package is as absent as one never uploaded.
     if (!pkg || (pkg.manifest.id !== appId && draftBase(pkg.manifest.id) !== appId)) throw new RootstockError("E_NOT_FOUND", "no package with this digest for this app", { digest });
-    const files = (await reg.packageFiles(digest, source ? [SOURCE_DIR] : undefined)) as Record<string, Uint8Array>;
+    const files = await filesOf(tenantId, digest, source ? [SOURCE_DIR] : undefined);
     if (source) {
       const names = Object.keys(files).sort();
       if (!names.length) throw new RootstockError("E_NOT_FOUND", "the package has no files under " + SOURCE_DIR, { digest });
@@ -889,12 +942,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         },
       });
     }
-    async function* entries(): AsyncIterable<ZipEntry> {
-      for (const name of Object.keys(files).sort()) yield { name, data: files[name]! };
-    }
-    return new Response(zipStream(entries(), new Date(pkg.createdAt)), {
-      headers: { "content-type": PACKAGE_MEDIA_TYPE, "content-disposition": `attachment; filename="${appId}-${pkg.manifest.version}.rootstock"`, [PACKAGE_DIGEST_HEADER]: digest },
-    });
+    return packageZip(pkg, files, appId);
   }
 
   async function exists(tenantId: string, appId: string): Promise<boolean> {
@@ -992,7 +1040,7 @@ function groupItems(body: unknown): (Omit<DeploymentGroupItemRequest, "grant"> &
     if (typeof item.appId !== "string" || !isAppId(item.appId)) throw bad("appId must be an app id");
     if (seen.has(item.appId)) throw bad(item.appId + " is in the group twice");
     seen.add(item.appId);
-    if (typeof item.digest !== "string" || !DIGEST_PATTERN.test(item.digest)) throw bad("digest must be a package digest");
+    if (typeof item.digest !== "string" || !DIGEST_PATTERN.test(item.digest.startsWith(CATALOG_PREFIX) ? item.digest.slice(CATALOG_PREFIX.length) : item.digest)) throw bad("digest must be a package digest, or catalog:<digest>");
     if (item.expectedActive !== undefined && item.expectedActive !== null && typeof item.expectedActive !== "string") throw bad("expectedActive must be a deployment id or null");
     if (item.requireGrant !== undefined && typeof item.requireGrant !== "boolean") throw bad("requireGrant must be a boolean");
     return {
@@ -1091,10 +1139,10 @@ function sqlBindings(manifest: RootstockManifest): [binding: string, dir: string
   return Object.entries(manifest.resources ?? {}).flatMap(([name, r]) => (r.type === "sql" ? [[name, r.migrations ?? DEFAULT_MIGRATIONS] as [string, string]] : []));
 }
 
-async function migrationsOf(reg: Registry, pkg: StoredPackage) {
+async function migrationsOf(read: (prefixes: string[]) => Promise<Record<string, Uint8Array>>, pkg: StoredPackage) {
   const bindings = sqlBindings(pkg.manifest);
   if (!bindings.length) return [];
-  const files = (await reg.packageFiles(pkg.digest, bindings.map(([, dir]) => (dir.endsWith("/") ? dir : dir + "/")))) as Record<string, Uint8Array>;
+  const files = await read(bindings.map(([, dir]) => (dir.endsWith("/") ? dir : dir + "/")));
   return bindings.map(([binding, dir]) => {
     const list = listMigrations(Object.keys(files), dir);
     return {
@@ -1123,6 +1171,16 @@ function toModules(files: Record<string, Uint8Array>, manifest: RootstockManifes
   return { modules, mainModule: manifest.main ?? DEFAULT_MAIN };
 }
 
-function describePackage(p: StoredPackage) {
-  return { digest: p.digest, appId: p.manifest.id, version: p.manifest.version, size: p.size, createdAt: p.createdAt };
+function describePackage(p: StoredPackage): PackageInfo {
+  return { digest: p.digest, appId: p.manifest.id, version: p.manifest.version, size: p.size, createdAt: p.createdAt, ...(p.catalog ? { catalog: true as const } : {}) };
+}
+
+/** A stored package as a .rootstock ZIP (sorted by path, timestamps the upload time); Rootstock-Package-Digest names it. */
+function packageZip(pkg: StoredPackage, files: Record<string, Uint8Array>, name: string): Response {
+  async function* entries(): AsyncIterable<ZipEntry> {
+    for (const name of Object.keys(files).sort()) yield { name, data: files[name]! };
+  }
+  return new Response(zipStream(entries(), new Date(pkg.createdAt)), {
+    headers: { "content-type": PACKAGE_MEDIA_TYPE, "content-disposition": `attachment; filename="${name}-${pkg.manifest.version}.rootstock"`, [PACKAGE_DIGEST_HEADER]: pkg.digest },
+  });
 }
