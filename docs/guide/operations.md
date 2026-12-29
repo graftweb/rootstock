@@ -58,7 +58,7 @@ after five failed starts in a row of one process, so the service manager covers 
   calling `erp.example.com`), passes that zone's Worker routes, Access and WAF rules. Without the flag, Cloudflare sends a
   Worker's request for a same-zone hostname straight to the zone's origin, bypassing its routes: for a hostname served
   only by a Worker route behind a placeholder DNS record (`100::`), that request fails. The flag is in the shipped
-  `wrangler.jsonc` from 0.3.1: redeploy an older deployment with `rootstock deploy-cloudflare`.
+  `wrangler.jsonc` from 0.4.0: redeploy an older deployment with `rootstock deploy-cloudflare`.
 
 ## Reverse proxy and TLS (self-hosted)
 
@@ -339,7 +339,7 @@ and let the front end poll or stream.
 | Repeated restarts self-hosted, the same app `attributed` each time | an endless loop or unbounded query in that app | it is suspended after the second; tell its tenant; resume it after a fix |
 | Many `429 E_RATE_LIMITED` | a busy app, a misbehaving client, or an attack | `detail.limit` names the bucket; raise it, or find the caller in the logs |
 | All of a tenant's tokens fail (`E_UNAUTHENTICATED`) | its JWKS or `jwksUri` changed or is unreachable, or `ROOTSTOCK_URL` changed | check the registration (`getTenant`) and the audit log for `tenant.put`; see [keys](keys.md) |
-| On Cloudflare, `env.RS.host()` (or egress) to a hostname on a zone of the same account fails, though the host answers from outside | a deployment from before 0.3.1, whose `fetch()` goes straight to the zone's origin and skips its Worker routes | redeploy with `rootstock deploy-cloudflare` 0.3.1 or later (`global_fetch_strictly_public`, [above](#topology)) |
+| On Cloudflare, `env.RS.host()` (or egress) to a hostname on a zone of the same account fails, though the host answers from outside | a deployment from before 0.4.0, whose `fetch()` goes straight to the zone's origin and skips its Worker routes | redeploy with `rootstock deploy-cloudflare` 0.4.0 or later (`global_fetch_strictly_public`, [above](#topology)) |
 | On Cloudflare, every `env.RS.host()` call answers 404 | the host is a `*.workers.dev` Worker of the same account as Rootstock, which Cloudflare refuses (error 1042) | give the host a custom domain and register it as the tenant's `hostUrl`, or reach it through a service binding (`deploy-cloudflare --service`, [above](#topology)) |
 | A key leaked | — | [Key rotation and revocation](keys.md) |
 | After a restore or a move, token exchange and `/.well-known/jwks.json` fail, and apps that need secrets do not load | a different KEK: Rootstock's signing keys and the secrets cannot be opened | start with the KEK the data was written with; there is no other way to open them |
