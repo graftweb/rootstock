@@ -86,11 +86,13 @@ export function hasScope(principal: Principal, scope: string): boolean {
 
 /**
  * Throws unless the principal (or ctx.principal) has every one of the scopes. detail.missing lists
- * the missing scopes; detail.permissions has their full names, with appId, userId and reason when
- * the gateway took them away. The code follows the reason: E_FORBIDDEN (the user's ceiling, or no
- * reason), E_SCOPE_NOT_GRANTED (the grant of the app the request comes through), E_CONSENT_REQUIRED
- * (the user's consent). With several reasons, the gateway's order decides (AUTHORIZATION_REASON_ORDER):
- * a missing consent first, then a grant, then the ceiling.
+ * the missing scopes; detail.permissions has the full names of those of the reason reported, with
+ * appId, userId and reason (principal: a scope the gateway did not take away, so one the target does
+ * not offer this kind of caller, with detail.principal). The code follows the reason: E_FORBIDDEN (the user's ceiling, a scope
+ * the target does not offer this kind of caller, or no reason), E_SCOPE_NOT_GRANTED (the grant of
+ * the app the request comes through), E_CONSENT_REQUIRED (the user's consent). With several reasons,
+ * the gateway's order decides (AUTHORIZATION_REASON_ORDER): a missing consent first, then a grant,
+ * then the ceiling, then the kind of caller.
  */
 export function requireScope(who: Principal | WorkerContext, ...scopes: string[]): void {
   const principal = "principal" in who ? who.principal : who;
@@ -98,9 +100,10 @@ export function requireScope(who: Principal | WorkerContext, ...scopes: string[]
   if (!missing.length) return;
   const full = (s: string) => (principal.target !== undefined ? `app:${principal.target}:${s}` : s);
   const denied = principal.denied ?? {};
-  const reason = AUTHORIZATION_REASON_ORDER.find((r) => missing.some((s) => denied[s] === r));
-  if (reason === undefined) throw new RootstockError("E_FORBIDDEN", "needs " + missing.join(", "), { missing, permissions: missing.map(full) });
-  const lacking = missing.filter((s) => denied[s] === reason);
+  // A missing scope the gateway did not take away is one the target does not offer this kind of caller.
+  const reasonOf = (s: string) => denied[s] ?? "principal";
+  const reason = AUTHORIZATION_REASON_ORDER.find((r) => missing.some((s) => reasonOf(s) === r))!;
+  const lacking = missing.filter((s) => reasonOf(s) === reason);
   throw authorizationError(
     "needs " + missing.join(", "),
     {
@@ -108,6 +111,7 @@ export function requireScope(who: Principal | WorkerContext, ...scopes: string[]
       ...(principal.appId !== undefined ? { appId: principal.appId } : {}),
       ...(principal.userId !== undefined ? { userId: principal.userId } : {}),
       reason,
+      ...(reason === "principal" ? { principal: principal.kind === "app" ? ("app" as const) : principal.userId === undefined ? ("anonymous" as const) : ("user" as const) } : {}),
     },
     { missing },
   );

@@ -195,6 +195,8 @@ export interface Effective {
   notGranted: string[];
   /** Declared scopes that were taken away, each with the first step that took it: ceiling, grant, consent. */
   denied: Record<string, AuthorizationReason>;
+  /** Declared scopes the target offers other kinds of caller only (its declaration's principals leave this one out). */
+  notOffered: string[];
 }
 
 function effective(input: EffectiveInput, allowCeiling: (c: readonly string[], s: string) => boolean, allowPerms: (p: readonly Permission[] | undefined, s: string) => boolean): Effective {
@@ -206,6 +208,7 @@ function effective(input: EffectiveInput, allowCeiling: (c: readonly string[], s
       return false;
     });
   let scopes = declaredScopes(input.declared, input.who);
+  const notOffered = Object.keys(input.declared ?? {}).filter((name) => SCOPE_NAME.test(name) && !scopes.includes(name));
   if (input.who !== "app") scopes = keep(scopes, "ceiling", (s) => allowCeiling(input.ceiling ?? [], s));
   if (input.via && !input.via.self) {
     const perms = input.via.permissions;
@@ -215,7 +218,7 @@ function effective(input: EffectiveInput, allowCeiling: (c: readonly string[], s
     const consent = input.consent;
     scopes = keep(scopes, "consent", (s) => consent !== null && allowPerms(consent, s));
   }
-  return { scopes, notGranted: Object.keys(denied).filter((s) => denied[s] === "grant"), denied };
+  return { scopes, notGranted: Object.keys(denied).filter((s) => denied[s] === "grant"), denied, notOffered };
 }
 
 /** The reason to report for denied scopes, in AUTHORIZATION_REASON_ORDER, and the scopes it took. */

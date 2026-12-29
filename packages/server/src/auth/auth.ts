@@ -148,13 +148,26 @@ function audienceIncludes(aud: unknown, accepted: string[]): boolean {
   return typeof aud === "string" ? accepted.includes(aud) : Array.isArray(aud) && aud.some((a) => typeof a === "string" && accepted.includes(a));
 }
 
-/** The error when nothing is left of a target app's scopes; `via`: the app the request comes through, and the user. */
-function scopeError(e: Effective, target: string, via: { appId?: string; userId?: string }): RootstockError {
+/**
+ * The error when nothing is left of a target app's scopes; `via`: the app the request comes through,
+ * the user, and the kind of caller (user, anonymous client, or an app as itself).
+ */
+function scopeError(e: Effective, target: string, via: { appId?: string; userId?: string; who: "user" | "anonymous" | "app" }): RootstockError {
   const what = `app:${target}`;
-  const denial = denialOf(e.denied);
-  if (!denial) return new RootstockError("E_FORBIDDEN", `${what}: no scope of the target is allowed`);
+  // Nothing was taken away: the target offers this kind of caller no scope (perhaps none at all).
+  const denial = denialOf(e.denied) ?? { reason: "principal" as const, scopes: e.notOffered };
   const permissions = denial.scopes.map((s) => `app:${target}:${s}`);
-  const denied = { permissions, ...(via.appId !== undefined ? { appId: via.appId } : {}), ...(via.userId !== undefined ? { userId: via.userId } : {}), reason: denial.reason };
+  const denied = {
+    permissions,
+    ...(via.appId !== undefined ? { appId: via.appId } : {}),
+    ...(via.userId !== undefined ? { userId: via.userId } : {}),
+    reason: denial.reason,
+    ...(denial.reason === "principal" ? { principal: via.who } : {}),
+  };
+  if (denial.reason === "principal") {
+    const offered = permissions.length > 0 ? ` (it declares ${denial.scopes.join(", ")} for other kinds of caller)` : "";
+    return authorizationError(`${what} declares no scope for ${via.who === "app" ? "an app acting as itself" : via.who === "anonymous" ? "anonymous clients" : "users"}${offered}`, denied);
+  }
   if (denial.reason === "grant") return authorizationError(`${what}: the grant of ${via.appId ?? "the source app"} does not include ${denial.scopes.join(", ")}`, denied, { notGranted: denial.scopes });
   if (denial.reason === "consent") return authorizationError(`${what}: the user has not consented to ${permissions.join(", ")} for ${via.appId ?? "the source app"}`, denied);
   return authorizationError(`${what}: no scope of the target is allowed`, denied);
@@ -431,7 +444,7 @@ export class AuthImpl implements Auth {
       ...(azp !== undefined ? { azp } : {}),
       consentRequired: this.clientConsentRequired(ctx, { hostDelegated, ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), target: target.appId }),
     });
-    if (e.scopes.length === 0) throw scopeError(e, target.appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}) });
+    if (e.scopes.length === 0) throw scopeError(e, target.appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}), who: sub === undefined ? "anonymous" : "user" });
     return {
       tenantId: target.tenantId,
       kind: hostDelegated ? "user-delegated" : "client",
@@ -487,7 +500,7 @@ export class AuthImpl implements Auth {
     const base = { tenantId: caller.tenantId, requestId: from.requestId, chain };
     if (mode.kind === "app") {
       const e = effectiveAppScopes(target.appId, { declared: target.manifest.auth?.scopes, who: "app", via: { permissions: grant?.app, self } });
-      if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId });
+      if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId, who: "app" });
       return { ...base, kind: "app", appId: caller.appId, scopes: e.scopes, ...(grant ? { grantId: grant.grantId } : {}), ...deniedOf(e) };
     }
     let ceiling: string[];
@@ -513,7 +526,7 @@ export class AuthImpl implements Auth {
       via: { permissions: grant?.delegate, self },
       ...(consent !== undefined ? { consent } : {}),
     });
-    if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId, ...(userId !== undefined ? { userId } : {}) });
+    if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId, ...(userId !== undefined ? { userId } : {}), who: userId === undefined ? "anonymous" : "user" });
     return {
       ...base,
       kind: "user-delegated",
@@ -653,7 +666,7 @@ export class AuthImpl implements Auth {
       ...(azp !== undefined ? { azp } : {}),
       consentRequired: this.clientConsentRequired(ctx, { hostDelegated, ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), target: appId }),
     });
-    if (e.scopes.length === 0) throw scopeError(e, appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}) });
+    if (e.scopes.length === 0) throw scopeError(e, appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}), who: sub === undefined ? "anonymous" : "user" });
     const claims = p.claims !== null && typeof p.claims === "object" && !Array.isArray(p.claims) ? (p.claims as Record<string, unknown>) : undefined;
     const ttl = this.tokenTtl(ctx);
     const { token } = await this.signAccessToken(

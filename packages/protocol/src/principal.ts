@@ -50,10 +50,12 @@ export interface Principal {
 
 /**
  * Why a permission is missing: the host's ceiling for the user does not include it ("ceiling"), the
- * host has not granted it to the app the request comes through ("grant"), or the user has not
- * consented to it for that app ("consent").
+ * host has not granted it to the app the request comes through ("grant"), the user has not
+ * consented to it for that app ("consent"), or the target does not offer it to this kind of caller
+ * at all ("principal": its declaration's principals leave out a user, an anonymous client or an app
+ * acting as itself; no decision of the host can give it).
  */
-export type AuthorizationReason = "ceiling" | "grant" | "consent";
+export type AuthorizationReason = "ceiling" | "grant" | "consent" | "principal";
 
 /** Who a scope may be granted to, as an app declares it. */
 export type ScopePrincipal = "user" | "app" | "host" | "anonymous";

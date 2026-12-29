@@ -108,6 +108,14 @@ describe("handler and principal", () => {
     expect(await refused("role:conf-nobody")).toMatchObject({ code: "E_ASSERTION_INVALID" });
   });
 
+  it("says when the app offers this kind of caller no scope", async () => {
+    const e = await t.tokens.exchange({ app: PEER }).then(
+      () => undefined,
+      (err: { code?: string; detail?: unknown }) => err,
+    );
+    expect(e).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:" + PEER + ":peer.read"], reason: "principal", principal: "anonymous" } });
+  });
+
   it("refuses a token for nothing of the app, naming the permissions in full and the reason", async () => {
     const e = await t.tokens.exchange({ app: MAIN, userId: "bob", scope: "app:" + PEER + ":peer.read" }).then(
       () => undefined,

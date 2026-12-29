@@ -71,7 +71,13 @@ describe("defineWorker", () => {
     expect(thrown(p, "notes.share", "notes.write")).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { missing: ["notes.share", "notes.write"], permissions: ["app:com.acme.notes:notes.write"], reason: "consent" } });
     expect(thrown(p, "notes.admin", "notes.share")).toMatchObject({ code: "E_SCOPE_NOT_GRANTED", detail: { permissions: ["app:com.acme.notes:notes.share"], reason: "grant" } });
     expect(thrown(p, "notes.admin")).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:com.acme.notes:notes.admin"], reason: "ceiling" } });
-    expect(thrown(p, "notes.other")).toEqual({ code: "E_FORBIDDEN", detail: { missing: ["notes.other"], permissions: ["app:com.acme.notes:notes.other"] } });
+    // Not taken away by the gateway: the target does not offer it to this kind of caller.
+    expect(thrown(p, "notes.other")).toEqual({
+      code: "E_FORBIDDEN",
+      detail: { missing: ["notes.other"], permissions: ["app:com.acme.notes:notes.other"], appId: "com.acme.crm", userId: "u1", reason: "principal", principal: "user" },
+    });
+    expect(thrown({ ...p, kind: "app", userId: undefined }, "notes.other")).toMatchObject({ detail: { reason: "principal", principal: "app" } });
+    expect(thrown(p, "notes.other", "notes.admin")).toMatchObject({ detail: { permissions: ["app:com.acme.notes:notes.admin"], reason: "ceiling" } });
   });
 
   it("checks scopes and users", () => {
