@@ -227,6 +227,8 @@ function match(method: string, path: string): Handler | undefined {
   if (m) return consentRoute(method, m[1]!, m[2]!);
   m = /^\/v1\/users\/([^/]+)\/revoke$/.exec(path);
   if (m) return method === "POST" ? revokeRoute(m[1]!) : notAllowed;
+  m = /^\/v1\/users\/([^/]+)\/ceiling-changed$/.exec(path);
+  if (m) return method === "POST" ? ceilingChangedRoute(m[1]!) : notAllowed;
   if (path === "/v1/host-scopes") return method === "GET" || method === "PUT" ? hostScopesRoute : notAllowed;
   if (path === "/v1/host-api") return method === "GET" || method === "PUT" || method === "DELETE" ? hostApiRoute : notAllowed;
   if (path === "/v1/policy") return method === "GET" || method === "PUT" ? policyRoute : notAllowed;
@@ -356,6 +358,31 @@ function consentRoute(method: string, rawUserId: string, rawAppId: string): Hand
       return new Response(null, { status: 204 });
     }
     return notAllowed(auth, request);
+  };
+}
+
+/** POST /v1/users/{userId}/ceiling-changed { at? }: offline consents recorded before `at` (default now) need renewing. */
+function ceilingChangedRoute(rawUserId: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const userId = userIdOf(rawUserId);
+    const text = await request.text();
+    let at = auth.now();
+    if (text.trim() !== "") {
+      let body: unknown;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw invalid("the body must be JSON");
+      }
+      if (!isObject(body)) throw invalid("the body must be an object");
+      if (body.at !== undefined) {
+        if (typeof body.at !== "number" || !Number.isFinite(body.at)) throw invalid("at must be epoch milliseconds");
+        at = body.at;
+      }
+    }
+    await auth.backend.tenant(tenantId).ceilingChanged(userId, at);
+    return json({ userId, at });
   };
 }
 

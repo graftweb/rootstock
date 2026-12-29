@@ -236,6 +236,11 @@ export default {
       if (!r.ok) throw r;
       return r.json();
     });
+    // For a user who is not there (?user=): the peer's answer as it is.
+    if (path === "/peer/offline") {
+      const r = await env.RS.asUser(url.searchParams.get("user") ?? "").app("conformance.peer").fetch("/whoami");
+      return json({ status: r.status, body: await r.json() });
+    }
     // The peer's answer as it is, error or not: what an app sees of a refused call.
     if (path === "/peer/raw") {
       const r = await env.RS.app("conformance.peer").fetch(url.searchParams.get("path") ?? "/whoami");

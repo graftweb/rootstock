@@ -65,6 +65,7 @@ const RULES: Rule[] = [
   ["DELETE", /^\/users\/([^/]+)\/consents\/([^/]+)$/, "consent.delete"],
   ["POST", /^\/users\/([^/]+)\/revoke$/, "user.revoke", pick("before", "apps")],
   ["POST", /^\/users\/([^/]+)\/purge$/, "user.purge"],
+  ["POST", /^\/users\/([^/]+)\/ceiling-changed$/, "user.ceiling-changed", pick("at")],
   ["PUT", /^\/host-scopes$/, "host-scopes.put"],
   ["PUT", /^\/host-api$/, "host-api.put"],
   ["DELETE", /^\/host-api$/, "host-api.delete"],

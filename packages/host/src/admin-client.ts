@@ -200,6 +200,11 @@ export function createAdminClient(options: AdminClientOptions) {
       json<{ userId: string; before: number; apps?: string[] }>(
         call({ method: "POST", path: "/v1/users/" + seg(userId) + "/revoke", json: { ...(before !== undefined ? { before } : {}), ...(apps ? { apps } : {}) } }),
       ),
+    /**
+     * Tell Rootstock that the user's ceiling (a role, a department) changed at `at` (default now): offline consents
+     * recorded before it stop working (E_CONSENT_REQUIRED) until the host records them again.
+     */
+    markCeilingChanged: (userId: string, at?: number) => json<{ userId: string; at: number }>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/ceiling-changed", json: at !== undefined ? { at } : {} })),
     /** Ask each installed app (or the given ones) to delete the user's data. */
     purgeUser: (userId: string, apps?: string[]) => json<UserPurgeResult>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/purge", json: apps ? { apps } : {} })),
     getHostScopes: () => json<HostScopes>(call({ method: "GET", path: "/v1/host-scopes" })),

@@ -428,6 +428,25 @@ describe("app to app", () => {
     }
   });
 
+  it("acts for a user offline with an offline consent, until the host says the user's ceiling changed", async () => {
+    const offline = async () => (await (await t.call(MAIN, "/peer/offline?user=gina")).json()) as { status: number; body: { error?: { code: string; detail?: Record<string, unknown> }; scopes?: string[] } };
+    const grant = (await t.admin.getGrant(MAIN))!;
+    const { grantId: _g, revision, tenantId: _t, appId: _a, ...input } = grant;
+    await t.admin.putGrant(MAIN, { ...input, offline: true }, { ifMatch: revision });
+    try {
+      await t.admin.putConsent("gina", MAIN, { scopes: [{ resource: "app:" + PEER, access: ["peer.read"] }], offline: true });
+      expect((await eventually(offline, (r) => r.status === 200, 10_000)).body).toMatchObject({ kind: "user-delegated", userId: "gina", scopes: ["peer.read"] });
+      await t.admin.markCeilingChanged("gina");
+      const stale = await eventually(offline, (r) => r.status === 403, 10_000);
+      expect(stale.body.error).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { appId: MAIN, userId: "gina", reason: "consent", offline: true } });
+      await new Promise((r) => setTimeout(r, 1100));
+      await t.admin.putConsent("gina", MAIN, { scopes: [{ resource: "app:" + PEER, access: ["peer.read"] }], offline: true });
+      expect((await eventually(offline, (r) => r.status === 200, 10_000)).status).toBe(200);
+    } finally {
+      await t.grantAll(MAIN);
+    }
+  });
+
   it("calls with the app's own identity when asked, needing an app grant", async () => {
     const denied = await outcome(t.call(MAIN, "/peer/as-app"));
     expect(denied).toMatchObject({ ok: false });

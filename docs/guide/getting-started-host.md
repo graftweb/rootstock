@@ -229,6 +229,7 @@ await admin.putHostApi({ format: "openapi", document: openapi }); // an OpenAPI 
 |---|---|
 | an app doing anything new | `admin.deleteGrant(appId)` — live tokens stop working at once |
 | an app acting for a user offline | `admin.deleteConsent(userId, appId)` |
+| offline rights that no longer match a user's new role | `admin.markCeilingChanged(userId)` — offline consents from before now need recording again ([Offline](auth.md#offline)) |
 | everything of a user (sign-out everywhere, leaving) | `admin.revokeUser(userId)` — tokens and offline consents from before now |
 | one app for a user (the user removed it, or you suspend it for them) | `admin.revokeUser(userId, undefined, [appId])` — the user's tokens for or through that app, and its offline consent, from before now |
 | a leaked signing key | remove it from your JWKS; tokens already issued expire within five minutes. The steps are in [Key rotation and revocation](keys.md) |

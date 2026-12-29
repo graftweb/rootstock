@@ -29,6 +29,7 @@ describe("audit routes", () => {
       ["PUT", "/v1/shared/kv/acme.crm%2Fcontacts", { action: "shared.put", target: "kv/acme.crm/contacts" }],
       ["DELETE", "/v1/shared/blob/acme.crm%2Ffiles", { action: "shared.delete", target: "blob/acme.crm/files" }],
       ["POST", "/v1/users/u1/purge", { action: "user.purge", target: "u1" }],
+      ["POST", "/v1/users/u1/ceiling-changed", { action: "user.ceiling-changed", target: "u1" }],
       ["PUT", "/v1/host-scopes", { action: "host-scopes.put" }],
       ["PUT", "/v1/host-api", { action: "host-api.put" }],
       ["DELETE", "/v1/host-api", { action: "host-api.delete" }],
