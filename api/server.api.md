@@ -256,6 +256,16 @@ export declare class RegistryObject extends DurableObject<PlatformEnv> {
     deployments(appId: string, limit?: number): DeploymentHistory;
     schemaHighWater(appId: string, until?: number): number;
     begin(input: BeginDeployment): Result<Deployment>;
+    beginGroup(inputs: BeginDeployment[], rollbackOf?: string): Result<DeploymentGroup>;
+    activateGroup(id: string, checks: Record<string, DeploymentCheck>): Result<DeploymentGroup>;
+    failGroup(id: string, error: GroupError, check?: {
+        deployment: string;
+        check: DeploymentCheck;
+    }): DeploymentGroup | null;
+    group(id: string): DeploymentGroup | null;
+    groups(limit?: number): {
+        items: DeploymentGroup[];
+    };
     migrated(appId: string, id: string): void;
     previous(appId: string, id: string): Deployment | null;
     manifest(digest: string): RootstockManifest | null;

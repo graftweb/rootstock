@@ -47,6 +47,10 @@ import type { PrincipalKind } from "./principal.js";
  *   POST   /v1/apps/{appId}/import/kv/{binding}         kv/<binding>.jsonl of an export, as the body
  *   PUT    /v1/apps/{appId}/import/blob/{binding}?key=&contentType=&meta=   one object's contents, as the body
  *   POST   /v1/apps/{appId}/import/finish               end the import: deployments may start again
+ *   POST   /v1/deployment-groups                        DeploymentGroupRequest → DeploymentGroup: several apps switch together, or none
+ *   GET    /v1/deployment-groups                        Page<DeploymentGroup>, newest first (?limit, ≤ 200)
+ *   GET    /v1/deployment-groups/{id}                   DeploymentGroup
+ *   POST   /v1/deployment-groups/{id}/rollback          DeploymentGroupRollbackRequest → DeploymentGroup: every app back to before the group
  *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action)
  *   GET    /v1/shared                                   Page<SharedResourceInfo>: the tenant's shared resources
  *   GET    /v1/shared/{type}/{name}                     SharedResourceInfo
@@ -143,6 +147,47 @@ export interface Deployment {
   restoredBefore?: string;
   /** In the answer to a POST /deployments with `grant`: the revision of the grant it wrote. */
   grantRevision?: number;
+  /** The deployment group it belongs to, when it was deployed with others (POST /v1/deployment-groups). */
+  group?: string;
+}
+
+/** POST /v1/deployment-groups: deploy several apps at once; they all switch together, or none does. */
+export interface DeploymentGroupRequest {
+  /** One package per app, at most 32 apps, each at most once. */
+  items: DeploymentGroupItemRequest[];
+}
+
+export interface DeploymentGroupItemRequest {
+  appId: string;
+  digest: string;
+  /** Deploy only if the app's active deployment is still this one (null: it has none). */
+  expectedActive?: string | null;
+}
+
+/** POST /v1/deployment-groups/{id}/rollback: every app of an active group back to its deployment from before the group. */
+export interface DeploymentGroupRollbackRequest {
+  /** Switch even when an app's database is at a newer schema than its earlier package expects. */
+  allowSchemaMismatch?: boolean;
+}
+
+/**
+ * running: migrating and checking its apps; active: every app switched in one transaction;
+ * failed: one app's migration, smoke check or switch failed, and no app switched.
+ */
+export type DeploymentGroupStatus = "running" | "active" | "failed";
+
+export interface DeploymentGroup {
+  id: string;
+  status: DeploymentGroupStatus;
+  /** Epoch milliseconds. */
+  createdAt: number;
+  activatedAt?: number;
+  /** Each app's deployment, in the order of the request. */
+  items: { appId: string; digest: string; deployment: string; status: DeploymentStatus }[];
+  /** Why it failed, and which app. */
+  error?: { code: string; message: string; appId?: string; detail?: Record<string, unknown> };
+  /** A rollback: the group it rolled back. */
+  rollbackOf?: string;
 }
 
 /**

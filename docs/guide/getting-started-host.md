@@ -77,6 +77,17 @@ const d = await admin.deploy("com.example.notes", { digest });     // migrations
 
 Before the switch the new deployment is loaded and gets the platform event `health` (the app's `health()` handler); if it fails, the deployment fails with `E_DEPLOY_CHECK_FAILED`, the active one stays, and `d.check` says why. With `{ digest, canary: { percent: 10 } }` it becomes a canary instead: it serves 10% of the requests until its numbers promote it (or roll it back with `E_CANARY_FAILED`), or until `admin.endCanary(appId, "promote" | "abort")`; `deployment.canary` has its settings and counts.
 
+Apps that must change together (an order app, its inventory and its reports) go out as one **deployment group**: they all switch, or none does.
+
+```ts
+const g = await admin.deployGroup({ items: [{ appId: "com.example.orders", digest: d1 }, { appId: "com.example.stock", digest: d2 }] });
+// g.status "active": every pointer switched in one transaction. Any app's preflight, migration, smoke check or switch failing
+// fails the whole group (the error names detail.appId), and no app switches.
+await admin.rollbackDeploymentGroup(g.id);   // every app back to its deployment from before the group, again together
+```
+
+Each app is migrated and checked first; then all pointers switch in one transaction of the tenant's registry. Migrations are not rolled back when another app fails, so they must be compatible with the active code, as for one app. A group has no canary and no `grant`: decide grants first. `getDeploymentGroup(id)` and `listDeploymentGroups()` show groups; each deployment of one has `group`. A rollback needs every app to still run the group's deployment and to have had one before it.
+
 `admin.listDeployments(appId)` (`{ items, active }`, newest first), `rollback(appId, { to })` and `promote(draftId)` manage versions; a draft (`<appId>--draft-<n>`) is an app of its own, with its own data and grant. An app has one active backend: keeping front ends and backend compatible is the host's job when it pushes updates.
 
 An app that keeps missing its wall clock or hitting platform limits (10 times within 5 minutes), or that a self-hosted server's watchdog blames for repeated restarts, is suspended: it answers 503 `E_APP_SUSPENDED`. After a cooldown of 5 minutes (15, then 60, when it is suspended again) a few invocations run as probes; when they pass it is resumed on its own, when one fails it is suspended again. The next deployment or rollback, or `admin.deleteSuspension(appId)`, resumes it at once. `admin.getSuspension(appId)` shows whether it is suspended, until when, and the strikes that count. Your webhook (§11) hears of each suspension and resumption.
