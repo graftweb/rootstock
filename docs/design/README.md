@@ -34,6 +34,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 | 计费 | — | 按每日唯一的 (名字, 代码) 计数：名字含部署 id，不用 `load()` 或随机名字 |
 | 部署 | `rootstock serve` | `rootstock deploy-cloudflare`（`packages/cli/src/cloudflare.ts`：wrangler，用已安装的 `@graftweb/rootstock-server` 包内同一个 `dist/worker.js` 与 `wrangler.jsonc`）；仓库里的 `packages/server/scripts/deploy-cloudflare.mjs` 先构建再调用它 |
 | 时间点恢复（SQLite DO） | `getCurrentBookmark` 给出书签，`onNextSessionRestoreBookmark` 报 "does not implement point-in-time recovery"（probe `pitr`）：用数据目录备份（`rootstock backup`） | 30 天内任意书签可恢复（§10.10） |
+| Host 调用（`env.RS.host()`） | 平台的 `fetch()` 发往任意 `hostUrl` | 同样是平台 Worker 的 `fetch()`：Cloudflare 拒绝发往同一账户下另一个 `*.workers.dev` Worker 的请求（错误 1042，App 收到 404），所以同账户的 Host Worker 须以自定义域名作为 `hostUrl` |
 
 由此：
 
