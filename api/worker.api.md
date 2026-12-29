@@ -10,6 +10,7 @@ export type AddRoute<Env> = {
     (pattern: string, options: RouteOptions | string, handler: RouteHandler<Env>): Router<Env>;
 };
 
+export { AppAuditEntry } from "@graftweb/rootstock-protocol";
 export { AppFetcher } from "@graftweb/rootstock-protocol";
 export { AuthorizationDenied } from "@graftweb/rootstock-protocol";
 export { AuthorizationReason } from "@graftweb/rootstock-protocol";
@@ -113,6 +114,7 @@ export declare const TEST_ORIGIN = "https://rootstock.test";
 export interface TestEnv<Env> {
     env: WorkerEnv<Env>;
     queues: Record<string, TestQueue>;
+    audits: AppAuditEntry[];
     fetch(worker: TestWorker<Env>, input: string | Request, init?: RequestOptions): Promise<Response>;
     scheduled(worker: TestWorker<Env>, name: string, event?: Partial<ScheduledEvent>): Promise<void>;
     deliver(worker: TestWorker<Env>, binding: string): Promise<{

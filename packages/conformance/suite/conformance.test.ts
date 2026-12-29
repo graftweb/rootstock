@@ -454,6 +454,16 @@ describe("app to app", () => {
   }, 120_000);
 });
 
+describe("audit", () => {
+  it("records an app's entry as the app and the user it serves, and refuses what is not an entry", async () => {
+    const entry = { action: "conformance.check", target: "t-1", detail: { n: 1 } };
+    expect(await outcome(t.call(MAIN, "/audit", { method: "POST", body: JSON.stringify(entry), as: { userId: "carol" } }))).toEqual({ ok: true, value: null });
+    const page = await t.admin.listAudit({ source: "app", appId: MAIN });
+    expect(page.items.at(-1)).toMatchObject({ ...entry, source: "app", appId: MAIN, actor: { kind: "app", appId: MAIN, userId: "carol" } });
+    expect(await outcome(t.call(MAIN, "/audit", { method: "POST", body: JSON.stringify({ action: "not an action" }), as: { userId: "carol" } }))).toMatchObject({ ok: false, code: "E_REQUEST_INVALID" });
+  });
+});
+
 describe("revocation", () => {
   // Isolates reuse a tenant's revocations for up to ROOTSTOCK_AUTH_CACHE_MS (default 2 s; docs/design §7).
   const windowMs = Number(process.env.CONFORMANCE_AUTH_CACHE_MS ?? 2000);

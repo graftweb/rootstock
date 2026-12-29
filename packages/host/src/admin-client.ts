@@ -15,6 +15,7 @@ import type {
   AppSuspension,
   AppUsage,
   AuditPage,
+  AuditSource,
   AuthRequests,
   DeadLetterPage,
   CanaryRequest,
@@ -72,6 +73,8 @@ export type AuditQuery = {
   appId?: string;
   /** Only this action, such as "secret.put". */
   action?: string;
+  /** Only the entries of the admin API, of the platform, or those apps wrote (env.RS.audit). */
+  source?: AuditSource;
 };
 
 /** How the admin client authenticates: private_key_jwt with the tenant's signing key, or a static admin key. */

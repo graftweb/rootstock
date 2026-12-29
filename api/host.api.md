@@ -33,6 +33,7 @@ export type AuditQuery = {
     before?: string;
     appId?: string;
     action?: string;
+    source?: AuditSource;
 };
 
 export type Credentials = {

@@ -10,7 +10,9 @@ import { join } from "node:path";
 import {
   MIGRATION_PATTERN,
   RootstockError,
+  parseAppAuditEntry,
   validateManifest,
+  type AppAuditEntry,
   type BlobConditional,
   type BlobMeta,
   type BlobObject,
@@ -76,6 +78,8 @@ export interface TestEnv<Env> {
   /** The env the worker gets: the manifest's bindings, secrets and vars, and env.RS. */
   env: WorkerEnv<Env>;
   queues: Record<string, TestQueue>;
+  /** What the worker wrote with env.RS.audit, oldest first, as the platform checked it. */
+  audits: AppAuditEntry[];
   /** Call the worker's fetch handler; resolves after the response and every waitUntil promise. */
   fetch(worker: TestWorker<Env>, input: string | Request, init?: RequestOptions): Promise<Response>;
   /** Run a schedule of the manifest, as the app. */
@@ -442,6 +446,7 @@ export async function createTestEnv<Env = Record<string, unknown>>(options: Test
   const tenantId = options.tenantId ?? "test";
   const env: Record<string, unknown> = { ...manifest.vars, ...options.vars };
   const queues: Record<string, TestQueue> = {};
+  const audits: AppAuditEntry[] = [];
   const databases: NodeDatabase[] = [];
   for (const [binding, r] of Object.entries(manifest.resources ?? {})) {
     if (r.type === "sql") {
@@ -469,6 +474,7 @@ export async function createTestEnv<Env = Record<string, unknown>>(options: Test
     resources: Object.fromEntries(Object.keys(manifest.resources ?? {}).map((b) => [b, { granted: true }])),
     ...scope(),
     asUser: (userId) => scope(userId),
+    audit: async (entry) => void audits.push(parseAppAuditEntry(entry)),
   };
   env.RS = rs;
 
@@ -488,6 +494,7 @@ export async function createTestEnv<Env = Record<string, unknown>>(options: Test
   return {
     env: env as WorkerEnv<Env>,
     queues,
+    audits,
     principal,
     async fetch(worker, input, init = {}) {
       if (!worker.fetch) throw new TypeError("the worker has no fetch handler");

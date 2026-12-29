@@ -20,6 +20,7 @@ import {
 } from "@graftweb/rootstock-protocol";
 
 export type {
+  AppAuditEntry,
   AppFetcher,
   AuthorizationDenied,
   AuthorizationReason,

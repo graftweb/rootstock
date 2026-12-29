@@ -281,10 +281,15 @@ Each rule calls the webhook once per window and app when the threshold is reache
 
 Every change made through the admin API is recorded once it succeeded: deployments, rollbacks and promotions, the end of a canary (`canary.end`, also when the platform decided it, as actor `platform`), grants, resource decisions, secrets (the name and a fingerprint, never the value), consents, revocations, dead-letter replays, exports, and the operator's tenant registrations. Each entry says who made it (a static admin key, the tenant key by `kid`, or the operator), when, for which app, and the request id.
 
+Apps add their own entries with `env.RS.audit({ action, target?, detail? })`: the actor is then `{ kind: "app", appId, principal, userId?, chain? }`, filled in by Rootstock from the request the app was serving. Every entry has a `source`: `admin`, `platform` or `app`.
+
 ```ts
 const page = await admin.listAudit({ appId: "com.acme.notes" }); // the newest 100, oldest first
-const secrets = await admin.listAudit({ action: "secret.put" });
+const secrets = await admin.listAudit({ action: "secret.put", source: "admin" });
+const approvals = await admin.listAudit({ source: "app", action: "invoice.approve" }); // what apps recorded
 ```
+
+An app's `action` is its own word, so filter by `source` as well as by `action`.
 
 The log is append-only and keeps the last 100 000 entries of a tenant for at most 400 days; page with `after: page.cursor` or `before: page.items[0].id`.
 

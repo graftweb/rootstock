@@ -148,4 +148,13 @@ describe("createTestEnv", () => {
     expect(await (await t.env.RS.asUser("u9").app("com.test.mail", { as: "app" }).fetch("/x")).json()).toEqual({ path: "/x", userId: "u9", as: "app" });
     await expect(t.env.RS.host().fetch("/profile")).rejects.toMatchObject({ code: "E_NOT_FOUND" });
   });
+
+  it("keeps what the worker audits, checked as the platform checks it", async () => {
+    t = await createTestEnv<Env>({ manifest, migrations: {}, secrets: { API_KEY: "k" } });
+    await t.env.RS.audit({ action: "invoice.approve", target: "INV-7", detail: { amount: 120 } });
+    expect(t.audits).toEqual([{ action: "invoice.approve", target: "INV-7", detail: { amount: 120 } }]);
+    await expect(t.env.RS.audit({ action: "no spaces" })).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
+    await expect(t.env.RS.audit({ action: "x", detail: { text: "y".repeat(5000) } })).rejects.toMatchObject({ code: "E_REQUEST_INVALID", detail: { limit: 4096 } });
+    expect(t.audits).toHaveLength(1);
+  });
 });

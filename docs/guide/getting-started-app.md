@@ -133,7 +133,7 @@ export default defineWorker<Env>({
 | `kv` | `KvStore`: `get`, `getWithMetadata`, `put` (with `ttlSeconds`), `delete`, `list`. Eventually consistent, last write wins: a write can take a few seconds to show in reads elsewhere |
 | `queue` | `Queue`: `send`, `sendBatch` (with `delaySeconds`, `dedupKey`); delivered at least once, unordered, to the `queue` handler. In `rootstock.json`: `maxRetries` (default 3) and `deadLetter` (default true); `maxBatchSize` (1–100, default 10), `maxWaitMs` (how long a partial batch waits for more, 0–60000, default 0) and `maxConcurrency` (batches in delivery at once, 1–10, default 1), as in Cloudflare Queues; `backlogAlert`, a backlog that raises an alert in the app's log. At most 100,000 messages wait per queue |
 | secrets, vars | strings in `env` |
-| `env.RS` | `tenantId`, `appId`, `deployment`, `resources` (the host's decision on each), and `app(id)`, `host()`, `asUser(userId)` |
+| `env.RS` | `tenantId`, `appId`, `deployment`, `resources` (the host's decision on each), and `app(id)`, `host()`, `asUser(userId)`, `audit(entry)` |
 
 A resource the host did not grant is absent from `env`; `env.RS.resources[name]` says why. `@graftweb/rootstock` exports the interfaces' types.
 
@@ -192,6 +192,16 @@ const me = await (await host.fetch("/profile")).json(); // the type of the host'
 
 `notes/rootstock-host.d.ts` has one `fetch` overload per operation of the document (other methods than GET need `method`), `HostSchemas` and `HostApi` (each operation's request and response bodies). Calls the document does not describe stay untyped. Run it again when the host's API changes; `rootstock dev` leaves this file alone.
 
+### Audit entries
+
+Record what people do with your app's data next to what administrators do with the platform:
+
+```ts
+await env.RS.audit({ action: "invoice.approve", target: invoice.id, detail: { amount: invoice.amount } });
+```
+
+The entry goes to the tenant's audit log (`GET /v1/audit?source=app`) with the app as the actor, and the user, the apps the request came through and the request id that the platform knows, so it cannot be written in anyone else's name. It cannot be changed or deleted. `action` is your own word (letters, digits, `_`, `-`, dot-separated, at most 64), `target` at most 256 characters, `detail` a JSON object; the whole entry at most 4 KiB. It throws `E_REQUEST_INVALID` otherwise, and `E_RATE_LIMITED` past 2 entries a second (burst 20) for one user, or 20 a second (burst 100) for the app. Uncaught, the error is the response. In tests, `t.audits` holds what the worker wrote.
+
 ## 7. Run it locally
 
 ```sh
@@ -239,7 +249,7 @@ it("keeps notes per user", async () => {
 
 - `principal` is merged over a signed-in `test-user` with every scope (`kind: "user-delegated"`); `"anonymous"` is nobody. `t.fetch` resolves after the response and every `ctx.waitUntil` promise.
 - `t.deliver(worker, binding)` runs the `queue` handler on the pending messages as the app. It returns `{ acked, retried }`, and retried messages stay pending. `t.scheduled(worker, name)` runs a schedule of the manifest.
-- `t.env` holds the bindings for direct checks (`t.env.DB.prepare(…)`), with the manifest's vars and the `secrets` you pass. A missing required secret fails with `E_SECRET_MISSING`. `env.RS.app(id)` and `env.RS.host()` call the `apps` and `host` stand-ins you pass.
+- `t.env` holds the bindings for direct checks (`t.env.DB.prepare(…)`), with the manifest's vars and the `secrets` you pass. A missing required secret fails with `E_SECRET_MISSING`. `env.RS.app(id)` and `env.RS.host()` call the `apps` and `host` stand-ins you pass; `env.RS.audit()` checks each entry as Rootstock does and keeps it in `t.audits`.
 - The SQL binding enforces what Rootstock does: one statement per `prepare`, no transaction statements (`E_SQL_TX_UNSUPPORTED`), and an atomic `batch`. Quotas, rate limits, egress and isolation are not modelled. `rootstock dev` and the conformance suite cover those.
 
 ## 8. From the front end

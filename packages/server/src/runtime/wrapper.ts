@@ -206,6 +206,23 @@ function toRequest(input, init) {
   return new Request(new URL(String(input), BASE), init);
 }
 
+// A platform error answered by env.RS (an RPC does not keep the class): thrown as itself, uncaught it is its response.
+function platformError(failure) {
+  const { code, message, detail } = failure.body.error;
+  const e = new Error(message);
+  e.name = "RootstockError";
+  e.code = code;
+  e.status = failure.status;
+  if (detail !== undefined) e.detail = detail;
+  e.toBody = (requestId) => ({ error: { ...failure.body.error, requestId } });
+  e.toResponse = (requestId) => {
+    const res = Response.json(e.toBody(requestId), { status: failure.status });
+    if (code === "E_RATE_LIMITED" && typeof detail?.retryAfter === "number") res.headers.set("Retry-After", String(detail.retryAfter));
+    return res;
+  };
+  return e;
+}
+
 function platform(rs, meta, resources) {
   const fetcher = (call) => ({
     fetch: (input, init) => {
@@ -224,6 +241,12 @@ function platform(rs, meta, resources) {
     resources,
     ...scope(undefined),
     asUser: (userId) => Object.freeze(scope(String(userId))),
+    audit: (entry) => {
+      count();
+      return waiting(rs.audit(entry)).then((failure) => {
+        if (failure) throw platformError(failure);
+      });
+    },
   });
 }
 
