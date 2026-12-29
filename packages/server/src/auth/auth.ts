@@ -329,11 +329,23 @@ export class AuthImpl implements Auth {
     if (c.via === "direct" && !ctx.policy.allowDirectClients) throw new RootstockError("E_FORBIDDEN", "the tenant accepts only clients a Graft host proxy vouches for");
   }
 
+  /** The user's unexpired consent for an app (the context's user), online or offline. */
+  onlineConsent(ctx: TenantContext, appId: string): StoredConsent | undefined {
+    const consent = ctx.consents[appId];
+    return consent && (consent.expiresAt === undefined || consent.expiresAt > this.now()) ? consent : undefined;
+  }
+
+  /** Whether a client through `azp` to `target` needs the user's consent: the policy, a user, and another app. */
+  clientConsentRequired(ctx: TenantContext, c: { hostDelegated: boolean; sub?: string; azp?: string; target: string }): boolean {
+    const policy = ctx.policy.requireConsentForClient || ctx.policy.requireConsentForDelegation;
+    return !c.hostDelegated && policy && c.sub !== undefined && c.azp !== undefined && c.azp !== c.target;
+  }
+
   /** Scopes of a user (or anonymous client) on `targetAppId`, through `azp` if set. */
   userScopes(ctx: TenantContext, target: string, manifest: RootstockManifest, c: { ceiling: string[]; sub?: string; azp?: string; consentRequired: boolean }): Effective & { grant?: AppGrant; consent?: StoredConsent } {
     const who: ScopePrincipal = c.sub === undefined ? "anonymous" : "user";
     const grant = c.azp !== undefined ? ctx.grants[c.azp] : undefined;
-    const consent = c.azp !== undefined ? ctx.consents[c.azp] : undefined;
+    const consent = c.azp !== undefined && c.consentRequired ? this.onlineConsent(ctx, c.azp) : undefined;
     const e = effectiveAppScopes(target, {
       declared: manifest.auth?.scopes,
       who: who === "anonymous" ? "anonymous" : "user",
@@ -341,7 +353,7 @@ export class AuthImpl implements Auth {
       ...(c.azp !== undefined ? { via: { permissions: grant?.delegate, self: c.azp === target } } : {}),
       ...(c.consentRequired ? { consent: consent?.scopes ?? null } : {}),
     });
-    return { ...e, ...(grant ? { grant } : {}), ...(c.consentRequired && consent ? { consent } : {}) };
+    return { ...e, ...(grant ? { grant } : {}), ...(consent ? { consent } : {}) };
   }
 
   // ---- Auth ----
@@ -380,7 +392,7 @@ export class AuthImpl implements Auth {
       ceiling,
       ...(sub !== undefined ? { sub } : {}),
       ...(azp !== undefined ? { azp } : {}),
-      consentRequired: !hostDelegated && ctx.policy.requireConsentForClient && sub !== undefined && azp !== undefined && azp !== target.appId,
+      consentRequired: this.clientConsentRequired(ctx, { hostDelegated, ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), target: target.appId }),
     });
     if (e.scopes.length === 0) throw scopeError(e, target.appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}) });
     return {
@@ -443,16 +455,26 @@ export class AuthImpl implements Auth {
     }
     let ceiling: string[];
     let consentId: string | undefined;
+    let consent: readonly Permission[] | null | undefined;
     if (mode.kind === "offline") {
-      const consent = this.offlineConsent(ctx, caller.appId, mode.userId);
-      ceiling = permissionsToCeiling(consent.scopes);
-      consentId = consent.consentId;
-    } else ceiling = mode.ceiling;
+      const offline = this.offlineConsent(ctx, caller.appId, mode.userId);
+      ceiling = permissionsToCeiling(offline.scopes);
+      consentId = offline.consentId;
+    } else {
+      ceiling = mode.ceiling;
+      // Across apps, for a user, the tenant may want the user's say: the consent for the calling app.
+      if (ctx.policy.requireConsentForDelegation && userId !== undefined && !self) {
+        const online = this.onlineConsent(ctx, caller.appId);
+        consent = online?.scopes ?? null;
+        consentId = online?.consentId;
+      }
+    }
     const e = effectiveAppScopes(target.appId, {
       declared: target.manifest.auth?.scopes,
       who: userId === undefined ? "anonymous" : "user",
       ceiling,
       via: { permissions: grant?.delegate, self },
+      ...(consent !== undefined ? { consent } : {}),
     });
     if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId, ...(userId !== undefined ? { userId } : {}) });
     return {
@@ -482,12 +504,20 @@ export class AuthImpl implements Auth {
       e = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.app, self: false } });
     } else {
       const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId, mode.userId).scopes) : mode.ceiling;
+      const consentRequired = mode.kind === "propagate" && ctx.policy.requireConsentForDelegation && userId !== undefined;
       e = effectiveHostScopes({
         declared: ctx.hostScopes,
         who: userId === undefined ? "anonymous" : "user",
         ceiling,
         via: { permissions: grant?.delegate, self: false },
+        ...(consentRequired ? { consent: this.onlineConsent(ctx, caller.appId)?.scopes ?? null } : {}),
       });
+      // A host token may carry no scope (the host decides), except when it is the user's consent that took them all.
+      const denial = e.scopes.length === 0 ? denialOf(e.denied) : undefined;
+      if (denial?.reason === "consent") {
+        const permissions = denial.scopes.map((s) => `host:${s}`);
+        throw authorizationError(`host: the user has not consented to ${permissions.join(", ")} for ${caller.appId}`, { permissions, appId: caller.appId, ...(userId !== undefined ? { userId } : {}), reason: "consent" });
+      }
     }
     const { token } = await this.signAccessToken(
       {
@@ -573,7 +603,7 @@ export class AuthImpl implements Auth {
       ceiling,
       ...(sub !== undefined ? { sub } : {}),
       ...(azp !== undefined ? { azp } : {}),
-      consentRequired: !hostDelegated && ctx.policy.requireConsentForClient && sub !== undefined && azp !== undefined && azp !== appId,
+      consentRequired: this.clientConsentRequired(ctx, { hostDelegated, ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), target: appId }),
     });
     if (e.scopes.length === 0) throw scopeError(e, appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}) });
     const claims = p.claims !== null && typeof p.claims === "object" && !Array.isArray(p.claims) ? (p.claims as Record<string, unknown>) : undefined;

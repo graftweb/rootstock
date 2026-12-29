@@ -366,6 +366,25 @@ describe("app to app", () => {
     expect(p.target).toBe(PEER);
   });
 
+  it("with requireConsentForDelegation, needs the user's consent for the calling app, and drops it once withdrawn", async () => {
+    // Isolates reuse a tenant's consents and policy for up to ROOTSTOCK_AUTH_CACHE_MS (default 2 s).
+    const raw = async () => (await (await t.call(MAIN, "/peer/raw", { as: { userId: "dana" } })).json()) as { status: number; body: { error?: { code: string; detail: Record<string, unknown> } } };
+    await t.admin.putPolicy({ requireConsentForDelegation: true });
+    try {
+      const refused = await eventually(raw, (r) => r.status === 403, 10_000);
+      expect(refused.body.error).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { permissions: ["app:" + PEER + ":peer.read"], appId: MAIN, userId: "dana", reason: "consent" } });
+      // The app's own scopes need no consent.
+      expect((await t.call(MAIN, "/whoami", { as: { userId: "dana" } })).status).toBe(200);
+      await t.admin.putConsent("dana", MAIN, { scopes: [{ resource: "app:" + PEER, access: ["peer.read"] }], offline: false });
+      const allowed = await eventually(raw, (r) => r.status === 200, 10_000);
+      expect(allowed.body).toMatchObject({ scopes: ["peer.read"], userId: "dana" });
+      await t.admin.deleteConsent("dana", MAIN);
+      expect((await eventually(raw, (r) => r.status === 403, 10_000)).body.error?.code).toBe("E_CONSENT_REQUIRED");
+    } finally {
+      await t.admin.putPolicy({ requireConsentForDelegation: false });
+    }
+  });
+
   it("calls with the app's own identity when asked, needing an app grant", async () => {
     const denied = await outcome(t.call(MAIN, "/peer/as-app"));
     expect(denied).toMatchObject({ ok: false });

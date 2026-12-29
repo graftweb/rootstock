@@ -1041,6 +1041,7 @@ export interface TenantAuthPolicy {
     allowClientsWithoutApp: boolean;
     allowAnonymousClients: boolean;
     requireConsentForClient: boolean;
+    requireConsentForDelegation: boolean;
     offlineConsentMaxDays: number;
 }
 

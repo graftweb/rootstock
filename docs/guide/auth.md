@@ -40,7 +40,7 @@ The gateway computes, in this order:
 1. the target's declared scopes for the principal type (`user`, `anonymous` or `app`);
 2. ∩ the user's ceiling: the `scope` the host signed in its assertion (not for `app`);
 3. ∩ the source or acting app's grant: `delegate` when it acts for a user, `app` when it acts as itself. An app reaching its own backend needs no grant for its own scopes;
-4. ∩ the user's consent, when one is required: always for offline use; for clients too when the tenant's policy sets `requireConsentForClient` and the source app is not the target.
+4. ∩ the user's consent for the source or acting app, when one is required: always for offline use; for clients when the tenant's policy sets `requireConsentForClient` or `requireConsentForDelegation` and the source app is not the target; for an app calling another app, or the host, for the user when it sets `requireConsentForDelegation` (see [Consent for delegation](#consent-for-delegation)).
 
 Steps 3 and 4 read the grant and the consent at the time of the request, not when the token was issued: changing or deleting them applies to live tokens at once. When nothing is left the request fails with an [authorization error](#when-a-permission-is-missing).
 
@@ -52,7 +52,7 @@ Steps 3 and 4 read the grant and the consent at the time of the request, not whe
 | anonymous client through `a` | declared(t, anonymous) ∩ ceiling ∩ grant(a).delegate |
 | host backend for user `u` | declared(t, user) ∩ ceiling(u) |
 | app `a` as itself | declared(t, app) ∩ grant(a).app |
-| app `a` for user `u`, propagating | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegate |
+| app `a` for user `u`, propagating | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegate (∩ consent(u, a) with `requireConsentForDelegation`) |
 | app `a` for user `u`, offline | declared(t, user) ∩ consent(u, a) ∩ grant(a).delegate |
 
 ## When a permission is missing
@@ -73,7 +73,7 @@ Every refusal for a missing permission says which permissions, for whom, and why
 - When the missing permissions have several reasons, one is reported, always in the same order: the consent first (the user can give it on the spot; after the host asks and retries, the next refusal names a grant or the ceiling), then the grant, then the ceiling (`AUTHORIZATION_REASON_ORDER`). `permissions` lists that reason's permissions. `E_SCOPE_NOT_GRANTED` also has `notGranted` (local names).
 - `requireScope(ctx, ...scopes)` in the worker knows why the gateway took a scope away (`principal.denied`): it throws the same code and `detail` (plus `missing`, local names), choosing the reason in the same order as the gateway. A scope that was never on offer for this principal gives `E_FORBIDDEN` with `missing` and `permissions` only.
 - An offline call (`env.RS.asUser`) without the app's offline grant or the user's valid offline consent is `E_CONSENT_REQUIRED` with `reason` `grant` or `consent`, `offline: true`, and `permissions` the app's delegable grant. This is the one place where the code does not follow the reason: a missing offline grant stays `E_CONSENT_REQUIRED`, as it was before `reason` existed; read `detail.reason` to tell the two apart.
-- A host token (`env.RS.host()`) is issued even when no host scope is left; its `denied` claim, `HostCall.denied` of `createHostVerifier`, gives the host scopes the call lost and why, so the host can answer with the same kind of error.
+- A host token (`env.RS.host()`) is issued even when no host scope is left, unless it is the user's consent that took them all (`requireConsentForDelegation`): that is `E_CONSENT_REQUIRED` with `host:<scope>` permissions. Its `denied` claim, `HostCall.denied` of `createHostVerifier`, gives the host scopes the call lost and why, so the host can answer with the same kind of error.
 - An error from an App → App call reaches the calling app as the response of `env.RS.app(id).fetch()`; an app that wants its user to resolve it passes the body on to its front end.
 
 ## Tokens
@@ -105,6 +105,7 @@ The access token is a JWT (`typ: "at+jwt"`) for one app (`aud: "app:<appId>"`) o
 | `allowClientsWithoutApp` | `true` | accept clients with no `azp` |
 | `allowAnonymousClients` | `false` | accept client tokens with no `sub` (hosts without users, public APIs) |
 | `requireConsentForClient` | `false` | intersect clients through another app with the user's consent |
+| `requireConsentForDelegation` | `false` | intersect every online delegation across resources with the user's consent ([Consent for delegation](#consent-for-delegation)) |
 | `offlineConsentMaxDays` | `90` | lifetime of offline consents without `expiresAt` |
 | `accessTokenTtlSeconds` | `300` | seconds |
 
@@ -118,6 +119,16 @@ Inside a worker, `env.RS.app("com.acme.mail").fetch(…)` calls another app's ba
 - `principal.chain` lists the apps a request went through, earliest first; a chain longer than four fails with `E_CHAIN_TOO_LONG`.
 
 `env.RS.host().fetch(…)` calls the host backend the same way, with a token `aud: "host"` whose scopes are the host scopes the host declared, the grant allows (`host:<scope>`) and, for a user, the ceiling allows.
+
+## Consent for delegation
+
+By default a user's ceiling and the app's grant decide what an app may do for the user online: the host signed the assertion while the user was there, and that is its decision. A host that wants the user's own say on every use of their rights across resources sets the tenant policy `requireConsentForDelegation: true`. Then, for a user:
+
+- a client of app `a` on another app's backend (as with `requireConsentForClient`),
+- app `a`'s backend calling another app (`env.RS.app(id)`, propagating the user),
+- app `a`'s backend calling the host (`env.RS.host()`, propagating the user)
+
+get only what the user's consent for `a` also allows (`PUT /v1/users/{userId}/consents/{appId}`; `offline: false` is enough). An app on its own scopes, an app acting as itself (`{ as: "app" }`), anonymous callers and offline calls (which need an offline consent anyway) are not affected. A consent past its `expiresAt` counts as none. What the consent lacks is refused with `E_CONSENT_REQUIRED` and `detail.reason: "consent"` ([When a permission is missing](#when-a-permission-is-missing)), so the host can ask the user, record the consent and retry. Consents are read at each request, so recording or deleting one applies to live tokens within `ROOTSTOCK_AUTH_CACHE_MS`.
 
 ## Offline
 
@@ -137,7 +148,7 @@ Webhooks and public APIs have no user and no host token. An app lists path prefi
 | What | Takes effect |
 |---|---|
 | deleting or changing a grant | for every token, within `ROOTSTOCK_AUTH_CACHE_MS` (default 2 s) |
-| deleting a consent | on offline calls, within the same window |
+| deleting a consent | on offline calls, and on online ones the policy makes need it, within the same window |
 | `POST /v1/users/{userId}/revoke` | the user's tokens issued, and offline consents recorded, before `before` (default now), within the same window |
 | removing a key from the tenant's JWKS | new assertions with it fail; tokens already issued live out their five minutes |
 | Rootstock's own signing keys | rotate every 30 days; the previous key stays published, so tokens in flight still verify |
