@@ -178,11 +178,10 @@ export class AuthState {
     return this.rows("SELECT v FROM ceilings ORDER BY name").map((r) => JSON.parse(String(r.v)) as NamedCeiling);
   }
 
-  countCeilings(): number {
-    return Number(this.rows("SELECT count(*) AS n FROM ceilings")[0]?.n ?? 0);
-  }
-
-  putCeiling(ceiling: NamedCeiling): NamedCeiling {
+  /** Write a named ceiling; a new one only while the tenant has fewer than `max` (null otherwise). One step, so concurrent writes cannot pass the limit. */
+  putCeiling(ceiling: NamedCeiling, max: number): NamedCeiling | null {
+    const exists = this.rows("SELECT 1 AS x FROM ceilings WHERE name = ?", ceiling.name).length > 0;
+    if (!exists && Number(this.rows("SELECT count(*) AS n FROM ceilings")[0]?.n ?? 0) >= max) return null;
     this.run("INSERT INTO ceilings (name, v) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET v = excluded.v", ceiling.name, JSON.stringify(ceiling));
     return ceiling;
   }
