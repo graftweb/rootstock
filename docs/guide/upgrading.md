@@ -4,6 +4,17 @@ Rootstock keeps its data across versions: a newer server reads what an older one
 
 Rehearse an upgrade with the drill in `packages/conformance/upgrade`: it writes data with a released version and checks it after upgrading to the checkout (see [the conformance README](../../packages/conformance/README.md#upgrade-drill)).
 
+## From 0.2.0
+
+Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. Auth's object gets a table for named ceilings and the registry a table for deployment groups, created when first used. There are no new Durable Object classes, so a Cloudflare deploy adds no migration.
+
+What behaves differently ([release notes](../release-notes/0.3.0.md#upgrading-from-02)):
+
+- A refusal's code follows its reason (statuses stay 403). With `requireConsentForClient`, a client without the user's consent is `E_CONSENT_REQUIRED` (it was `E_FORBIDDEN`). `requireScope` of the 0.3 SDK throws `E_SCOPE_NOT_GRANTED` or `E_CONSENT_REQUIRED` when the gateway took the scope away for a grant or a consent. Every refusal has `detail.reason`, `detail.permissions`, `detail.appId` and `detail.userId`: match on `detail.reason` rather than on `E_FORBIDDEN`.
+- Online consents past their `expiresAt` count as none where a consent is required.
+- Assertions whose `scope` is over 16 KiB, or that name more than 32 `role:` entries, or a `role:` that is not defined, are refused with `E_ASSERTION_INVALID`. 0.2 dropped `role:` entries.
+- Principals carry `target` and, when the gateway took scopes away, `denied`; host tokens carry `denied`.
+
 ## From 0.1.0
 
 ### Self-hosted
