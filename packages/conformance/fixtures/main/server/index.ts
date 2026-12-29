@@ -86,6 +86,10 @@ export default {
       const { sql } = (await request.json()) as { sql: string };
       return attempt(async () => (await env.DB.prepare(sql).all()).results);
     }
+    if (path === "/sql/exec" && method === "POST") {
+      const { sql } = (await request.json()) as { sql: string };
+      return attempt(() => env.DB.exec(sql));
+    }
     if (path === "/sql/batch-atomic") {
       const outcome = await attempt(() =>
         env.DB.batch([env.DB.prepare("INSERT INTO items (id, name) VALUES ('batch-1', 'a')"), env.DB.prepare("INSERT INTO items (id, name) VALUES ('batch-1', 'duplicate')")]),

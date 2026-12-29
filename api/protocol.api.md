@@ -884,6 +884,8 @@ export interface QueueMessage<T = unknown> {
     }): void;
 }
 
+export declare const READ_FROM_ROWS_READ = 1000000;
+
 export declare const REQUEST_ID_HEADER = "Rootstock-Request-Id";
 
 export declare const RESERVED_HEADER_PREFIX = "rootstock-";
@@ -1842,6 +1844,8 @@ export declare function packageDigestOfHashes(files: Iterable<readonly [
 export declare function parseAppAuditEntry(v: unknown): AppAuditEntry;
 
 export declare function parseAppOriginTemplate(template: string): AppOriginTemplate;
+
+export declare function readerBudget(budget: SqlBudget | undefined): SqlBudget;
 
 export declare function schemaVersion(migrations: readonly MigrationFile[]): number;
 

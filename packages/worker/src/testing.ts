@@ -14,6 +14,7 @@ import {
   MIGRATION_PATTERN,
   RootstockError,
   parseAppAuditEntry,
+  readerBudget,
   sqlBudget,
   validateManifest,
   type AppAuditEntry,
@@ -284,6 +285,7 @@ function sqlDatabase(db: NodeDatabase, budget?: SqlBudget, readOnly = false): Sq
       }
     },
     async exec(sql) {
+      if (readOnly) throw new RootstockError("E_FORBIDDEN", "exec() is not available on a read-only database; use prepare() or batch()");
       guard(sql, false);
       const started = Date.now();
       try {
@@ -293,7 +295,7 @@ function sqlDatabase(db: NodeDatabase, budget?: SqlBudget, readOnly = false): Sq
       }
       return { count: statements(sql).length, durationMs: Date.now() - started };
     },
-    withBudget: (b) => sqlDatabase(db, sqlBudget(b), readOnly),
+    withBudget: (b) => sqlDatabase(db, readOnly ? readerBudget(sqlBudget(b)) : sqlBudget(b), readOnly),
   };
 }
 
@@ -491,7 +493,7 @@ export async function createTestEnv<Env = Record<string, unknown>>(options: Test
       for (const sql of migrations[binding] ?? []) db.exec(sql);
       // As on the platform, a reader of another app's database cannot write to it.
       if (r.readFrom) db.exec("PRAGMA query_only = ON");
-      env[binding] = sqlDatabase(db, undefined, r.readFrom !== undefined);
+      env[binding] = r.readFrom ? sqlDatabase(db, readerBudget(undefined), true) : sqlDatabase(db);
     } else if (r.type === "kv") env[binding] = kvStore(now);
     else if (r.type === "blob") env[binding] = blobStore(now);
     else env[binding] = queues[binding] = testQueue(now);

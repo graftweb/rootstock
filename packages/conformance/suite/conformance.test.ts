@@ -374,6 +374,12 @@ describe("reading another app's SQL database", () => {
     const sneaky = "WITH x(id) AS (SELECT 'r-2') INSERT INTO items (id, name) SELECT id, 'x' FROM x RETURNING id";
     expect(await outcome(t.call(READER, "/sql/query", { method: "POST", body: JSON.stringify({ sql: sneaky }) }))).toMatchObject({ ok: false, code: "E_FORBIDDEN" });
     expect(await (await t.call(READER, "/sql/batch-atomic")).json()).toMatchObject({ outcome: { ok: false, code: "E_FORBIDDEN" }, left: 0 });
+    // SQLite reports the rows written by a script's last statement only: exec() is refused outright.
+    const script = "WITH x(id) AS (SELECT 'r-3') INSERT INTO items (id, name) SELECT id, 'x' FROM x; SELECT 1";
+    expect(await outcome(t.call(READER, "/sql/exec", { method: "POST", body: JSON.stringify({ sql: script }) }))).toMatchObject({ ok: false, code: "E_FORBIDDEN" });
+    // A reader's statement always has a budget, so it cannot hold up the owner's database.
+    const endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT x FROM c";
+    expect(await outcome(t.call(READER, "/sql/query", { method: "POST", body: JSON.stringify({ sql: endless }) }))).toMatchObject({ ok: false, code: "E_SQL_BUDGET_EXCEEDED" });
     expect(await value(t.call(OWNER, "/sql/items"))).toEqual([{ id: "o-1", name: "owned" }]);
 
     await t.deploy("main", owner());

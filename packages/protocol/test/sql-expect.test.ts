@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchExpectations, checkBudget, checkExpectation, sqlBudget } from "../src/sql-expect.js";
+import { batchExpectations, checkBudget, checkExpectation, READ_FROM_ROWS_READ, readerBudget, sqlBudget } from "../src/sql-expect.js";
 
 describe("batch expectations", () => {
   it("are checked for shape: a statement of the batch, once, with changes or rows as a count or a range", () => {
@@ -23,6 +23,9 @@ describe("statement budgets", () => {
   it("are { rowsRead }, a positive integer", () => {
     expect(sqlBudget(undefined)).toBeUndefined();
     expect(sqlBudget({ rowsRead: 100 })).toEqual({ rowsRead: 100 });
+    expect(readerBudget(undefined)).toEqual({ rowsRead: READ_FROM_ROWS_READ });
+    expect(readerBudget({ rowsRead: 100 })).toEqual({ rowsRead: 100 });
+    expect(readerBudget({ rowsRead: READ_FROM_ROWS_READ * 2 })).toEqual({ rowsRead: READ_FROM_ROWS_READ });
     for (const bad of [null, 100, {}, { rowsRead: 0 }, { rowsRead: 1.5 }, { rowsRead: "100" }, { rowsRead: 100, ms: 5 }]) {
       expect(() => sqlBudget(bad)).toThrow(expect.objectContaining({ code: "E_REQUEST_INVALID" }));
     }

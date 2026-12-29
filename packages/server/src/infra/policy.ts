@@ -95,7 +95,7 @@ export function readFromResource(appId: string, binding: string): string {
 /** Whether a grant lets the app read another app's SQL binding. */
 export function readFromGranted(granted: Permission[], appId: string, binding: string): boolean {
   const resource = readFromResource(appId, binding);
-  return granted.some((p) => p.resource === resource && (p.access.includes("r") || p.access.includes("*")));
+  return granted.some((p) => p.resource === resource && p.access.includes("r"));
 }
 
 /**

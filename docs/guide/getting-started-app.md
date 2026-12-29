@@ -172,10 +172,11 @@ The reader names the app and its binding, and asks for the permission the host m
 "auth": { "requests": { "app": ["infra:sql:com.acme.orders/DB#r"] } }
 ```
 
-- Only reads run. A statement that starts as a write (`INSERT`, `UPDATE`, `DELETE`, `CREATE`, …) fails with `E_FORBIDDEN` before it runs; one that writes anyway (`WITH … INSERT`) fails with `E_FORBIDDEN` and is rolled back.
+- Only reads run, through `prepare()` and `batch()`. A statement that starts as a write (`INSERT`, `UPDATE`, `DELETE`, `CREATE`, …) fails with `E_FORBIDDEN` before it runs; one that writes anyway (`WITH … INSERT`) fails with `E_FORBIDDEN` and is rolled back. `exec()` is refused with `E_FORBIDDEN`.
+- Every statement has a budget: at most 1,000,000 rows read (`READ_FROM_ROWS_READ`), or less with `withBudget`. It runs on the owner's database, which it must not hold up. Past it, `E_SQL_BUDGET_EXCEEDED`.
 - The binding is in `env` only while the grant has `infra:sql:<app>/<binding>` with `["r"]`. A call fails with `E_NO_DEPLOYMENT` while the owner has no active deployment (it is uninstalled, say), and with `E_FORBIDDEN` while its active manifest does not list `exports` for the binding.
 - `exports` says what is stable; it does not hide the rest. Read only what it lists.
-- The owner runs the migrations and holds the quota. The reader has neither. Its reads count in the owner's usage.
+- The owner runs the migrations and holds the quota. The reader has neither. The rows a reader reads count in the owner's database usage (`reads` in `GET /v1/apps/{id}/usage`), and its calls in the reader's metrics (`sqlCalls`). A write that was rolled back counts nowhere.
 - Each binding is its own database, so a query cannot join the reader's tables with the owner's. Read both and join them in the worker.
 - The reader sees the schema the owner has now. A deployment of the owner can change it under the reader. Views that keep their columns are what make that safe.
 
@@ -284,7 +285,7 @@ it("keeps notes per user", async () => {
 - `principal` is merged over a signed-in `test-user` with every scope (`kind: "user-delegated"`); `"anonymous"` is nobody. `t.fetch` resolves after the response and every `ctx.waitUntil` promise.
 - `t.deliver(worker, binding)` runs the `queue` handler on the pending messages as the app. It returns `{ acked, retried }`, and retried messages stay pending. `t.scheduled(worker, name)` runs a schedule of the manifest.
 - `t.env` holds the bindings for direct checks (`t.env.DB.prepare(…)`), with the manifest's vars and the `secrets` you pass. A missing required secret fails with `E_SECRET_MISSING`. `env.RS.app(id)` and `env.RS.host()` call the `apps` and `host` stand-ins you pass; `env.RS.audit()` checks each entry as Rootstock does and keeps it in `t.audits`.
-- For a `readFrom` binding, `migrations` (by binding name) holds the SQL that builds the other app's database: its migrations, then rows. The binding is read-only after it, and a write fails with `E_FORBIDDEN`.
+- For a `readFrom` binding, `migrations` (by binding name) holds the SQL that builds the other app's database: its migrations, then rows. The binding is read-only after it, as on the platform: a write and `exec()` fail with `E_FORBIDDEN`.
 - The SQL binding enforces what Rootstock does: one statement per `prepare`, no transaction statements (`E_SQL_TX_UNSUPPORTED`), and an atomic `batch`. Quotas, rate limits, egress and isolation are not modelled. `rootstock dev` and the conformance suite cover those.
 
 ## 8. From the front end
