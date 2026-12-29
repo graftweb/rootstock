@@ -13,6 +13,7 @@ What behaves differently ([release notes](../release-notes/0.5.0.md#upgrading-fr
 - App answers carry the platform's `Server-Timing` entries after the app's own, and app paths where CORS applies carry `Timing-Allow-Origin: *`.
 - `SqlDatabase` has `withBudget`, and `E_SQL_BUDGET_EXCEEDED` is a new error code. A test double that implements `SqlDatabase` needs the method.
 - A package built with `--source` (`source/` and `provenance`) deploys only to a 0.5 platform.
+- Tenants registered before have no location hint. A hint set now applies only to objects created afterwards: existing Durable Objects never move.
 
 ## From 0.3.0
 
