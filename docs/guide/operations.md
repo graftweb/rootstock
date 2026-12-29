@@ -309,6 +309,8 @@ it as rows × bytes per row, doubled for indexes, plus a year of growth, and che
   stays faster when it holds records only.
 - One SQL resource is one database whose statements run one at a time. Keep `batch()` calls short, and move long
   reports to a queue, where an event has 10 minutes instead of a request's 30 seconds.
+- Each SQL call is a round trip to the database's Durable Object. A page that makes ten queries one after another pays
+  ten trips, so have apps read what a request needs in one `batch()` ([Round trips](getting-started-app.md#4-bindings)).
 - Data that several apps read, such as master data, can go in a shared KV or blob resource. Its quota is its own
   (100 MiB by default, `PUT /v1/shared/{type}/{name}`), and it is counted once, however many apps use it.
 

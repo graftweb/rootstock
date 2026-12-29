@@ -138,6 +138,12 @@ export default defineWorker<Env>({
 
 A resource the host did not grant is absent from `env`; `env.RS.resources[name]` says why. `@graftweb/rootstock` exports the interfaces' types.
 
+**Round trips.** Each call on a binding is one round trip from your worker to the platform and on to the resource's Durable Object. For SQL, that means each `all()`, `first()`, `run()`, `raw()`, `batch()` and `exec()`. `meta.durationMs` counts only the time SQLite spent, not the trip. On workerd a call adds about half a millisecond. On Cloudflare it adds the distance to the object, which stays where it was created. For an app's SQL database, that is usually near whoever ran the first deployment, since its migrations created the database. The trip takes a few milliseconds nearby and tens of milliseconds across continents. Calls made one after another add up, so for a request that reads several things:
+
+- put the statements in one `db.batch([...])`. It is one round trip, the results come back in order, and it is atomic, so keep it short;
+- write one query with a `JOIN` or `IN (…)` rather than one query per row;
+- start independent calls to different resources together (`Promise.all`). Calls to the same database still run one at a time there, but their trips overlap.
+
 **Search in SQL.** Two virtual table modules are available: `fts5` for full-text search and `rtree` (and `rtree_i32`) for ranges and boxes. Both work in migrations and at run time. `fts3`, `fts4` and `geopoly` are refused with `E_SQL` ("not authorized"), and `@graftweb/rootstock/testing` refuses them too. Table-valued JSON functions (`json_each`, `json_tree`) work. For Chinese, Japanese or any text without spaces between words, use `tokenize = 'trigram'`: it matches any substring of three characters or more. The default `unicode61` splits on spaces and punctuation only, so it does not find a word inside such text. An external-content table kept in step by triggers on its base table works. A trigger on the virtual table itself does not (SQLite's rule).
 
 ```sql
