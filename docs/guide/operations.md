@@ -220,6 +220,27 @@ attributions within an hour are enough to suspend it. With `--workers 2` or more
 serving meanwhile. On a shared server,
 make sure every watchdog `attributed` event gets a look.
 
+## A package catalog for many tenants
+
+Each tenant stores the packages it uploads. When the same apps run for many tenants, upload each version once to the
+catalog instead, with the operator key, and let the tenants deploy it from there:
+
+```ts
+const operator = createOperatorClient({ url, operatorKey });
+await operator.putCatalogPackage(digest, zip);       // the checks of any upload; idempotent
+await operator.listCatalogPackages();                // { items: [{ digest, appId, version, size, createdAt }] }, newest first
+```
+
+A tenant deploys `{ digest: "catalog:<digest>" }` (in a deployment group too), or takes the package first with
+`admin.takeCatalogPackage(appId, digest)` to see what it asks for (`getPackageAuthRequests`) before deploying it by
+its digest. Its registry then records the package without its files, which stay in the catalog: rollbacks, downloads
+and restarts read them from there. A tenant gets only packages from the catalog, never another tenant's, and only for
+the app the manifest names. There is no tenant API to list the catalog: tell tenants the digests.
+
+The catalog keeps every package (a tenant's deployment may still run it), so put only releases in it, not every build.
+Its operations are not in any tenant's audit log; a tenant taking a package is (`package.upload`, target
+`catalog:<digest>`).
+
 ## Upgrading the platform
 
 [Upgrading](upgrading.md) lists what moves and what behaves differently in each version. The procedure:

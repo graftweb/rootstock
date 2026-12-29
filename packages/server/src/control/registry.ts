@@ -89,6 +89,8 @@ export interface StoredPackage {
   manifest: RootstockManifest;
   size: number;
   createdAt: number;
+  /** Taken from the operator's catalog: the files are the catalog's, not stored here. */
+  catalog?: true;
 }
 
 export interface BeginDeployment {
@@ -222,6 +224,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.addColumn("lifecycle", "restored_at", "INTEGER");
     this.addColumn("lifecycle", "restored_version", "INTEGER");
     this.addColumn("strikes", "caller", "TEXT");
+    this.addColumn("packages", "catalog", "INTEGER NOT NULL DEFAULT 0");
     // Suspensions in a row, probes passed since the cooldown, and the probes running: [{ id, exp }].
     this.addColumn("suspensions", "level", "INTEGER NOT NULL DEFAULT 1");
     this.addColumn("suspensions", "passed", "INTEGER NOT NULL DEFAULT 0");
@@ -332,8 +335,28 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.sql.exec("DELETE FROM package_uploads WHERE id = ?", upload);
   }
 
-  /** The files of a package whose paths pass the filter (all when no prefixes are given). */
-  packageFiles(digest: string, prefixes?: string[]): Record<string, Uint8Array> {
+  /** Every stored package, newest first (the catalog lists its packages so). */
+  listPackages(): StoredPackage[] {
+    return this.sql.exec<Row>("SELECT * FROM packages ORDER BY created_at DESC, digest").toArray().map(toPackage);
+  }
+
+  /** Record a package of the operator's catalog as the tenant's, without its files. Idempotent. */
+  takePackage(pkg: StoredPackage): StoredPackage {
+    return this.ctx.storage.transactionSync(() => {
+      const existing = this.hasPackage(pkg.digest);
+      if (existing) return existing;
+      const createdAt = Date.now();
+      this.sql.exec("INSERT INTO packages (digest, manifest, size, created_at, catalog) VALUES (?, ?, ?, ?, 1)", pkg.digest, JSON.stringify(pkg.manifest), pkg.size, createdAt);
+      return { digest: pkg.digest, manifest: pkg.manifest, size: pkg.size, createdAt, catalog: true };
+    });
+  }
+
+  /**
+   * The files of a package whose paths pass the filter (all when no prefixes are given); null for a package taken
+   * from the catalog, whose files the catalog holds.
+   */
+  packageFiles(digest: string, prefixes?: string[]): Record<string, Uint8Array> | null {
+    if (this.sql.exec<Row>("SELECT 1 FROM packages WHERE digest = ? AND catalog = 1", digest).toArray().length) return null;
     const parts = new Map<string, Uint8Array[]>();
     for (const row of this.sql.exec<Row>("SELECT path, data FROM package_files WHERE digest = ? ORDER BY path, chunk", digest)) {
       const path = row.path as string;
@@ -1189,7 +1212,9 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
 }
 
 function toPackage(row: Row): StoredPackage {
-  return { digest: row.digest as string, manifest: JSON.parse(row.manifest as string) as RootstockManifest, size: row.size as number, createdAt: row.created_at as number };
+  const pkg: StoredPackage = { digest: row.digest as string, manifest: JSON.parse(row.manifest as string) as RootstockManifest, size: row.size as number, createdAt: row.created_at as number };
+  if (row.catalog) pkg.catalog = true;
+  return pkg;
 }
 
 function canaryOf(row: Row): CanaryState {

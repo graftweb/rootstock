@@ -133,6 +133,7 @@ export declare function createAdminClient(options: AdminClientOptions): {
         zip: Uint8Array;
     }>;
     putPackage: (appId: string, digest: string, zip: BodyInit) => Promise<void>;
+    takeCatalogPackage: (appId: string, digest: string) => Promise<PackageInfo>;
     deploy: (appId: string, request: DeployRequest) => Promise<Deployment>;
     listDeployments: (appId: string, options?: {
         limit?: number;
@@ -270,6 +271,9 @@ export declare function createOperatorClient(options: {
     strike: (tenantId: string, appId: string, request: StrikeRequest) => Promise<AppSuspension>;
     putRateLimitCeiling: (tenantId: string, appId: string, ceiling: AppRateLimitSettings) => Promise<AppRateLimits>;
     deleteRateLimitCeiling: (tenantId: string, appId: string) => Promise<AppRateLimits>;
+    putCatalogPackage: (digest: string, zip: BodyInit) => Promise<PackageInfo>;
+    listCatalogPackages: () => Promise<Page<PackageInfo>>;
+    getCatalogPackage(digest: string): Promise<Uint8Array>;
 };
 
 export declare function createTokenClient(options: TokenClientOptions): TokenClient;

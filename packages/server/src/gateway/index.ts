@@ -128,7 +128,7 @@ function toError(e: unknown): RootstockError {
 }
 
 /** /v1 paths that are not the admin API: token exchange and the operator API. */
-const NOT_ADMIN = /^\/v1\/(token|tenants(\/.*)?)$/;
+const NOT_ADMIN = /^\/v1\/(token|tenants(\/.*)?|catalog(\/.*)?)$/;
 
 async function route(request: Request, env: PlatformEnv, ctx: ExecutionContext, requestId: string, served: { app?: Served }): Promise<Response> {
   const limiter = createLimiter(env);
@@ -173,7 +173,7 @@ async function dispatch(
       await auditRequest(env, request, url, own, requestId, () => m.auth.admin(request));
       return platform(own);
     }
-    if (url.pathname.startsWith("/v1/tenants/")) {
+    if (url.pathname.startsWith("/v1/tenants/") || url.pathname.startsWith("/v1/catalog/")) {
       m.auth.operator(request);
       const res = await m.control.handleOperator(request, url);
       if (!res) throw new RootstockError("E_NOT_FOUND", "no such operator endpoint: " + request.method + " " + url.pathname);
