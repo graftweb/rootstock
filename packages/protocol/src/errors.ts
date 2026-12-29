@@ -53,6 +53,8 @@ export interface AuthorizationDenied {
   appId?: string;
   userId?: string;
   reason: AuthorizationReason;
+  /** reason "principal": the kind of caller the target offers none of these to. */
+  principal?: "user" | "anonymous" | "app";
   /** The call acts for the user offline (env.RS.asUser): the consent it needs is an offline one. */
   offline?: boolean;
 }
@@ -60,15 +62,16 @@ export interface AuthorizationDenied {
 /**
  * The order in which reasons are reported when missing permissions have several: the consent first
  * (the user can give it on the spot; after the host asks and retries, the next refusal names a grant
- * or the ceiling), then the grant, then the ceiling.
+ * or the ceiling), then the grant, then the ceiling, and last what no decision can give (principal).
  */
-export const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[] = ["consent", "grant", "ceiling"];
+export const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[] = ["consent", "grant", "ceiling", "principal"];
 
 /** The error code of each reason a permission is missing. */
 export const AUTHORIZATION_CODES = {
   ceiling: "E_FORBIDDEN",
   grant: "E_SCOPE_NOT_GRANTED",
   consent: "E_CONSENT_REQUIRED",
+  principal: "E_FORBIDDEN",
 } as const satisfies Record<AuthorizationReason, ErrorCode>;
 
 /** The error for missing permissions: its code follows the reason, its detail is an AuthorizationDenied (plus `extra`). */

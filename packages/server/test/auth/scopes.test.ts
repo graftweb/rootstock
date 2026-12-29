@@ -111,7 +111,7 @@ describe("effective app scopes", () => {
   });
   it("another app: ∩ its delegable grant, reporting what the grant lacks", () => {
     const e = effectiveAppScopes("t", { declared: decl, who: "user", ceiling: ["*"], via: { permissions: [{ resource: "app:t", access: ["read"] }], self: false } });
-    expect(e).toEqual({ scopes: ["read"], notGranted: ["write", "status"], denied: { write: "grant", status: "grant" } });
+    expect(e).toEqual({ scopes: ["read"], notGranted: ["write", "status"], denied: { write: "grant", status: "grant" }, notOffered: ["reindex"] });
     expect(effectiveAppScopes("t", { declared: decl, who: "user", ceiling: ["*"], via: { permissions: undefined, self: false } }).scopes).toEqual([]);
   });
   it("no source app: declared ∩ ceiling", () => {
@@ -143,8 +143,8 @@ describe("effective app scopes", () => {
     expect(denialOf({ a: "ceiling", b: "grant", c: "ceiling" })).toEqual({ reason: "grant", scopes: ["b"] });
     expect(denialOf({ a: "ceiling" })).toEqual({ reason: "ceiling", scopes: ["a"] });
     expect(denialOf({})).toBeUndefined();
-    // Scopes declared for other kinds of principal were never on offer: not denied.
-    expect(effectiveAppScopes("t", { declared: decl, who: "anonymous", ceiling: [] }).denied).toEqual({ status: "ceiling" });
+    // Scopes declared for other kinds of principal were never on offer: not denied, but not offered.
+    expect(effectiveAppScopes("t", { declared: decl, who: "anonymous", ceiling: [] })).toMatchObject({ denied: { status: "ceiling" }, notOffered: ["read", "write", "reindex"] });
   });
   it("no declared scopes, nothing effective", () => {
     expect(effectiveAppScopes("t", { declared: undefined, who: "user", ceiling: ["*"] }).scopes).toEqual([]);

@@ -17,6 +17,7 @@ export declare const AUTHORIZATION_CODES: {
     readonly ceiling: "E_FORBIDDEN";
     readonly grant: "E_SCOPE_NOT_GRANTED";
     readonly consent: "E_CONSENT_REQUIRED";
+    readonly principal: "E_FORBIDDEN";
 };
 
 export declare const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[];
@@ -205,10 +206,11 @@ export interface AuthorizationDenied {
     appId?: string;
     userId?: string;
     reason: AuthorizationReason;
+    principal?: "user" | "anonymous" | "app";
     offline?: boolean;
 }
 
-export type AuthorizationReason = "ceiling" | "grant" | "consent";
+export type AuthorizationReason = "ceiling" | "grant" | "consent" | "principal";
 
 export interface BlobConditional {
     etagMatches?: string;

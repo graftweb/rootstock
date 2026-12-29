@@ -430,6 +430,27 @@ describe("authorization errors", () => {
     });
   });
 
+  it("say so when the target offers this kind of caller no scope at all", async () => {
+    const s = await setup({ policy: { allowAnonymousClients: true } });
+    // An app that declares no scope.
+    expect(await body(await s.exchange({ sub: "u1" }, "com.acme.dash"))).toMatchObject({
+      code: "E_FORBIDDEN",
+      detail: { permissions: [], userId: "u1", reason: "principal", principal: "user" },
+    });
+    // An anonymous client of an app whose scopes are for users and apps only.
+    expect(await body(await s.exchange({ via: "direct" }, "com.acme.mail"))).toMatchObject({
+      code: "E_FORBIDDEN",
+      detail: { permissions: ["app:com.acme.mail:send", "app:com.acme.mail:outbox.read"], reason: "principal", principal: "anonymous" },
+    });
+    // An app as itself, on scopes declared for users only.
+    await s.admin("PUT", "/v1/apps/com.acme.mail/grant", { app: [{ resource: "app:com.acme.crm", access: ["*"] }], delegate: [], offline: false });
+    const cron = s.auth.appPrincipal("acme", "com.acme.mail", "r1");
+    expect(await rejection(s.auth.delegate(cron, { tenantId: "acme", appId: "com.acme.mail" }, { appId: "com.acme.crm", manifest: { ...manifests["com.acme.crm"]!, auth: { scopes: { "contacts.write": { principals: ["user"] } } } } }, {}))).toEqual({
+      code: "E_FORBIDDEN",
+      detail: { permissions: ["app:com.acme.crm:contacts.write"], appId: "com.acme.mail", reason: "principal", principal: "app" },
+    });
+  });
+
   it("put what the gateway took away on the principal", async () => {
     const s = await setup();
     const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "contacts.read" }, "com.acme.crm");
