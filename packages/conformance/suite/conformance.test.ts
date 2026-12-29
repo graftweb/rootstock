@@ -7,7 +7,7 @@
  * CONFORMANCE_SLOW=1 adds the cron check (waits for the next minute).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { appUrl, base64urlEncode, signJwt, type DeploymentGroup, type Principal } from "@graftweb/rootstock-protocol";
+import { appUrl, base64urlEncode, signJwt, type DeploymentGroup, type DeploymentGroupItemRequest, type Principal } from "@graftweb/rootstock-protocol";
 import { createOperatorClient } from "@graftweb/rootstock-host";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
@@ -611,7 +611,7 @@ describe("deployment groups", () => {
   // Other isolates keep a pointer for up to a second (docs/design §8.2).
   const versions = (v: string) => eventually(async () => [await version(A), await version(B)], (vs) => vs.every((x) => x === v), 10_000);
   const pkg = (id: string, v: string, MODE = "ok") => t.upload("safety", { id, manifest: { version: v, vars: { MODE } } });
-  const group = async (items: { appId: string; digest: string; expectedActive?: string | null }[]) => t.admin.deployGroup({ items });
+  const group = async (items: DeploymentGroupItemRequest[]) => t.admin.deployGroup({ items });
   const refused = (p: Promise<unknown>) => p.then(() => undefined, (e: { code?: string; detail?: Record<string, unknown> }) => e);
   let first: DeploymentGroup;
 
@@ -643,6 +643,21 @@ describe("deployment groups", () => {
     expect(back).toMatchObject({ status: "active", rollbackOf: third.id });
     expect(await versions("1.0.0")).toEqual(["1.0.0", "1.0.0"]);
     expect(await refused(t.admin.rollbackDeploymentGroup(third.id))).toMatchObject({ code: "E_CONFLICT" });
+  }, 90_000);
+
+  it("decides each app's grant with the group: refused before anything begins, then written for the switch", async () => {
+    const C = "conformance.group-c";
+    const peerRead = { resource: "app:" + PEER, access: ["peer.read"] };
+    const asking = await t.upload("peer", { id: C, manifest: { version: "1.0.0", auth: { scopes: { "peer.read": {} }, requests: { app: ["app:" + PEER + ":peer.read"] } } } });
+    const a = await pkg(A, "4.0.0");
+    const beforeA = (await t.admin.listDeployments(A)).items.length;
+    expect(await refused(group([a, { ...asking, requireGrant: true }]))).toMatchObject({ code: "E_SCOPE_NOT_GRANTED", detail: { appId: C, missing: { app: [peerRead] } } });
+    expect(await refused(group([a, { ...asking, grant: { app: [peerRead], delegate: [], offline: false, ifMatch: 3 } }]))).toMatchObject({ code: "E_CONFLICT", detail: { appId: C } });
+    expect((await t.admin.listDeployments(A)).items.length).toBe(beforeA);
+    const g = await group([a, { ...asking, requireGrant: true, grant: { app: [peerRead], delegate: [], offline: false } }]);
+    expect(g).toMatchObject({ status: "active", items: [{ appId: A }, { appId: C, grantRevision: 1 }] });
+    expect(g.items[0]!.grantRevision).toBeUndefined();
+    expect(await t.admin.getGrant(C)).toMatchObject({ revision: 1, app: [peerRead] });
   }, 90_000);
 });
 

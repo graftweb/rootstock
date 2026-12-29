@@ -391,6 +391,7 @@ export interface DeploymentGroup {
         digest: string;
         deployment: string;
         status: DeploymentStatus;
+        grantRevision?: number;
     }[];
     error?: {
         code: string;
@@ -405,6 +406,10 @@ export interface DeploymentGroupItemRequest {
     appId: string;
     digest: string;
     expectedActive?: string | null;
+    grant?: AppGrantInput & {
+        ifMatch?: number;
+    };
+    requireGrant?: boolean;
 }
 
 export interface DeploymentGroupRequest {

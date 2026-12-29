@@ -479,7 +479,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   /** Right before the switch: write the grant (and give other isolates time to see it), or check it once more. */
-  async function grantSwitch(tenantId: string, appId: string, manifest: RootstockManifest, grant: { input: AppGrantInput; ifMatch: number | undefined } | undefined, require: boolean): Promise<AppGrant | undefined> {
+  async function grantSwitch(tenantId: string, appId: string, manifest: RootstockManifest, grant: { input: AppGrantInput; ifMatch: number | undefined } | undefined, require: boolean, wait = true): Promise<AppGrant | undefined> {
     const grants = deps.grants!;
     if (!grant) {
       await requireCovered(grants, appId, manifest, await grants.get(tenantId, appId));
@@ -487,9 +487,14 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     }
     if (require) await requireCovered(grants, appId, manifest, { ...grant.input, tenantId, appId, grantId: "", revision: 0 });
     const written = await grants.put(tenantId, appId, grant.input, grant.ifMatch);
-    // Isolates keep reading grants for up to their cache window: the new deployment takes traffic after that.
-    if (grants.propagationMs > 0) await new Promise((r) => setTimeout(r, grants.propagationMs));
+    if (wait) await propagated();
     return written;
+  }
+
+  /** Isolates keep reading grants for up to their cache window: a new deployment takes traffic after that. */
+  async function propagated(): Promise<void> {
+    const ms = deps.grants?.propagationMs ?? 0;
+    if (ms > 0) await new Promise((r) => setTimeout(r, ms));
   }
 
   async function requireCovered(grants: NonNullable<ControlDeps["grants"]>, appId: string, manifest: RootstockManifest, grant: AppGrant | undefined): Promise<void> {
@@ -510,13 +515,13 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
    * check, and the switch of every pointer in one transaction. Any failure fails the whole group and
    * switches nothing; migrations already applied stay (expand/contract, as for one app).
    */
-  async function deployGroup(tenantId: string, items: DeploymentGroupItemRequest[], options: { migrate: boolean; check: boolean; rollbackOf?: string }): Promise<DeploymentGroup> {
+  async function deployGroup(tenantId: string, items: GroupItem[], options: { migrate: boolean; check: boolean; rollbackOf?: string }): Promise<DeploymentGroup> {
     const reg = registry(tenantId);
     const tagged = (appId: string, e: unknown): RootstockError => {
       const error = e instanceof RootstockError ? e : new RootstockError("E_INTERNAL", (e as Error).message);
       return new RootstockError(error.code, appId + ": " + error.message, { ...error.detail, appId });
     };
-    const prepared: { appId: string; pkg: StoredPackage; migrations: Awaited<ReturnType<typeof migrationsOf>>; schemaVersion: number; expectedActive?: string | null }[] = [];
+    const prepared: (Omit<GroupItem, "digest"> & { pkg: StoredPackage; migrations: Awaited<ReturnType<typeof migrationsOf>>; schemaVersion: number; previous?: AppGrant })[] = [];
     for (const item of items) {
       try {
         const pkg = (await reg.hasPackage(item.digest)) as StoredPackage | null;
@@ -524,7 +529,15 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         checkOwner(pkg.manifest, item.appId, true);
         const all = await migrationsOf(reg, pkg);
         await deps.infra.preflight(tenantId, item.appId, pkg.manifest);
-        prepared.push({ appId: item.appId, pkg, migrations: options.migrate ? all : [], schemaVersion: Math.max(0, ...all.map((m) => m.schemaVersion)), ...(item.expectedActive !== undefined ? { expectedActive: item.expectedActive } : {}) });
+        // A grant decided with the group: refused now, before any migration, as for one deployment.
+        const decided = item.grant || item.requireGrant ? await grantCheck(tenantId, item.appId, pkg.manifest, item.grant, item.requireGrant === true) : undefined;
+        prepared.push({
+          ...item,
+          pkg,
+          migrations: options.migrate ? all : [],
+          schemaVersion: Math.max(0, ...all.map((m) => m.schemaVersion)),
+          ...(decided?.previous ? { previous: decided.previous } : {}),
+        });
       } catch (e) {
         throw tagged(item.appId, e);
       }
@@ -561,7 +574,27 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         checks[deployment.id] = check;
       }
     }
-    const activated = unwrap((await reg.activateGroup(group.id, checks)) as Result<DeploymentGroup>);
+    // Right before the switch: every app's grant written (or checked once more), then one wait for all of them.
+    const written = new Map<string, AppGrant>();
+    const putBack = () => Promise.all(prepared.filter((p) => written.has(p.appId)).map((p) => deps.grants!.restore(tenantId, p.appId, p.previous, written.get(p.appId)!)));
+    for (const p of prepared) {
+      if (!p.grant && !p.requireGrant) continue;
+      try {
+        const w = await grantSwitch(tenantId, p.appId, p.pkg.manifest, p.grant, p.requireGrant === true, false);
+        if (w) written.set(p.appId, w);
+      } catch (e) {
+        await putBack();
+        await fail(p.appId, e);
+      }
+    }
+    if (written.size > 0) await propagated();
+    const switched = (await reg.activateGroup(group.id, checks)) as Result<DeploymentGroup>;
+    if (!switched.ok) await putBack();
+    const activated = unwrap(switched);
+    for (const item of activated.items) {
+      const w = written.get(item.appId);
+      if (w) item.grantRevision = w.revision;
+    }
     for (const p of prepared) pointers.delete(tenantId + "/" + p.appId);
     // Every app is active by now: configure each one's schedules and queues, and report the first that could not be.
     let infraError: unknown;
@@ -576,7 +609,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const group = (await reg.group(id)) as DeploymentGroup | null;
     if (!group) throw new RootstockError("E_NOT_FOUND", "no such deployment group", { group: id });
     if (group.status !== "active") throw new RootstockError("E_CONFLICT", "only an active group can be rolled back", { group: id, status: group.status });
-    const items: DeploymentGroupItemRequest[] = [];
+    const items: GroupItem[] = [];
     for (const item of group.items) {
       const current = await pointer(tenantId, item.appId, true);
       if (current?.deployment.id !== item.deployment) {
@@ -792,7 +825,10 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const method = request.method;
     const notAllowed = (allow: string) => Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: allow } });
     if (id === undefined) {
-      if (method === "POST") return Response.json(await deployGroup(tenantId, groupItems(await json(request)), { migrate: true, check: true }), { status: 201 });
+      if (method === "POST") {
+        const items = groupItems(await json(request)).map(({ grant, ...item }) => ({ ...item, ...(grant !== undefined ? { grant: deployGrant(grant) } : {}) }));
+        return Response.json(await deployGroup(tenantId, items, { migrate: true, check: true }), { status: 201 });
+      }
       if (method === "GET") {
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "50") || 50));
         return Response.json(await registry(tenantId).groups(limit));
@@ -908,7 +944,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
 }
 
 /** DeploymentGroupRequest.items: 1 to MAX_GROUP_APPS apps, each once, each with a digest. */
-function groupItems(body: unknown): DeploymentGroupItemRequest[] {
+const GROUP_ITEM_FIELDS = new Set(["appId", "digest", "expectedActive", "grant", "requireGrant"]);
+
+/** A deployment group's item as control runs it: its grant already checked as DeployRequest.grant is. */
+type GroupItem = Omit<DeploymentGroupItemRequest, "grant"> & { grant?: { input: AppGrantInput; ifMatch: number | undefined } };
+
+function groupItems(body: unknown): (Omit<DeploymentGroupItemRequest, "grant"> & { grant?: unknown })[] {
   const b = body as { items?: unknown } | null;
   if (!b || typeof b !== "object" || !Array.isArray(b.items) || b.items.length === 0 || b.items.length > MAX_GROUP_APPS) {
     throw new RootstockError("E_REQUEST_INVALID", "a deployment group needs { items: [{ appId, digest, expectedActive? }] }, 1 to " + MAX_GROUP_APPS + " apps");
@@ -917,14 +958,21 @@ function groupItems(body: unknown): DeploymentGroupItemRequest[] {
   return b.items.map((raw, i) => {
     const item = raw as Partial<DeploymentGroupItemRequest> & Record<string, unknown>;
     const bad = (what: string) => new RootstockError("E_REQUEST_INVALID", "items[" + i + "]: " + what, { index: i });
-    if (!item || typeof item !== "object") throw bad("must be { appId, digest, expectedActive? }");
-    for (const k of Object.keys(item)) if (k !== "appId" && k !== "digest" && k !== "expectedActive") throw bad(k + " is not a field of a group's item (a group has no canary or grant)");
+    if (!item || typeof item !== "object") throw bad("must be { appId, digest, expectedActive?, grant?, requireGrant? }");
+    for (const k of Object.keys(item)) if (!GROUP_ITEM_FIELDS.has(k)) throw bad(k + " is not a field of a group's item (a group has no canary)");
     if (typeof item.appId !== "string" || !isAppId(item.appId)) throw bad("appId must be an app id");
     if (seen.has(item.appId)) throw bad(item.appId + " is in the group twice");
     seen.add(item.appId);
     if (typeof item.digest !== "string" || !DIGEST_PATTERN.test(item.digest)) throw bad("digest must be a package digest");
     if (item.expectedActive !== undefined && item.expectedActive !== null && typeof item.expectedActive !== "string") throw bad("expectedActive must be a deployment id or null");
-    return { appId: item.appId, digest: item.digest, ...(item.expectedActive !== undefined ? { expectedActive: item.expectedActive } : {}) };
+    if (item.requireGrant !== undefined && typeof item.requireGrant !== "boolean") throw bad("requireGrant must be a boolean");
+    return {
+      appId: item.appId,
+      digest: item.digest,
+      ...(item.expectedActive !== undefined ? { expectedActive: item.expectedActive } : {}),
+      ...(item.grant !== undefined ? { grant: item.grant as unknown } : {}),
+      ...(item.requireGrant ? { requireGrant: true } : {}),
+    };
   });
 }
 

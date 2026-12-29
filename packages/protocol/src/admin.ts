@@ -162,6 +162,14 @@ export interface DeploymentGroupItemRequest {
   digest: string;
   /** Deploy only if the app's active deployment is still this one (null: it has none). */
   expectedActive?: string | null;
+  /**
+   * The app's grant, decided with the group, as DeployRequest.grant: checked before any migration,
+   * written for every app right before the switch (which then waits ROOTSTOCK_AUTH_CACHE_MS), and put
+   * back for every app when the group fails after that.
+   */
+  grant?: AppGrantInput & { ifMatch?: number };
+  /** As DeployRequest.requireGrant: the whole group is refused while this app's grant lacks what its package asks for. */
+  requireGrant?: boolean;
 }
 
 /** POST /v1/deployment-groups/{id}/rollback: every app of an active group back to its deployment from before the group. */
@@ -183,7 +191,7 @@ export interface DeploymentGroup {
   createdAt: number;
   activatedAt?: number;
   /** Each app's deployment, in the order of the request. */
-  items: { appId: string; digest: string; deployment: string; status: DeploymentStatus }[];
+  items: { appId: string; digest: string; deployment: string; status: DeploymentStatus; grantRevision?: number }[];
   /** Why it failed, and which app. */
   error?: { code: string; message: string; appId?: string; detail?: Record<string, unknown> };
   /** A rollback: the group it rolled back. */
