@@ -32,6 +32,8 @@ export interface BindingProps {
   shared?: { name: string; access: "r" | "rw" };
   /** The tenant's location hint when the app was loaded, for objects its calls create. */
   location?: string;
+  /** Another app's SQL database this binding reads. */
+  readFrom?: { appId: string; binding: string };
 }
 
 export interface Allowance {
@@ -85,6 +87,28 @@ export function permissions(env: PlatformEnv, deps: InfraDeps, tenantId: string,
   return cached(`grant:${tenantId}:${appId}`, () => (deps.auth ?? createAuth(env)).appPermissions(tenantId, appId));
 }
 
+/** The grant name of another app's SQL binding: "infra:sql:<app>/<binding>". */
+export function readFromResource(appId: string, binding: string): string {
+  return "infra:sql:" + appId + "/" + binding;
+}
+
+/** Whether a grant lets the app read another app's SQL binding. */
+export function readFromGranted(granted: Permission[], appId: string, binding: string): boolean {
+  const resource = readFromResource(appId, binding);
+  return granted.some((p) => p.resource === resource && (p.access.includes("r") || p.access.includes("*")));
+}
+
+/**
+ * Why another app's SQL binding cannot be read now, if it cannot: the owner has no active
+ * deployment (E_NO_DEPLOYMENT), or its active manifest does not export the binding (E_FORBIDDEN).
+ */
+export function ownerRefusal(owner: AppStateSnapshot, appId: string, binding: string): RootstockError | undefined {
+  if (!owner.installed || !owner.active) return new RootstockError("E_NO_DEPLOYMENT", appId + " has no active deployment", { appId });
+  const r = owner.active.resources.find((x) => x.binding === binding && x.type === "sql" && !x.readFrom);
+  if (!r?.exports?.length) return new RootstockError("E_FORBIDDEN", appId + " does not export its " + binding + " database", { appId, binding });
+  return undefined;
+}
+
 /** The access a grant gives to a shared resource, capped by what the manifest asked for. */
 export function sharedAccess(granted: Permission[], type: "kv" | "blob", name: string, asked: "r" | "rw"): "r" | "rw" | undefined {
   const resource = `infra:${type}:${name}`;
@@ -106,7 +130,7 @@ export function quotaFor(state: AppStateSnapshot, binding: string): number {
   const decided = decisionFor(state, binding)?.quota;
   if (decided !== undefined) return decided;
   const undecided = (state.active?.resources ?? []).filter(
-    (r) => r.type !== "queue" && !r.shared && decisionFor(state, r.binding)?.quota === undefined,
+    (r) => r.type !== "queue" && !r.shared && !r.readFrom && decisionFor(state, r.binding)?.quota === undefined,
   );
   const share = Math.floor(DEFAULT_APP_QUOTA / Math.max(1, undecided.length));
   const asked = undecided.find((r) => r.binding === binding)?.quota;
@@ -120,6 +144,15 @@ export async function allowance(env: PlatformEnv, deps: InfraDeps, props: Bindin
   const decision = decisionFor(state, props.binding);
   if (decision && !decision.granted) {
     throw new RootstockError("E_FORBIDDEN", `the host has not granted ${props.binding}`, { binding: props.binding, reason: decision.reason });
+  }
+  if (props.readFrom) {
+    const { appId, binding } = props.readFrom;
+    if (!readFromGranted(await permissions(env, deps, props.tenantId, props.appId), appId, binding)) {
+      throw new RootstockError("E_FORBIDDEN", readFromResource(appId, binding) + " is not granted to this app", { binding: props.binding });
+    }
+    const refusal = ownerRefusal(await snapshot(env, props.tenantId, appId), appId, binding);
+    if (refusal) throw new RootstockError(refusal.code, refusal.message, { ...refusal.detail, binding: props.binding });
+    return { write: false, quota: null };
   }
   if (!props.shared) return { write: true, quota: props.type === "queue" ? null : quotaFor(state, props.binding) };
   const type = props.type as "kv" | "blob";

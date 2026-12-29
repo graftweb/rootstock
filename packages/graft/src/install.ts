@@ -104,6 +104,10 @@ function permissionLabel(p: Permission, self: string, delegate: boolean): string
       return (delegate ? "Act for the user on " : "Call ") + (name === "*" ? "every host API" : "the host API " + name);
     case "infra": {
       const [type, ...n] = name.split(":");
+      if (type === "sql") {
+        const [app, binding] = n.join(":").split("/");
+        return "Read the SQL database " + binding + " of " + app;
+      }
       return "Shared " + type + " " + n.join(":") + ": " + (p.access.includes("w") ? "read and write" : "read");
     }
     case "net":

@@ -95,6 +95,7 @@ export interface AppDescription {
     public?: string[];
     api?: ApiDescription;
     provenance?: Provenance;
+    exports?: Record<string, string[]>;
 }
 
 export interface AppFetcher {
@@ -915,6 +916,18 @@ export type ResourceRequest = {
     type: "sql";
     migrations?: string;
     quota?: string | number;
+    exports?: string[];
+    readFrom?: undefined;
+} | {
+    type: "sql";
+    readFrom: {
+        app: string;
+        binding: string;
+    };
+    reason?: string;
+    migrations?: undefined;
+    quota?: undefined;
+    exports?: undefined;
 } | {
     type: "blob";
     quota?: string | number;
@@ -941,6 +954,8 @@ export interface ResourceState {
     binding: string;
     type: "sql" | "kv" | "blob" | "queue";
     shared?: string;
+    readFrom?: string;
+    exports?: string[];
     granted: boolean;
     quota?: number;
     access?: "r" | "rw";
@@ -1438,26 +1453,75 @@ export declare const manifestSchema: {
                                     readonly const: "sql";
                                 };
                             };
+                            readonly required: readonly [
+                                "readFrom"
+                            ];
                         };
                         readonly then: {
                             readonly additionalProperties: false;
                             readonly properties: {
                                 readonly type: {};
-                                readonly migrations: {
-                                    readonly type: "string";
-                                    readonly pattern: "^(?!/)(?!.*(^|/)\\.\\.?(/|$)).*/$";
-                                };
-                                readonly quota: {
-                                    readonly anyOf: readonly [
-                                        {
-                                            readonly type: "integer";
-                                            readonly minimum: 0;
-                                        },
-                                        {
-                                            readonly type: "string";
-                                            readonly pattern: "^[0-9]+(\\.[0-9]+)?\\s*([kKmMgGtT]i?)?[bB]?$";
-                                        }
+                                readonly readFrom: {
+                                    readonly type: "object";
+                                    readonly required: readonly [
+                                        "app",
+                                        "binding"
                                     ];
+                                    readonly additionalProperties: false;
+                                    readonly description: "Another app's SQL binding to read; it must list exports.";
+                                    readonly properties: {
+                                        readonly app: {
+                                            readonly type: "string";
+                                        };
+                                        readonly binding: {
+                                            readonly type: "string";
+                                            readonly pattern: "^[A-Z_][A-Z0-9_]{0,63}$";
+                                        };
+                                    };
+                                };
+                                readonly reason: {
+                                    readonly type: "string";
+                                    readonly maxLength: 500;
+                                };
+                            };
+                        };
+                        readonly else: {
+                            readonly if: {
+                                readonly properties: {
+                                    readonly type: {
+                                        readonly const: "sql";
+                                    };
+                                };
+                            };
+                            readonly then: {
+                                readonly additionalProperties: false;
+                                readonly properties: {
+                                    readonly type: {};
+                                    readonly migrations: {
+                                        readonly type: "string";
+                                        readonly pattern: "^(?!/)(?!.*(^|/)\\.\\.?(/|$)).*/$";
+                                    };
+                                    readonly quota: {
+                                        readonly anyOf: readonly [
+                                            {
+                                                readonly type: "integer";
+                                                readonly minimum: 0;
+                                            },
+                                            {
+                                                readonly type: "string";
+                                                readonly pattern: "^[0-9]+(\\.[0-9]+)?\\s*([kKmMgGtT]i?)?[bB]?$";
+                                            }
+                                        ];
+                                    };
+                                    readonly exports: {
+                                        readonly type: "array";
+                                        readonly uniqueItems: true;
+                                        readonly description: "Tables and views other apps may read through readFrom.";
+                                        readonly items: {
+                                            readonly type: "string";
+                                            readonly pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$";
+                                        };
+                                    };
                                 };
                             };
                         };
@@ -1680,7 +1744,7 @@ export declare const manifestSchema: {
                             readonly uniqueItems: true;
                             readonly items: {
                                 readonly type: "string";
-                                readonly pattern: "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw))$";
+                                readonly pattern: "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw)|infra:sql:[a-z0-9][a-z0-9.-]*[a-z0-9]/[A-Z_][A-Z0-9_]{0,63}#r)$";
                             };
                         };
                         readonly delegate: {
@@ -1688,7 +1752,7 @@ export declare const manifestSchema: {
                             readonly uniqueItems: true;
                             readonly items: {
                                 readonly type: "string";
-                                readonly pattern: "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw))$";
+                                readonly pattern: "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw)|infra:sql:[a-z0-9][a-z0-9.-]*[a-z0-9]/[A-Z_][A-Z0-9_]{0,63}#r)$";
                             };
                         };
                         readonly offline: {
@@ -1884,27 +1948,76 @@ export declare function verifyJwtSignature(jwt: DecodedJwt, key: CryptoKey): Pro
                 "type": {
                   "const": "sql"
                 }
-              }
+              },
+              "required": [
+                "readFrom"
+              ]
             },
             "then": {
               "additionalProperties": false,
               "properties": {
                 "type": {},
-                "migrations": {
-                  "type": "string",
-                  "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$)).*/$"
-                },
-                "quota": {
-                  "anyOf": [
-                    {
-                      "type": "integer",
-                      "minimum": 0
+                "readFrom": {
+                  "type": "object",
+                  "required": [
+                    "app",
+                    "binding"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Another app's SQL binding to read; it must list exports.",
+                  "properties": {
+                    "app": {
+                      "type": "string"
                     },
-                    {
+                    "binding": {
                       "type": "string",
-                      "pattern": "^[0-9]+(\\.[0-9]+)?\\s*([kKmMgGtT]i?)?[bB]?$"
+                      "pattern": "^[A-Z_][A-Z0-9_]{0,63}$"
                     }
-                  ]
+                  }
+                },
+                "reason": {
+                  "type": "string",
+                  "maxLength": 500
+                }
+              }
+            },
+            "else": {
+              "if": {
+                "properties": {
+                  "type": {
+                    "const": "sql"
+                  }
+                }
+              },
+              "then": {
+                "additionalProperties": false,
+                "properties": {
+                  "type": {},
+                  "migrations": {
+                    "type": "string",
+                    "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$)).*/$"
+                  },
+                  "quota": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+(\\.[0-9]+)?\\s*([kKmMgGtT]i?)?[bB]?$"
+                      }
+                    ]
+                  },
+                  "exports": {
+                    "type": "array",
+                    "uniqueItems": true,
+                    "description": "Tables and views other apps may read through readFrom.",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+                    }
+                  }
                 }
               }
             }
@@ -2127,7 +2240,7 @@ export declare function verifyJwtSignature(jwt: DecodedJwt, key: CryptoKey): Pro
               "uniqueItems": true,
               "items": {
                 "type": "string",
-                "pattern": "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw))$"
+                "pattern": "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw)|infra:sql:[a-z0-9][a-z0-9.-]*[a-z0-9]/[A-Z_][A-Z0-9_]{0,63}#r)$"
               }
             },
             "delegate": {
@@ -2135,7 +2248,7 @@ export declare function verifyJwtSignature(jwt: DecodedJwt, key: CryptoKey): Pro
               "uniqueItems": true,
               "items": {
                 "type": "string",
-                "pattern": "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw))$"
+                "pattern": "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw)|infra:sql:[a-z0-9][a-z0-9.-]*[a-z0-9]/[A-Z_][A-Z0-9_]{0,63}#r)$"
               }
             },
             "offline": {

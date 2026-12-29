@@ -55,7 +55,7 @@ A manifest **asks**; the host **decides**. Resources, scopes for other apps, off
 | `id`, `version` | the app id (the same as `graft.json`'s) and a semantic version; a deployment is identified by its package digest |
 | `compatibilityDate`, `compat` | runtime semantics, as for Cloudflare Workers; `compat: ["nodejs"]` for Node.js APIs |
 | `main` | the built entry in the package; default `worker/index.js`, written by `rootstock build` |
-| `resources` | bindings by name: `sql` (with `migrations`), `blob`, `kv`, `queue`; `kv`/`blob` with `shared` and `access` ask for a resource another app owns |
+| `resources` | bindings by name: `sql` (with `migrations`), `blob`, `kv`, `queue`; `kv`/`blob` with `shared` and `access` ask for a resource another app owns; `sql` with `exports` lets other apps read it, `sql` with `readFrom` reads another app's (section 4) |
 | `schedules` | five-field cron, with an IANA time zone |
 | `secrets`, `vars` | secrets the host sets (never in the package), plain strings |
 | `egress` | origins the worker may `fetch`; nothing else is reachable |
@@ -153,6 +153,31 @@ CREATE VIRTUAL TABLE notes_fts USING fts5(text, content = 'notes', content_rowid
 CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, text) VALUES (new.rowid, new.text); END;
 -- SELECT … FROM notes_fts WHERE notes_fts MATCH ?
 ```
+
+**Reading another app's database.** An app can read, never write, the SQL database of another app of the tenant. The app that owns the database lists what it offers in `exports`. Prefer views named `api_*`: they are the contract, and the owner can change its tables behind them.
+
+```json
+"resources": { "DB": { "type": "sql", "exports": ["api_orders"] } }
+```
+
+```sql
+-- in one of the owner's migrations
+CREATE VIEW api_orders AS SELECT id, customer_id, total, status FROM orders;
+```
+
+The reader names the app and its binding, and asks for the permission the host must grant:
+
+```json
+"resources": { "ORDERS": { "type": "sql", "readFrom": { "app": "com.acme.orders", "binding": "DB" }, "reason": "show a customer's orders" } },
+"auth": { "requests": { "app": ["infra:sql:com.acme.orders/DB#r"] } }
+```
+
+- Only reads run. A statement that starts as a write (`INSERT`, `UPDATE`, `DELETE`, `CREATE`, …) fails with `E_FORBIDDEN` before it runs; one that writes anyway (`WITH … INSERT`) fails with `E_FORBIDDEN` and is rolled back.
+- The binding is in `env` only while the grant has `infra:sql:<app>/<binding>` with `["r"]`. A call fails with `E_NO_DEPLOYMENT` while the owner has no active deployment (it is uninstalled, say), and with `E_FORBIDDEN` while its active manifest does not list `exports` for the binding.
+- `exports` says what is stable; it does not hide the rest. Read only what it lists.
+- The owner runs the migrations and holds the quota. The reader has neither. Its reads count in the owner's usage.
+- Each binding is its own database, so a query cannot join the reader's tables with the owner's. Read both and join them in the worker.
+- The reader sees the schema the owner has now. A deployment of the owner can change it under the reader. Views that keep their columns are what make that safe.
 
 The bindings follow Cloudflare's closely but are not identical, so code written for both should stay inside what they share. KV `list` answers `{ keys, list_complete, cursor? }`, as on Cloudflare. A blob's custom metadata is `meta` (R2: `customMetadata`) and its `uploaded` time is epoch milliseconds (R2: a `Date`).
 
@@ -259,6 +284,7 @@ it("keeps notes per user", async () => {
 - `principal` is merged over a signed-in `test-user` with every scope (`kind: "user-delegated"`); `"anonymous"` is nobody. `t.fetch` resolves after the response and every `ctx.waitUntil` promise.
 - `t.deliver(worker, binding)` runs the `queue` handler on the pending messages as the app. It returns `{ acked, retried }`, and retried messages stay pending. `t.scheduled(worker, name)` runs a schedule of the manifest.
 - `t.env` holds the bindings for direct checks (`t.env.DB.prepare(…)`), with the manifest's vars and the `secrets` you pass. A missing required secret fails with `E_SECRET_MISSING`. `env.RS.app(id)` and `env.RS.host()` call the `apps` and `host` stand-ins you pass; `env.RS.audit()` checks each entry as Rootstock does and keeps it in `t.audits`.
+- For a `readFrom` binding, `migrations` (by binding name) holds the SQL that builds the other app's database: its migrations, then rows. The binding is read-only after it, and a write fails with `E_FORBIDDEN`.
 - The SQL binding enforces what Rootstock does: one statement per `prepare`, no transaction statements (`E_SQL_TX_UNSUPPORTED`), and an atomic `batch`. Quotas, rate limits, egress and isolation are not modelled. `rootstock dev` and the conformance suite cover those.
 
 ## 8. From the front end

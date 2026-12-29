@@ -5,7 +5,7 @@
  */
 const quota = { anyOf: [{ type: "integer", minimum: 0 }, { type: "string", pattern: "^[0-9]+(\\.[0-9]+)?\\s*([kKmMgGtT]i?)?[bB]?$" }] } as const;
 const bindingName = "^[A-Z_][A-Z0-9_]{0,63}$";
-const permission = { type: "string", pattern: "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw))$" } as const;
+const permission = { type: "string", pattern: "^(app:[a-z0-9][a-z0-9.-]*[a-z0-9]:[A-Za-z0-9._-]+|host:[A-Za-z0-9._-]+|infra:(kv|blob):[a-z0-9][a-z0-9.-]*/[a-z0-9][a-z0-9._-]*#(r|rw)|infra:sql:[a-z0-9][a-z0-9.-]*[a-z0-9]/[A-Z_][A-Z0-9_]{0,63}#r)$" } as const;
 const absPathPrefix = { type: "string", pattern: "^/", maxLength: 512 } as const;
 
 export const MANIFEST_SCHEMA_URL = "https://cdn.jsdelivr.net/npm/@graftweb/rootstock-protocol@0/schema/rootstock.v1.json";
@@ -42,8 +42,38 @@ export const manifestSchema = {
         properties: { type: { enum: ["sql", "blob", "kv", "queue"] } },
         allOf: [
           {
-            if: { properties: { type: { const: "sql" } } },
-            then: { additionalProperties: false, properties: { type: {}, migrations: { type: "string", pattern: "^(?!/)(?!.*(^|/)\\.\\.?(/|$)).*/$" }, quota } },
+            if: { properties: { type: { const: "sql" } }, required: ["readFrom"] },
+            then: {
+              additionalProperties: false,
+              properties: {
+                type: {},
+                readFrom: {
+                  type: "object",
+                  required: ["app", "binding"],
+                  additionalProperties: false,
+                  description: "Another app's SQL binding to read; it must list exports.",
+                  properties: { app: { type: "string" }, binding: { type: "string", pattern: bindingName } },
+                },
+                reason: { type: "string", maxLength: 500 },
+              },
+            },
+            else: {
+              if: { properties: { type: { const: "sql" } } },
+              then: {
+                additionalProperties: false,
+                properties: {
+                  type: {},
+                  migrations: { type: "string", pattern: "^(?!/)(?!.*(^|/)\\.\\.?(/|$)).*/$" },
+                  quota,
+                  exports: {
+                    type: "array",
+                    uniqueItems: true,
+                    description: "Tables and views other apps may read through readFrom.",
+                    items: { type: "string", pattern: "^[A-Za-z_][A-Za-z0-9_]{0,127}$" },
+                  },
+                },
+              },
+            },
           },
           {
             if: { properties: { type: { const: "queue" } } },

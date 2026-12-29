@@ -781,6 +781,8 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     };
     if (p.manifest.auth?.public?.length) out.public = p.manifest.auth.public;
     if (p.manifest.provenance) out.provenance = p.manifest.provenance;
+    const exports = Object.entries(p.manifest.resources ?? {}).flatMap(([b, r]) => (r.type === "sql" && r.exports?.length ? [[b, r.exports] as const] : []));
+    if (exports.length > 0) out.exports = Object.fromEntries(exports);
     const files = await filesOf(tenantId, p.deployment.digest, Object.values(API_FILES));
     const text = (path: string) => (files[path] ? new TextDecoder().decode(files[path]) : undefined);
     const openapi = text(API_FILES.openapi);
@@ -1153,7 +1155,7 @@ function checkOwner(manifest: RootstockManifest, appId: string, allowDraft = fal
 }
 
 function sqlBindings(manifest: RootstockManifest): [binding: string, dir: string][] {
-  return Object.entries(manifest.resources ?? {}).flatMap(([name, r]) => (r.type === "sql" ? [[name, r.migrations ?? DEFAULT_MIGRATIONS] as [string, string]] : []));
+  return Object.entries(manifest.resources ?? {}).flatMap(([name, r]) => (r.type === "sql" && r.readFrom === undefined ? [[name, r.migrations ?? DEFAULT_MIGRATIONS] as [string, string]] : []));
 }
 
 async function migrationsOf(read: (prefixes: string[]) => Promise<Record<string, Uint8Array>>, pkg: StoredPackage) {

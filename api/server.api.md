@@ -331,12 +331,12 @@ export declare class SqlBinding extends Binding {
 
 export declare class SqlObject extends DurableObject<PlatformEnv> {
     constructor(ctx: DurableObjectState, env: PlatformEnv);
-    query(query: SqlQuery, quota: number | null): Promise<Result<unknown>>;
+    query(query: SqlQuery, quota: number | null, readOnly?: boolean): Promise<Result<unknown>>;
     batch(queries: {
         sql: string;
         params?: SqlValue[];
-    }[], quota: number | null, expect?: unknown, budget?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>>;
-    exec(text: string, quota: number | null): Promise<Result<{
+    }[], quota: number | null, expect?: unknown, budget?: unknown, readOnly?: boolean): Promise<Result<SqlResult<Record<string, SqlValue>>[]>>;
+    exec(text: string, quota: number | null, readOnly?: boolean): Promise<Result<{
         count: number;
         durationMs: number;
     }>>;

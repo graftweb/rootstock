@@ -82,6 +82,10 @@ export default {
       return attempt(() => env.DB.prepare("INSERT INTO items (id, name) VALUES (?, ?) RETURNING id, name").bind(id, name).first());
     }
     if (path === "/sql/items" && method === "GET") return attempt(async () => (await env.DB.prepare("SELECT id, name FROM items ORDER BY id").all()).results);
+    if (path === "/sql/query" && method === "POST") {
+      const { sql } = (await request.json()) as { sql: string };
+      return attempt(async () => (await env.DB.prepare(sql).all()).results);
+    }
     if (path === "/sql/batch-atomic") {
       const outcome = await attempt(() =>
         env.DB.batch([env.DB.prepare("INSERT INTO items (id, name) VALUES ('batch-1', 'a')"), env.DB.prepare("INSERT INTO items (id, name) VALUES ('batch-1', 'duplicate')")]),

@@ -349,6 +349,42 @@ describe("shared resources", () => {
   }, 60_000);
 });
 
+describe("reading another app's SQL database", () => {
+  const OWNER = "conformance.owner";
+  const READER = "conformance.reader";
+  const RESOURCE = "infra:sql:" + OWNER + "/DB";
+  const owner = (exports?: string[]) => ({ id: OWNER, manifest: { resources: { DB: { type: "sql", migrations: "migrations/", ...(exports ? { exports } : {}) } }, schedules: [] } });
+  const items = () => outcome<{ id: string }[]>(t.call(READER, "/sql/items"));
+
+  it("reads an exported database with a grant, never writes it, and stops when the owner does", async () => {
+    await t.deploy("main", owner(["items"]));
+    await t.grantAll(OWNER);
+    await value(t.call(OWNER, "/sql/items", { method: "POST", body: JSON.stringify({ id: "o-1", name: "owned" }) }));
+    await t.deploy("main", { id: READER, manifest: { resources: { DB: { type: "sql", readFrom: { app: OWNER, binding: "DB" } } }, schedules: [] } });
+    await t.grantAll(READER);
+    expect((await t.admin.listResources(READER)).items).toEqual([expect.objectContaining({ binding: "DB", readFrom: RESOURCE, access: "r", granted: false })]);
+    expect((await t.admin.listResources(OWNER)).items).toEqual([expect.objectContaining({ binding: "DB", exports: ["items"] })]);
+    expect((await t.admin.describe(OWNER)).exports).toEqual({ DB: ["items"] });
+    await expect(t.admin.putResources(READER, [{ binding: "DB", granted: true, quota: 1024 }])).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
+
+    await t.grantAll(READER, { app: [{ resource: RESOURCE, access: ["r"] }] });
+    expect(await eventually(items, (o) => o.ok)).toEqual({ ok: true, value: [{ id: "o-1", name: "owned" }] });
+    expect(await outcome(t.call(READER, "/sql/items", { method: "POST", body: JSON.stringify({ id: "r-1", name: "x" }) }))).toMatchObject({ ok: false, code: "E_FORBIDDEN" });
+    expect(await value(t.call(READER, "/sql/query", { method: "POST", body: JSON.stringify({ sql: "SELECT replace(name, 'o', '0') AS n FROM items" }) }))).toEqual([{ n: "0wned" }]);
+    const sneaky = "WITH x(id) AS (SELECT 'r-2') INSERT INTO items (id, name) SELECT id, 'x' FROM x RETURNING id";
+    expect(await outcome(t.call(READER, "/sql/query", { method: "POST", body: JSON.stringify({ sql: sneaky }) }))).toMatchObject({ ok: false, code: "E_FORBIDDEN" });
+    expect(await (await t.call(READER, "/sql/batch-atomic")).json()).toMatchObject({ outcome: { ok: false, code: "E_FORBIDDEN" }, left: 0 });
+    expect(await value(t.call(OWNER, "/sql/items"))).toEqual([{ id: "o-1", name: "owned" }]);
+
+    await t.deploy("main", owner());
+    expect(await eventually(items, (o) => !o.ok)).toMatchObject({ ok: false, code: "E_FORBIDDEN" });
+    await t.deploy("main", owner(["items"]));
+    expect(await eventually(items, (o) => o.ok)).toMatchObject({ ok: true });
+    await t.admin.uninstall(OWNER);
+    expect(await eventually(items, (o) => !o.ok)).toMatchObject({ ok: false, code: "E_NO_DEPLOYMENT" });
+  }, 120_000);
+});
+
 describe("blob", () => {
   it("puts, gets, ranges, heads, lists and deletes", async () => {
     const meta = await value<{ key: string; size: number; etag: string }>(t.call(MAIN, "/blob/docs%2Fa.txt", { method: "PUT", body: "0123456789", headers: { "content-type": "text/plain" } }));

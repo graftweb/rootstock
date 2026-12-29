@@ -40,7 +40,26 @@ export interface Provenance {
 }
 
 export type ResourceRequest =
-  | { type: "sql"; migrations?: string; quota?: string | number }
+  | {
+      type: "sql";
+      migrations?: string;
+      quota?: string | number;
+      /**
+       * Tables and views other apps may read through readFrom: the app's contract with them, shown in its description.
+       * Without it, no other app can read the database.
+       */
+      exports?: string[];
+      readFrom?: undefined;
+    }
+  | {
+      type: "sql";
+      /** Read another app's SQL database, which must list exports; needs "infra:sql:<app>/<binding>#r" in the grant. */
+      readFrom: { app: string; binding: string };
+      reason?: string;
+      migrations?: undefined;
+      quota?: undefined;
+      exports?: undefined;
+    }
   | { type: "blob"; quota?: string | number }
   | { type: "kv"; quota?: string | number; shared?: undefined }
   | { type: "kv" | "blob"; shared: string; access: "r" | "rw"; reason?: string }

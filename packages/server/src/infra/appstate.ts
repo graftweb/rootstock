@@ -35,8 +35,16 @@ export interface Identity {
 }
 
 export interface ActiveConfig {
-  /** quota: bytes the manifest asked for. */
-  resources: { binding: string; type: "sql" | "kv" | "blob" | "queue"; shared?: string; access?: "r" | "rw"; quota?: number }[];
+  /** quota: bytes the manifest asked for; readFrom: "<app>/<binding>" of another app's SQL database; exports: what other apps may read. */
+  resources: {
+    binding: string;
+    type: "sql" | "kv" | "blob" | "queue";
+    shared?: string;
+    access?: "r" | "rw";
+    quota?: number;
+    readFrom?: { appId: string; binding: string };
+    exports?: string[];
+  }[];
   /** Stored by earlier versions with maxRetries and deadLetter only: read through queueSettings(). */
   queues: ({ binding: string } & QueueSettings)[];
   schedules: { name: string; cron: string; timezone: string }[];

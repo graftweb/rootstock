@@ -941,7 +941,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     for (const row of this.sql.exec<Row>("SELECT DISTINCT p.manifest FROM deployments d JOIN packages p ON p.digest = d.digest WHERE d.app_id = ?", appId)) {
       const manifest = JSON.parse(row.manifest as string) as RootstockManifest;
       for (const [binding, r] of Object.entries(manifest.resources ?? {})) {
-        if ("shared" in r && r.shared !== undefined) continue;
+        if (("shared" in r && r.shared !== undefined) || (r.type === "sql" && r.readFrom !== undefined)) continue;
         seen.set(r.type + ":" + binding, { type: r.type, binding });
       }
     }

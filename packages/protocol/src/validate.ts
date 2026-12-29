@@ -114,7 +114,19 @@ export function validateManifest(value: unknown): ValidateResult {
       bindings.set(key, "/vars");
     }
     if (bindings.has("RS")) err(bindings.get("RS")! + "/RS", "RS is reserved for the platform binding");
-    const sqlDirs = Object.entries(isObject(m.resources) ? m.resources : {}).filter(([, r]) => isObject(r) && r.type === "sql");
+    const sqlDirs = Object.entries(isObject(m.resources) ? m.resources : {}).filter(([, r]) => isObject(r) && r.type === "sql" && !("readFrom" in r));
+    const asked = isObject(m.auth) && isObject(m.auth.requests) && Array.isArray(m.auth.requests.app) ? m.auth.requests.app : [];
+    for (const [name, r] of Object.entries(isObject(m.resources) ? m.resources : {})) {
+      if (!isObject(r) || r.type !== "sql") continue;
+      if (Array.isArray(r.exports) && r.exports.length === 0) err(ptr("/resources", name) + "/exports", "lists no table or view; leave it out to export nothing");
+      const from = r.readFrom;
+      if (!isObject(from) || typeof from.app !== "string") continue;
+      if (!isAppId(from.app)) err(ptr("/resources", name) + "/readFrom/app", "is not a valid app id");
+      else if (from.app === m.id) err(ptr("/resources", name) + "/readFrom/app", "is this app; use its own binding");
+      else if (typeof from.binding === "string" && !asked.includes("infra:sql:" + from.app + "/" + from.binding + "#r")) {
+        warn(ptr("/resources", name) + "/readFrom", "auth.requests.app should ask for infra:sql:" + from.app + "/" + from.binding + "#r, which the host must grant");
+      }
+    }
     if (sqlDirs.length > 1) {
       const dirs = new Set(sqlDirs.map(([, r]) => (r as { migrations?: string }).migrations ?? "migrations/"));
       if (dirs.size < sqlDirs.length) err("/resources", "each sql resource needs its own migrations directory");

@@ -48,7 +48,7 @@ export function exportApp(
   resources: ActiveConfig["resources"],
   secrets: string[],
 ): ReadableStream<Uint8Array> {
-  const own = resources.filter((r) => !r.shared);
+  const own = resources.filter((r) => !r.shared && !r.readFrom);
   const sql = (binding: string) => ownSql(env, tenantId, appId, binding);
   /** The shards of a namespace, once the base has moved its old rows to them. */
   const shards = async (type: "kv" | "blob", binding: string) => {
