@@ -11,8 +11,8 @@
     "test:online": "playwright test -c playwright.online.config.ts"
   },
   "dependencies": {
-    "@graftweb/app": "^0.3.0",
-    "@graftweb/host": "^0.3.0",
+    "@graftweb/app": "^0.4.0",
+    "@graftweb/host": "^0.4.0",
     "@graftweb/pack": "^0.3.0",
     "@graftweb/protocol": "^0.3.0",
     "@graftweb/runtime": "^0.3.0",
