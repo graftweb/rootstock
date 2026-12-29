@@ -463,6 +463,18 @@ describe("revocation", () => {
     // The admin call's own round trip counts: allow it and one poll on top of the window.
     expect(Date.now() - revoked).toBeLessThan(windowMs + 3000);
   });
+
+  it("voids only the tokens of the apps named", async () => {
+    const main = (await t.tokens.exchange({ app: MAIN, userId: "frank" })).access_token;
+    const peer = (await t.tokens.exchange({ app: PEER, userId: "frank" })).access_token;
+    const call = (app: string, token: string) => fetch(appUrl(target.url, t.tenantId, app, "/whoami"), { headers: { authorization: "Bearer " + token } });
+    // Revocation compares against the token's iat, in seconds.
+    await new Promise((r) => setTimeout(r, 1100));
+    await t.admin.revokeUser("frank", undefined, [MAIN]);
+    const res = await eventually(() => call(MAIN, main), (r) => r.status !== 200, windowMs + 5000);
+    expect(res.status).toBe(401);
+    expect((await call(PEER, peer)).status).toBe(200);
+  });
 });
 
 // App origins (ROOTSTOCK_APP_ORIGIN): the workerd target always serves them; a remote one when

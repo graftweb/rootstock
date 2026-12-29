@@ -35,6 +35,8 @@ export interface TenantContext {
   consents: Record<string, StoredConsent>;
   /** Epoch milliseconds; tokens and consents of the user from before it are void. */
   revokedBefore?: number;
+  /** Per app asked for, epoch milliseconds: the user's tokens through or for that app, and its offline consent, from before it are void. */
+  appRevokedBefore: Record<string, number>;
   hostScopes: HostScopes;
   /** The named ceilings asked for that exist: name → entries. */
   ceilings: Record<string, string[]>;
@@ -47,6 +49,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS grants (app_id TEXT PRIMARY KEY, v TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS consents (user_id TEXT NOT NULL, app_id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (user_id, app_id))",
   "CREATE TABLE IF NOT EXISTS revocations (user_id TEXT PRIMARY KEY, before INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS app_revocations (user_id TEXT NOT NULL, app_id TEXT NOT NULL, before INTEGER NOT NULL, PRIMARY KEY (user_id, app_id))",
   "CREATE TABLE IF NOT EXISTS jti (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS jti_exp ON jti (exp)",
   "CREATE TABLE IF NOT EXISTS issuers (issuer TEXT PRIMARY KEY, tenant_id TEXT NOT NULL)",
@@ -115,7 +118,7 @@ export class AuthState {
   /** Remove everything of the tenant. Resolves to its issuer, if it was registered. */
   deleteTenant(): { issuer?: string } {
     const prev = this.getJson<Omit<Tenant, "policy">>("tenant");
-    for (const t of ["kv", "grants", "consents", "revocations", "jti", "ceilings"]) this.run(`DELETE FROM ${t}`);
+    for (const t of ["kv", "grants", "consents", "revocations", "app_revocations", "jti", "ceilings"]) this.run(`DELETE FROM ${t}`);
     return prev ? { issuer: prev.issuer } : {};
   }
 
@@ -142,12 +145,15 @@ export class AuthState {
   context(userId: string | undefined, appIds: string[], ceilingNames: string[] = []): TenantContext {
     const grants: Record<string, AppGrant> = {};
     const consents: Record<string, StoredConsent> = {};
+    const appRevokedBefore: Record<string, number> = {};
     for (const appId of new Set(appIds)) {
       const g = this.getGrant(appId);
       if (g) grants[appId] = g;
       if (userId !== undefined) {
         const c = this.getConsent(userId, appId);
         if (c) consents[appId] = c;
+        const r = this.getAppRevokedBefore(userId, appId);
+        if (r !== undefined) appRevokedBefore[appId] = r;
       }
     }
     const revokedBefore = userId !== undefined ? this.getRevokedBefore(userId) : undefined;
@@ -162,6 +168,7 @@ export class AuthState {
       grants,
       consents,
       ...(revokedBefore !== undefined ? { revokedBefore } : {}),
+      appRevokedBefore,
       hostScopes: this.getHostScopes(),
       ceilings,
     };
@@ -256,6 +263,7 @@ export class AuthState {
   forgetApp(appId: string): void {
     this.run("DELETE FROM grants WHERE app_id = ?", appId);
     this.run("DELETE FROM consents WHERE app_id = ?", appId);
+    this.run("DELETE FROM app_revocations WHERE app_id = ?", appId);
   }
 
   // ---- revocation and replay ----
@@ -265,8 +273,20 @@ export class AuthState {
     return typeof v === "number" ? v : undefined;
   }
 
-  revokeUser(userId: string, before: number): void {
-    this.run("INSERT INTO revocations (user_id, before) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET before = excluded.before", userId, before);
+  /** Void the user's tokens and offline consents from before `before`: all of them, or only those of `apps`. */
+  revokeUser(userId: string, before: number, apps?: string[]): void {
+    if (!apps) {
+      this.run("INSERT INTO revocations (user_id, before) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET before = excluded.before", userId, before);
+      return;
+    }
+    for (const appId of new Set(apps)) {
+      this.run("INSERT INTO app_revocations (user_id, app_id, before) VALUES (?, ?, ?) ON CONFLICT (user_id, app_id) DO UPDATE SET before = excluded.before", userId, appId, before);
+    }
+  }
+
+  getAppRevokedBefore(userId: string, appId: string): number | undefined {
+    const v = this.rows("SELECT before FROM app_revocations WHERE user_id = ? AND app_id = ?", userId, appId)[0]?.before;
+    return typeof v === "number" ? v : undefined;
   }
 
   /** Record a jti until `exp` (epoch ms). False when it was already used. */

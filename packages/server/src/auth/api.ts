@@ -9,6 +9,8 @@ import { CEILING_NAME, SCOPE_NAME, authRequests, parseNamedCeiling } from "./sco
 import type { StoredConsent } from "./store.js";
 
 const SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app", "host", "anonymous"];
+/** Most apps one revocation names. */
+const MAX_REVOKE_APPS = 100;
 
 function invalid(message: string, detail?: Record<string, unknown>): RootstockError {
   return new RootstockError("E_REQUEST_INVALID", message, detail);
@@ -348,6 +350,7 @@ function revokeRoute(rawUserId: string): Handler {
     const userId = userIdOf(rawUserId);
     const text = await request.text();
     let before = auth.now();
+    let apps: string[] | undefined;
     if (text.trim() !== "") {
       let body: unknown;
       try {
@@ -360,9 +363,15 @@ function revokeRoute(rawUserId: string): Handler {
         if (typeof body.before !== "number" || !Number.isFinite(body.before)) throw invalid("before must be epoch milliseconds");
         before = body.before;
       }
+      if (body.apps !== undefined) {
+        if (!Array.isArray(body.apps) || body.apps.length === 0 || body.apps.length > MAX_REVOKE_APPS || !body.apps.every((a) => typeof a === "string" && isAppId(a))) {
+          throw invalid(`apps must be a list of 1 to ${MAX_REVOKE_APPS} app ids`);
+        }
+        apps = [...new Set(body.apps as string[])];
+      }
     }
-    await auth.backend.tenant(tenantId).revokeUser(userId, before);
-    return json({ userId, before });
+    await auth.backend.tenant(tenantId).revokeUser(userId, before, apps);
+    return json({ userId, before, ...(apps ? { apps } : {}) });
   };
 }
 

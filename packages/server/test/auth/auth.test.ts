@@ -633,6 +633,51 @@ describe("named ceilings", () => {
   });
 });
 
+describe("revocation per app", () => {
+  const mail = { appId: "com.acme.mail", manifest: manifests["com.acme.mail"]! };
+  const crm = { tenantId: "acme", appId: "com.acme.crm" };
+
+  it("voids the user's tokens through or for the apps named, and leaves the others", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    const own = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.crm");
+    const viaCrm = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail");
+    const mailOwn = await s.token({ sub: "u1", azp: "com.acme.mail", via: "graft" }, "com.acme.mail");
+    const other = await s.token({ sub: "u2", azp: "com.acme.crm", via: "graft" }, "com.acme.crm");
+    s.clock.advance(1000);
+    const res = await s.admin("POST", "/v1/users/u1/revoke", { apps: ["com.acme.crm"] });
+    expect(await res.json()).toEqual({ userId: "u1", before: s.clock.now(), apps: ["com.acme.crm"] });
+    expect(await errorCode(s.authenticate(own, "com.acme.crm"))).toBe("E_TOKEN_INVALID");
+    expect(await errorCode(s.authenticate(viaCrm, "com.acme.mail"))).toBe("E_TOKEN_INVALID");
+    expect((await s.authenticate(mailOwn, "com.acme.mail")).userId).toBe("u1");
+    expect((await s.authenticate(other, "com.acme.crm")).userId).toBe("u2");
+    // An assertion signed before the revocation is refused for those apps too; a new one is not.
+    expect(((await (await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft", iat: Math.floor(s.clock.now() / 1000) - 5 }, "com.acme.crm")).json()) as { error: { code: string } }).error.code).toBe("E_ASSERTION_INVALID");
+    s.clock.advance(1000);
+    expect((await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.crm"), "com.acme.crm")).userId).toBe("u1");
+  });
+
+  it("voids the offline consent of the apps named only", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["*"] }], offline: true });
+    const cron = s.auth.appPrincipal("acme", "com.acme.crm", "r1");
+    expect((await s.auth.delegate(cron, crm, mail, { userId: "u2" })).scopes).toEqual(["send", "outbox.read"]);
+    s.clock.advance(1000);
+    await s.admin("POST", "/v1/users/u2/revoke", { apps: ["com.acme.mail"] });
+    expect((await s.auth.delegate(cron, crm, mail, { userId: "u2" })).scopes).toEqual(["send", "outbox.read"]);
+    await s.admin("POST", "/v1/users/u2/revoke", { apps: ["com.acme.crm"] });
+    expect(await errorCode(s.auth.delegate(cron, crm, mail, { userId: "u2" }))).toBe("E_CONSENT_REQUIRED");
+  });
+
+  it("checks the list of apps", async () => {
+    const s = await setup();
+    for (const apps of [[], "com.acme.crm", ["not an app"], Array.from({ length: 101 }, (_, i) => "com.acme.a" + i)]) {
+      expect((await s.admin("POST", "/v1/users/u1/revoke", { apps })).status).toBe(400);
+    }
+  });
+});
+
 describe("signing keys", () => {
   it("rotate after 30 days and keep the previous key published", async () => {
     const s = await setup();

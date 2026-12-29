@@ -61,7 +61,7 @@ const APP_RULES: Rule[] = [
 const RULES: Rule[] = [
   ["PUT", /^\/users\/([^/]+)\/consents\/([^/]+)$/, "consent.put"],
   ["DELETE", /^\/users\/([^/]+)\/consents\/([^/]+)$/, "consent.delete"],
-  ["POST", /^\/users\/([^/]+)\/revoke$/, "user.revoke", pick("before")],
+  ["POST", /^\/users\/([^/]+)\/revoke$/, "user.revoke", pick("before", "apps")],
   ["POST", /^\/users\/([^/]+)\/purge$/, "user.purge"],
   ["PUT", /^\/host-scopes$/, "host-scopes.put"],
   ["PUT", /^\/policy$/, "policy.put"],
