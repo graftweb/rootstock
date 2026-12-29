@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { RootstockError, batchExpectations, checkExpectation, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
+import { RootstockError, batchExpectations, checkBudget, checkExpectation, sqlBudget, type SqlBudget, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { bookmark, restore } from "./pitr.js";
 import { capture, type Result } from "./result.js";
@@ -17,6 +17,8 @@ export interface SqlQuery {
   mode: "all" | "first" | "run" | "raw";
   column?: string;
   columnNames?: boolean;
+  /** SqlDatabase.withBudget's, when the app gave one. */
+  budget?: SqlBudget;
 }
 
 export interface Migration {
@@ -82,22 +84,24 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   query(query: SqlQuery, quota: number | null): Promise<Result<unknown>> {
     return capture(() => {
       const statement = checkSingle(query.sql);
-      const result = this.withinQuota([statement], quota, () => this.run(query.sql, query.params ?? [], statement));
+      const budget = sqlBudget(query.budget);
+      const result = this.atomic([statement], quota, budget, () => this.run(query.sql, query.params ?? [], statement, budget));
       return shape(query, result);
     });
   }
 
-  batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null, expect?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
+  batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null, expect?: unknown, budget?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
     return capture(() => {
       const statements = queries.map((q) => checkSingle(q.sql));
       const expectations = batchExpectations(expect, queries.length);
+      const limit = sqlBudget(budget);
       let index = 0;
       try {
         return this.ctx.storage.transactionSync(() => {
           const before = this.sql.databaseSize;
           const results = queries.map((q, i) => {
             index = i;
-            const { results, meta } = this.run(q.sql, q.params ?? [], statements[i]!);
+            const { results, meta } = this.run(q.sql, q.params ?? [], statements[i]!, limit);
             // Thrown inside the transaction: an expectation not met rolls the whole batch back.
             checkExpectation(expectations, i, { changes: meta.changes, rows: results.length });
             return { results, meta, success: true };
@@ -121,7 +125,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
       const started = Date.now();
       const sql = executable(text);
       if (sql) {
-        this.withinQuota(statements, quota, () => {
+        this.atomic(statements, quota, undefined, () => {
           try {
             const cursor = this.sql.exec(sql);
             cursor.toArray();
@@ -260,10 +264,11 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   /**
    * The quota is a hard limit: writes run in a transaction that is rolled back when it leaves the
    * database larger than before and over its quota. Writes that do not grow it (a DELETE, an
-   * UPDATE in place) succeed even over the quota, so that an app can free space.
+   * UPDATE in place) succeed even over the quota, so that an app can free space. Writes with a
+   * budget run in one too, so that a statement stopped for its budget leaves nothing behind.
    */
-  private withinQuota<T>(statements: Statement[], quota: number | null, fn: () => T): T {
-    if (quota === null || !statements.some((s) => s.writes)) return fn();
+  private atomic<T>(statements: Statement[], quota: number | null, budget: SqlBudget | undefined, fn: () => T): T {
+    if ((quota === null && budget === undefined) || !statements.some((s) => s.writes)) return fn();
     return this.ctx.storage.transactionSync(() => {
       const before = this.sql.databaseSize;
       const result = fn();
@@ -279,13 +284,18 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     }
   }
 
-  private run(sql: string, params: SqlValue[], statement: Statement): SqlResult<Record<string, SqlValue>> & { columns: string[]; rows: SqlValue[][] } {
+  private run(sql: string, params: SqlValue[], statement: Statement, budget?: SqlBudget): SqlResult<Record<string, SqlValue>> & { columns: string[]; rows: SqlValue[][] } {
     const started = Date.now();
     let cursor: SqlStorageCursor<Record<string, SqlStorageValue>>;
-    let rows: SqlValue[][];
+    const rows: SqlValue[][] = [];
     try {
       cursor = this.sql.exec(sql, ...params.map(param));
-      rows = Array.from(cursor.raw()) as SqlValue[][];
+      // Rows come one SQLite step at a time, so a budget stops a statement as it returns rows.
+      for (const row of cursor.raw()) {
+        rows.push(row as SqlValue[]);
+        checkBudget(budget, cursor.rowsRead);
+      }
+      checkBudget(budget, cursor.rowsRead);
     } catch (error) {
       throw sqlError(error);
     }

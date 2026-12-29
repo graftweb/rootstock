@@ -533,6 +533,10 @@ export declare const ERRORS: {
         readonly status: 400;
         readonly hint: "The SQL statement failed; detail.cause has SQLite's message.";
     };
+    readonly E_SQL_BUDGET_EXCEEDED: {
+        readonly status: 400;
+        readonly hint: "The statement read more rows than the budget given with db.withBudget({ rowsRead }); its writes were rolled back. Add an index, narrow the query, or page through the rows.";
+    };
     readonly E_QUOTA_EXCEEDED: {
         readonly status: 507;
         readonly hint: "The resource is over its quota; delete data or ask the host for a larger quota.";
@@ -1053,6 +1057,10 @@ export interface SqlBatchOptions {
     expect?: SqlExpectation[];
 }
 
+export interface SqlBudget {
+    rowsRead: number;
+}
+
 export interface SqlDatabase {
     prepare(sql: string): SqlStatement;
     batch<T = Record<string, SqlValue>>(statements: SqlStatement[], options?: SqlBatchOptions): Promise<SqlResult<T>[]>;
@@ -1060,6 +1068,7 @@ export interface SqlDatabase {
         count: number;
         durationMs: number;
     }>;
+    withBudget(budget: SqlBudget): SqlDatabase;
 }
 
 export interface SqlExpectation {
@@ -1288,6 +1297,8 @@ export declare function base64urlDecode(text: string): Uint8Array<ArrayBuffer>;
 export declare function base64urlEncode(bytes: Uint8Array): string;
 
 export declare function batchExpectations(expect: unknown, count: number): SqlExpectation[];
+
+export declare function checkBudget(budget: SqlBudget | undefined, rowsRead: number): void;
 
 export declare function checkExpectation(expect: readonly SqlExpectation[], index: number, outcome: {
     changes: number;
@@ -1753,6 +1764,8 @@ export declare function sourceDigestOfHashes(files: Iterable<readonly [
     path: string,
     sha256: string
 ]>): Promise<string | undefined>;
+
+export declare function sqlBudget(budget: unknown): SqlBudget | undefined;
 
 export declare function tenantOriginKey(tenantId: string): Promise<string>;
 

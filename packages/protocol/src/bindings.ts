@@ -19,6 +19,20 @@ export interface SqlDatabase {
   batch<T = Record<string, SqlValue>>(statements: SqlStatement[], options?: SqlBatchOptions): Promise<SqlResult<T>[]>;
   /** Several statements without parameters, for maintenance. Not atomic. */
   exec(sql: string): Promise<{ count: number; durationMs: number }>;
+  /**
+   * The same database, where a statement that reads more rows than the budget fails with
+   * E_SQL_BUDGET_EXCEEDED and its writes are rolled back (in a batch, the whole batch's). A
+   * statement is checked as it returns rows and once more when it is done, so one that returns
+   * nothing until the end (an aggregate, a sort, a write) is stopped only then. exec() takes no
+   * budget. E_REQUEST_INVALID unless rowsRead is a positive integer.
+   */
+  withBudget(budget: SqlBudget): SqlDatabase;
+}
+
+/** What one statement may do. */
+export interface SqlBudget {
+  /** Rows it may read (meta.rowsRead), a positive integer. */
+  rowsRead: number;
 }
 
 export interface SqlStatement {

@@ -54,36 +54,42 @@ function sqlValue(value) {
 }
 
 class SqlStatement {
-  constructor(stub, sql, params) {
+  constructor(stub, sql, params, budget) {
     this.stub = stub;
     this.sql = sql;
     this.params = params;
+    this.budget = budget;
   }
   bind(...values) {
-    return new SqlStatement(this.stub, this.sql, values.map(sqlValue));
+    return new SqlStatement(this.stub, this.sql, values.map(sqlValue), this.budget);
+  }
+  query(fields) {
+    // budget only when the app gave one, so a binding of another version sees what it knows.
+    return this.stub.query(Object.assign({ sql: this.sql, params: this.params }, fields, this.budget === undefined ? {} : { budget: this.budget }));
   }
   async all() {
-    return unwrap(await this.stub.query({ sql: this.sql, params: this.params, mode: "all" }));
+    return unwrap(await this.query({ mode: "all" }));
   }
   async first(column) {
-    return unwrap(await this.stub.query({ sql: this.sql, params: this.params, mode: "first", column }));
+    return unwrap(await this.query({ mode: "first", column }));
   }
   async run() {
-    return unwrap(await this.stub.query({ sql: this.sql, params: this.params, mode: "run" }));
+    return unwrap(await this.query({ mode: "run" }));
   }
   async raw(options) {
     const columnNames = Boolean(options && options.columnNames);
-    return unwrap(await this.stub.query({ sql: this.sql, params: this.params, mode: "raw", columnNames }));
+    return unwrap(await this.query({ mode: "raw", columnNames }));
   }
 }
 
 class SqlDatabase {
-  constructor(stub) {
+  constructor(stub, budget) {
     this.stub = stub;
+    this.budget = budget;
   }
   prepare(sql) {
     if (typeof sql !== "string") throw invalid("prepare() takes a SQL string");
-    return new SqlStatement(this.stub, sql, []);
+    return new SqlStatement(this.stub, sql, [], this.budget);
   }
   async batch(statements, options) {
     const list = Array.from(statements, (s) => {
@@ -91,10 +97,16 @@ class SqlDatabase {
       return { sql: s.sql, params: s.params };
     });
     const expect = options && options.expect;
+    if (this.budget !== undefined) return unwrap(await this.stub.batch(list, expect, this.budget));
     return unwrap(await (expect === undefined ? this.stub.batch(list) : this.stub.batch(list, expect)));
   }
   async exec(sql) {
     return unwrap(await this.stub.exec(sql));
+  }
+  withBudget(budget) {
+    const valid = budget !== null && typeof budget === "object" && Object.keys(budget).every((k) => k === "rowsRead") && Number.isSafeInteger(budget.rowsRead) && budget.rowsRead > 0;
+    if (!valid) throw invalid("a SQL budget is { rowsRead }, a positive integer");
+    return new SqlDatabase(this.stub, { rowsRead: budget.rowsRead });
   }
 }
 

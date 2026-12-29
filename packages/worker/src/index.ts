@@ -38,6 +38,7 @@ export type {
   RootstockPlatform,
   ScheduledEvent,
   SqlBatchOptions,
+  SqlBudget,
   SqlDatabase,
   SqlExpectation,
   SqlRange,

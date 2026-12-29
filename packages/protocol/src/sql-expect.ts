@@ -1,8 +1,9 @@
 /*
- * Batch expectations (SqlBatchOptions.expect): checked by the platform's SQL object and by
- * @graftweb/rootstock/testing alike, so that a batch rolls back for the same reasons in both.
+ * Batch expectations (SqlBatchOptions.expect) and statement budgets (SqlDatabase.withBudget):
+ * checked by the platform's SQL object and by @graftweb/rootstock/testing alike, so that a
+ * statement or a batch fails for the same reasons in both.
  */
-import type { SqlExpectation, SqlRange } from "./bindings.js";
+import type { SqlBudget, SqlExpectation, SqlRange } from "./bindings.js";
 import { RootstockError } from "./errors.js";
 
 function validRange(v: unknown): v is number | SqlRange {
@@ -53,4 +54,23 @@ export function checkExpectation(expect: readonly SqlExpectation[], index: numbe
       failedExpectation,
     });
   }
+}
+
+/** A statement budget, checked; undefined for none, E_REQUEST_INVALID when it is not one. */
+export function sqlBudget(budget: unknown): SqlBudget | undefined {
+  if (budget === undefined) return undefined;
+  const b = budget as Record<string, unknown> | null;
+  const valid =
+    b !== null && typeof b === "object" && !Array.isArray(b) && Object.keys(b).every((k) => k === "rowsRead") && typeof b.rowsRead === "number" && Number.isSafeInteger(b.rowsRead) && b.rowsRead > 0;
+  if (!valid) throw new RootstockError("E_REQUEST_INVALID", "a SQL budget is { rowsRead }, a positive integer");
+  return { rowsRead: b.rowsRead as number };
+}
+
+/** Throws E_SQL_BUDGET_EXCEEDED when a statement has read more rows than its budget. */
+export function checkBudget(budget: SqlBudget | undefined, rowsRead: number): void {
+  if (budget === undefined || rowsRead <= budget.rowsRead) return;
+  throw new RootstockError("E_SQL_BUDGET_EXCEEDED", "the statement read more than " + budget.rowsRead + " rows; it was stopped and its writes rolled back", {
+    budget: { rowsRead: budget.rowsRead },
+    rowsRead,
+  });
 }

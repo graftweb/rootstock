@@ -9,10 +9,12 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   batchExpectations,
+  checkBudget,
   checkExpectation,
   MIGRATION_PATTERN,
   RootstockError,
   parseAppAuditEntry,
+  sqlBudget,
   validateManifest,
   type AppAuditEntry,
   type BlobConditional,
@@ -28,6 +30,7 @@ import {
   type RootstockPlatform,
   type ScheduledEvent,
   type SqlBatchOptions,
+  type SqlBudget,
   type SqlDatabase,
   type SqlResult,
   type SqlStatement,
@@ -102,6 +105,7 @@ const nextId = (prefix: string) => prefix + (++ids).toString(36);
 
 interface NodeStatement {
   all(...values: unknown[]): Record<string, unknown>[];
+  iterate(...values: unknown[]): Iterable<Record<string, unknown>>;
   columns?(): { name: string }[];
 }
 interface NodeDatabase {
@@ -185,15 +189,26 @@ function row(r: Record<string, unknown>): Record<string, SqlValue> {
   return out;
 }
 
-function sqlDatabase(db: NodeDatabase): SqlDatabase {
+/*
+ * A budget counts the rows a statement returns: node:sqlite does not say how many it read. So in
+ * tests a budget stops a query that returns too many rows, not one that reads many to return few.
+ */
+function sqlDatabase(db: NodeDatabase, budget?: SqlBudget): SqlDatabase {
   const counters = db.prepare("SELECT total_changes() AS changes, last_insert_rowid() AS rowid");
   const execute = (sql: string, values: SqlValue[]) => {
     guard(sql, true);
     const started = Date.now();
+    // As on the platform, a statement stopped for its budget leaves no writes behind.
+    if (budget) db.exec("SAVEPOINT rootstock_budget");
     try {
       const before = Number(counters.all()[0]!.changes);
       const stmt = db.prepare(sql);
-      const rows = stmt.all(...values.map(param));
+      const rows: Record<string, unknown>[] = [];
+      for (const r of stmt.iterate(...values.map(param))) {
+        rows.push(r as Record<string, unknown>);
+        checkBudget(budget, rows.length);
+      }
+      if (budget) db.exec("RELEASE rootstock_budget");
       const after = counters.all()[0]!;
       const columns = stmt.columns?.().map((c) => c.name) ?? Object.keys(rows[0] ?? {});
       const changes = Number(after.changes) - before;
@@ -203,6 +218,7 @@ function sqlDatabase(db: NodeDatabase): SqlDatabase {
         meta: { changes, lastRowId: Number(after.rowid), rowsRead: rows.length, rowsWritten: changes, durationMs: Date.now() - started },
       };
     } catch (e) {
+      if (budget) db.exec("ROLLBACK TO rootstock_budget; RELEASE rootstock_budget");
       throw sqlError(e);
     }
   };
@@ -268,6 +284,7 @@ function sqlDatabase(db: NodeDatabase): SqlDatabase {
       }
       return { count: statements(sql).length, durationMs: Date.now() - started };
     },
+    withBudget: (b) => sqlDatabase(db, sqlBudget(b)),
   };
 }
 
