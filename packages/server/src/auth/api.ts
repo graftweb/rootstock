@@ -407,8 +407,9 @@ function ceilingRoute(method: string, rawName: string): Handler {
       } catch (e) {
         throw invalid((e as Error).message);
       }
-      if (!(await state.getCeiling(name)) && (await state.countCeilings()) >= MAX_NAMED_CEILINGS) throw invalid(`a tenant has at most ${MAX_NAMED_CEILINGS} named ceilings`);
-      return json(await state.putCeiling({ name, scope: entries.join(" "), updatedAt: auth.now() }));
+      const written = await state.putCeiling({ name, scope: entries.join(" "), updatedAt: auth.now() }, MAX_NAMED_CEILINGS);
+      if (!written) throw invalid(`a tenant has at most ${MAX_NAMED_CEILINGS} named ceilings`);
+      return json(written);
     }
     if (method === "DELETE") {
       if (!(await state.deleteCeiling(name))) throw new RootstockError("E_NOT_FOUND", `no named ceiling ${name}`);

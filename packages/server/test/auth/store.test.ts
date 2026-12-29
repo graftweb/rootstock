@@ -18,3 +18,15 @@ describe("auth state written before 0.2.0", () => {
     expect(state.putPolicy({ allowDirectClients: true })).toMatchObject({ accessTokenTtlSeconds: 120, allowDirectClients: true });
   });
 });
+
+describe("named ceilings", () => {
+  it("are created only below the limit, in the same step as the write; existing ones can still change", () => {
+    const state = new AuthState(sqlite());
+    const c = (name: string) => ({ name, scope: "app:a.b.c:*", updatedAt: 1 });
+    expect(state.putCeiling(c("one"), 2)).toEqual(c("one"));
+    expect(state.putCeiling(c("two"), 2)).toEqual(c("two"));
+    expect(state.putCeiling(c("three"), 2)).toBeNull();
+    expect(state.putCeiling({ ...c("two"), scope: "*" }, 2)).toMatchObject({ scope: "*" });
+    expect(state.listCeilings().map((x) => x.name)).toEqual(["one", "two"]);
+  });
+});
