@@ -50,10 +50,10 @@ export class SqlBinding extends Binding {
     return this.object().query(query, allow.value.quota);
   }
 
-  async batch(queries: { sql: string; params?: SqlValue[] }[]): Promise<Result<unknown>> {
+  async batch(queries: { sql: string; params?: SqlValue[] }[], expect?: unknown): Promise<Result<unknown>> {
     const allow = await capture(() => this.allow());
     if (!allow.ok) return allow;
-    return this.object().batch(queries, allow.value.quota);
+    return this.object().batch(queries, allow.value.quota, expect);
   }
 
   async exec(sql: string): Promise<Result<unknown>> {

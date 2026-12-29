@@ -303,7 +303,7 @@ DO 名字（`names.ts`）：`app:<tenant>:<app>:<type>:<binding>`、`shared:<ten
 
 ### 10.3 SQL
 
-- 接口是 D1 子集。唯一的事务是 `batch()`（`transactionSync`）。执行前用一个小词法器检查语句：`BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE` → `E_SQL_TX_UNSUPPORTED`；`ATTACH/DETACH/VACUUM`、白名单外的 PRAGMA、以 `_rootstock_` 或 `_cf_` 开头的名字 → `E_SQL`；`prepare()` 只接受一条语句。触发器的 `BEGIN … END` 与 `CASE … END` 不会被当作事务语句。
+- 接口是 D1 子集。唯一的事务是 `batch()`（`transactionSync`）。`batch(statements, { expect })` 给每条语句至多一个预期（`{ index, changes?, rows? }`，数目或 `{ min?, max? }`，`batchExpectations` 校验，不对则 `E_REQUEST_INVALID`），每条语句执行完即在同一事务中检查（`checkExpectation`），不满足就抛出、整批回滚：`E_SQL`，`detail.failedExpectation` 为 `{ index, changes 或 rows, actual }`，`detail.index` 为该语句。这给“检查后写入”（库存不足不扣、账户不存在不记账）一个原子的写法，而不开放交互式事务；`@graftweb/rootstock/testing` 用同一组函数，结果一致。执行前用一个小词法器检查语句：`BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE` → `E_SQL_TX_UNSUPPORTED`；`ATTACH/DETACH/VACUUM`、白名单外的 PRAGMA、以 `_rootstock_` 或 `_cf_` 开头的名字 → `E_SQL`；`prepare()` 只接受一条语句。触发器的 `BEGIN … END` 与 `CASE … END` 不会被当作事务语句。
 - 平台自己的记录（已执行迁移、用量计数）存在 DO 的同步 KV（`ctx.storage.kv`）里而不是表里，App 的 schema 里只有 App 自己的对象（`sqlite_master` 还会列出运行时的 `_cf_` 表）。
 - 用量计数在内存中累计、至多每 10 s 落盘一次，读请求不因此变成写。
 - 虚拟表模块（由 SQLite DO 的授权器决定，两端相同，conformance 的 `sql` 一项检查）：`fts5`（含 `trigram`、`unicode61` 等分词器）与 `rtree`/`rtree_i32` 可用，迁移与运行时都行；`fts3`、`fts4`、`geopoly` 报 `E_SQL`（"not authorized: SQLITE_AUTH"），`@graftweb/rootstock/testing` 同样拒绝。`json_each`/`json_tree` 等表值函数可用。中文等不以空格分词的文本用 `tokenize = 'trigram'`（匹配三个字符以上的任意子串），`unicode61` 切不开。external content 表加基表触发器可行；在虚拟表上建触发器是 SQLite 本身不允许的。
