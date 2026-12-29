@@ -7,7 +7,7 @@
  * CONFORMANCE_SLOW=1 adds the cron check (waits for the next minute).
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { appUrl, base64urlEncode, signJwt, type Principal } from "@graftweb/rootstock-protocol";
+import { appUrl, base64urlEncode, signJwt, type DeploymentGroup, type Principal } from "@graftweb/rootstock-protocol";
 import { createOperatorClient } from "@graftweb/rootstock-host";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
@@ -571,6 +571,48 @@ describe("grants decided with a deployment", () => {
     expect(await refused(t.deploy("peer", { ...other, canary: { percent: 50 }, grant: { app: [peerRead], delegate: [], offline: false } }))).toMatchObject({ code: "E_CONFLICT" });
     expect(await t.admin.getGrant("conformance.granted-back")).toBeUndefined();
   }, 60_000);
+});
+
+describe("deployment groups", () => {
+  const A = "conformance.group-a";
+  const B = "conformance.group-b";
+  const version = async (app: string) => ((await (await t.call(app, "/")).json()) as { version: string }).version;
+  // Other isolates keep a pointer for up to a second (docs/design §8.2).
+  const versions = (v: string) => eventually(async () => [await version(A), await version(B)], (vs) => vs.every((x) => x === v), 10_000);
+  const pkg = (id: string, v: string, MODE = "ok") => t.upload("safety", { id, manifest: { version: v, vars: { MODE } } });
+  const group = async (items: { appId: string; digest: string; expectedActive?: string | null }[]) => t.admin.deployGroup({ items });
+  const refused = (p: Promise<unknown>) => p.then(() => undefined, (e: { code?: string; detail?: Record<string, unknown> }) => e);
+  let first: DeploymentGroup;
+
+  it("switches every app of a group together", async () => {
+    first = await group([await pkg(A, "1.0.0"), await pkg(B, "1.0.0")]);
+    expect(first).toMatchObject({ status: "active", items: [{ appId: A, status: "active" }, { appId: B, status: "active" }] });
+    expect(await versions("1.0.0")).toEqual(["1.0.0", "1.0.0"]);
+    expect((await t.admin.listDeployments(A)).items[0]).toMatchObject({ group: first.id, status: "active" });
+  }, 60_000);
+
+  it("switches none when one app fails its smoke check", async () => {
+    const e = await refused(group([await pkg(A, "2.0.0"), await pkg(B, "2.0.0", "unhealthy")]));
+    expect(e).toMatchObject({ code: "E_DEPLOY_CHECK_FAILED", detail: { appId: B } });
+    const failed = (await t.admin.listDeploymentGroups()).items[0]!;
+    expect(failed).toMatchObject({ status: "failed", error: { appId: B }, items: [{ appId: A, status: "failed" }, { appId: B, status: "failed" }] });
+    // A passed its own check, and still did not switch.
+    expect([await version(A), await version(B)]).toEqual(["1.0.0", "1.0.0"]);
+  }, 60_000);
+
+  it("begins none when one app may not begin, and rolls a whole group back", async () => {
+    const stale = await refused(group([{ ...(await pkg(A, "3.0.0")), expectedActive: first.items[0]!.deployment }, { ...(await pkg(B, "3.0.0")), expectedActive: null }]));
+    expect(stale).toMatchObject({ code: "E_CONFLICT", detail: { appId: B } });
+    const before = (await t.admin.listDeployments(A)).items.length;
+    const third = await group([await pkg(A, "3.0.0"), await pkg(B, "3.0.0")]);
+    expect(third.status).toBe("active");
+    expect(await versions("3.0.0")).toEqual(["3.0.0", "3.0.0"]);
+    expect((await t.admin.listDeployments(A)).items.length).toBe(before + 1);
+    const back = await t.admin.rollbackDeploymentGroup(third.id);
+    expect(back).toMatchObject({ status: "active", rollbackOf: third.id });
+    expect(await versions("1.0.0")).toEqual(["1.0.0", "1.0.0"]);
+    expect(await refused(t.admin.rollbackDeploymentGroup(third.id))).toMatchObject({ code: "E_CONFLICT" });
+  }, 90_000);
 });
 
 describe("deployment safety", () => {

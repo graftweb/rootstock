@@ -32,6 +32,9 @@ import {
   type DeploymentCheck,
   type AppGrant,
   type AppGrantInput,
+  type DeploymentGroup,
+  type DeploymentGroupItemRequest,
+  type DeploymentGroupRollbackRequest,
   type DeployRequest,
   type RestoreRequest,
   type RollbackRequest,
@@ -76,6 +79,8 @@ export const CANARY = { requests: 100, maxErrorRate: 0.05, minutes: 30, maxMinut
 const RESERVED_PREFIX = "__rootstock/";
 /** How long an uninstalled app's data is kept when ROOTSTOCK_RETENTION_DAYS is not set. */
 export const DEFAULT_RETENTION_DAYS = 30;
+/** Most apps in one deployment group. */
+export const MAX_GROUP_APPS = 32;
 /** Apps asked at the same time by a user purge. */
 const PURGE_USER_CONCURRENCY = 4;
 /** Optional API descriptions a package can ship for describe. */
@@ -499,6 +504,100 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return pkg && (pkg.manifest.id === appId || draftBase(pkg.manifest.id) === appId) ? pkg.manifest : undefined;
   }
 
+  /**
+   * Deploy several apps together: every package's preflight, then one deployment per app begun in
+   * one transaction (E_CONFLICT for all when one app may not begin), each app's migrations and smoke
+   * check, and the switch of every pointer in one transaction. Any failure fails the whole group and
+   * switches nothing; migrations already applied stay (expand/contract, as for one app).
+   */
+  async function deployGroup(tenantId: string, items: DeploymentGroupItemRequest[], options: { migrate: boolean; check: boolean; rollbackOf?: string }): Promise<DeploymentGroup> {
+    const reg = registry(tenantId);
+    const tagged = (appId: string, e: unknown): RootstockError => {
+      const error = e instanceof RootstockError ? e : new RootstockError("E_INTERNAL", (e as Error).message);
+      return new RootstockError(error.code, appId + ": " + error.message, { ...error.detail, appId });
+    };
+    const prepared: { appId: string; pkg: StoredPackage; migrations: Awaited<ReturnType<typeof migrationsOf>>; schemaVersion: number; expectedActive?: string | null }[] = [];
+    for (const item of items) {
+      try {
+        const pkg = (await reg.hasPackage(item.digest)) as StoredPackage | null;
+        if (!pkg) throw new RootstockError("E_NOT_FOUND", "no package with this digest; upload it first with PUT /v1/apps/{appId}/packages/{digest}", { digest: item.digest });
+        checkOwner(pkg.manifest, item.appId, true);
+        const all = await migrationsOf(reg, pkg);
+        await deps.infra.preflight(tenantId, item.appId, pkg.manifest);
+        prepared.push({ appId: item.appId, pkg, migrations: options.migrate ? all : [], schemaVersion: Math.max(0, ...all.map((m) => m.schemaVersion)), ...(item.expectedActive !== undefined ? { expectedActive: item.expectedActive } : {}) });
+      } catch (e) {
+        throw tagged(item.appId, e);
+      }
+    }
+    const group = unwrap(
+      (await reg.beginGroup(
+        prepared.map((p) => ({ appId: p.appId, digest: p.pkg.digest, version: p.pkg.manifest.version, schemaVersion: p.schemaVersion, ...(p.expectedActive !== undefined ? { expectedActive: p.expectedActive } : {}) })),
+        options.rollbackOf,
+      )) as Result<DeploymentGroup>,
+    );
+    const idOf = (appId: string) => group.items.find((i) => i.appId === appId)!.deployment;
+    const fail = async (appId: string, e: unknown, check?: DeploymentCheck): Promise<never> => {
+      const error = e instanceof RootstockError ? e : new RootstockError("E_MIGRATION_FAILED", (e as Error).message);
+      await reg.failGroup(group.id, { code: error.code, message: error.message, appId, ...(error.detail ? { detail: error.detail } : {}) }, check ? { deployment: idOf(appId), check } : undefined);
+      throw new RootstockError(error.code, appId + ": " + error.message, { ...error.detail, group: group.id, appId });
+    };
+    for (const p of prepared) {
+      try {
+        await bookmark(reg, tenantId, p.appId, idOf(p.appId));
+        for (const m of p.migrations) await deps.infra.migrate(tenantId, p.appId, m.binding, m.files);
+      } catch (e) {
+        await fail(p.appId, e);
+      }
+      await reg.migrated(p.appId, idOf(p.appId));
+    }
+    const checks: Record<string, DeploymentCheck> = {};
+    if (options.check) {
+      for (const p of prepared) {
+        const deployment = ((await reg.deployment(p.appId, idOf(p.appId))) as Deployment | null)!;
+        const check = await smoke(tenantId, deployment, p.pkg.manifest);
+        if (check.result === "failed") {
+          await fail(p.appId, new RootstockError("E_DEPLOY_CHECK_FAILED", "the new deployment failed its smoke check" + (check.error ? ": " + check.error : ""), { deployment: deployment.id, status: check.status, ...(check.error ? { cause: check.error } : {}) }), check);
+        }
+        checks[deployment.id] = check;
+      }
+    }
+    const activated = unwrap((await reg.activateGroup(group.id, checks)) as Result<DeploymentGroup>);
+    for (const p of prepared) pointers.delete(tenantId + "/" + p.appId);
+    // Every app is active by now: configure each one's schedules and queues, and report the first that could not be.
+    let infraError: unknown;
+    for (const p of prepared) await activateInfra(tenantId, p.appId, idOf(p.appId), p.pkg.manifest).catch((e: unknown) => (infraError ??= tagged(p.appId, e)));
+    if (infraError) throw infraError;
+    return activated;
+  }
+
+  /** Every app of an active group back to the deployment it had before the group, as one new group: all switch, or none. */
+  async function rollbackGroup(tenantId: string, id: string, body: DeploymentGroupRollbackRequest): Promise<DeploymentGroup> {
+    const reg = registry(tenantId);
+    const group = (await reg.group(id)) as DeploymentGroup | null;
+    if (!group) throw new RootstockError("E_NOT_FOUND", "no such deployment group", { group: id });
+    if (group.status !== "active") throw new RootstockError("E_CONFLICT", "only an active group can be rolled back", { group: id, status: group.status });
+    const items: DeploymentGroupItemRequest[] = [];
+    for (const item of group.items) {
+      const current = await pointer(tenantId, item.appId, true);
+      if (current?.deployment.id !== item.deployment) {
+        throw new RootstockError("E_CONFLICT", item.appId + " was deployed again since the group; roll it back on its own", { appId: item.appId, active: current?.deployment.id ?? null });
+      }
+      const previous = (await reg.previous(item.appId, item.deployment)) as Deployment | null;
+      if (!previous) throw new RootstockError("E_CONFLICT", item.appId + " had no deployment before the group to go back to", { appId: item.appId });
+      const dbVersion = (await reg.schemaHighWater(item.appId)) as number;
+      if (previous.schemaVersion < dbVersion && !body.allowSchemaMismatch) {
+        throw new RootstockError("E_SCHEMA_MISMATCH", item.appId + ": the earlier package expects schema " + previous.schemaVersion + ", the database is at " + dbVersion, {
+          appId: item.appId,
+          target: previous.schemaVersion,
+          database: dbVersion,
+        });
+      }
+      items.push({ appId: item.appId, digest: previous.digest, expectedActive: item.deployment });
+    }
+    // As a rollback of one app: the schema stays, and the code that ran before is not checked again.
+    return deployGroup(tenantId, items, { migrate: false, check: false, rollbackOf: id });
+  }
+
   async function rollback(tenantId: string, appId: string, body: RollbackRequest): Promise<Deployment> {
     if (typeof body?.to !== "string") throw new RootstockError("E_REQUEST_INVALID", "rollback needs { to: <deployment id> }");
     const reg = registry(tenantId);
@@ -623,6 +722,8 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       }
       return Response.json(await purgeUser(tenantId, userId, body.apps as string[] | undefined));
     }
+    const g = /^\/v1\/deployment-groups(?:\/([^/]+)(\/rollback)?)?$/.exec(url.pathname);
+    if (g) return groupRoute(request, url, tenantId, g[1] === undefined ? undefined : (safeDecode(g[1]) ?? ""), g[2] !== undefined);
     const m = /^\/v1\/apps\/([^/]+)(\/.*)?$/.exec(url.pathname);
     if (!m) return undefined;
     const appId = safeDecode(m[1]!) ?? "";
@@ -684,6 +785,30 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     }
     if (rest === "") return undefined; // other methods on the app itself belong to other modules
     return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: allowFor(rest) } });
+  }
+
+  /** /v1/deployment-groups[/{id}[/rollback]] */
+  async function groupRoute(request: Request, url: URL, tenantId: string, id: string | undefined, rollback: boolean): Promise<Response> {
+    const method = request.method;
+    const notAllowed = (allow: string) => Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: allow } });
+    if (id === undefined) {
+      if (method === "POST") return Response.json(await deployGroup(tenantId, groupItems(await json(request)), { migrate: true, check: true }), { status: 201 });
+      if (method === "GET") {
+        const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? "50") || 50));
+        return Response.json(await registry(tenantId).groups(limit));
+      }
+      return notAllowed("GET, POST");
+    }
+    if (rollback) {
+      if (method !== "POST") return notAllowed("POST");
+      const body = await json<DeploymentGroupRollbackRequest>(request, true);
+      if (body.allowSchemaMismatch !== undefined && typeof body.allowSchemaMismatch !== "boolean") throw new RootstockError("E_REQUEST_INVALID", "allowSchemaMismatch must be a boolean");
+      return Response.json(await rollbackGroup(tenantId, id, body), { status: 201 });
+    }
+    if (method !== "GET") return notAllowed("GET");
+    const group = (await registry(tenantId).group(id)) as DeploymentGroup | null;
+    if (!group) throw new RootstockError("E_NOT_FOUND", "no such deployment group", { group: id });
+    return Response.json(group);
   }
 
   /** GET /packages/{digest|active}: the package as a .rootstock ZIP; Rootstock-Package-Digest names it. */
@@ -780,6 +905,27 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
   }
 
   return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant, packageManifest };
+}
+
+/** DeploymentGroupRequest.items: 1 to MAX_GROUP_APPS apps, each once, each with a digest. */
+function groupItems(body: unknown): DeploymentGroupItemRequest[] {
+  const b = body as { items?: unknown } | null;
+  if (!b || typeof b !== "object" || !Array.isArray(b.items) || b.items.length === 0 || b.items.length > MAX_GROUP_APPS) {
+    throw new RootstockError("E_REQUEST_INVALID", "a deployment group needs { items: [{ appId, digest, expectedActive? }] }, 1 to " + MAX_GROUP_APPS + " apps");
+  }
+  const seen = new Set<string>();
+  return b.items.map((raw, i) => {
+    const item = raw as Partial<DeploymentGroupItemRequest> & Record<string, unknown>;
+    const bad = (what: string) => new RootstockError("E_REQUEST_INVALID", "items[" + i + "]: " + what, { index: i });
+    if (!item || typeof item !== "object") throw bad("must be { appId, digest, expectedActive? }");
+    for (const k of Object.keys(item)) if (k !== "appId" && k !== "digest" && k !== "expectedActive") throw bad(k + " is not a field of a group's item (a group has no canary or grant)");
+    if (typeof item.appId !== "string" || !isAppId(item.appId)) throw bad("appId must be an app id");
+    if (seen.has(item.appId)) throw bad(item.appId + " is in the group twice");
+    seen.add(item.appId);
+    if (typeof item.digest !== "string" || !DIGEST_PATTERN.test(item.digest)) throw bad("digest must be a package digest");
+    if (item.expectedActive !== undefined && item.expectedActive !== null && typeof item.expectedActive !== "string") throw bad("expectedActive must be a deployment id or null");
+    return { appId: item.appId, digest: item.digest, ...(item.expectedActive !== undefined ? { expectedActive: item.expectedActive } : {}) };
+  });
 }
 
 /** DeployRequest.canary with its defaults; E_REQUEST_INVALID when out of bounds. */

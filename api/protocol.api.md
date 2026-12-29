@@ -369,6 +369,7 @@ export interface Deployment {
     canary?: CanaryState;
     restoredBefore?: string;
     grantRevision?: number;
+    group?: string;
 }
 
 export interface DeploymentCheck {
@@ -377,6 +378,42 @@ export interface DeploymentCheck {
     wallMs: number;
     error?: string;
 }
+
+export interface DeploymentGroup {
+    id: string;
+    status: DeploymentGroupStatus;
+    createdAt: number;
+    activatedAt?: number;
+    items: {
+        appId: string;
+        digest: string;
+        deployment: string;
+        status: DeploymentStatus;
+    }[];
+    error?: {
+        code: string;
+        message: string;
+        appId?: string;
+        detail?: Record<string, unknown>;
+    };
+    rollbackOf?: string;
+}
+
+export interface DeploymentGroupItemRequest {
+    appId: string;
+    digest: string;
+    expectedActive?: string | null;
+}
+
+export interface DeploymentGroupRequest {
+    items: DeploymentGroupItemRequest[];
+}
+
+export interface DeploymentGroupRollbackRequest {
+    allowSchemaMismatch?: boolean;
+}
+
+export type DeploymentGroupStatus = "running" | "active" | "failed";
 
 export type DeploymentHistory = Page<Deployment> & {
     active: string | null;

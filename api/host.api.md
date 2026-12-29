@@ -131,6 +131,12 @@ export declare function createAdminClient(options: AdminClientOptions): {
     listDeployments: (appId: string, options?: {
         limit?: number;
     }) => Promise<DeploymentHistory>;
+    deployGroup: (request: DeploymentGroupRequest) => Promise<DeploymentGroup>;
+    getDeploymentGroup: (id: string) => Promise<DeploymentGroup>;
+    listDeploymentGroups: (options?: {
+        limit?: number;
+    }) => Promise<Page<DeploymentGroup>>;
+    rollbackDeploymentGroup: (id: string, request?: DeploymentGroupRollbackRequest) => Promise<DeploymentGroup>;
     rollback: (appId: string, request: RollbackRequest) => Promise<Deployment>;
     restore: (appId: string, request: RestoreRequest) => Promise<Deployment>;
     promote: (draftId: string) => Promise<Deployment>;

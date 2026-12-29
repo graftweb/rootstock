@@ -19,6 +19,8 @@ import {
   type CanaryState,
   type Deployment,
   type DeploymentCheck,
+  type DeploymentGroup,
+  type DeploymentGroupStatus,
   type DeploymentHistory,
   type DeploymentStatus,
   type ErrorCode,
@@ -95,6 +97,15 @@ export interface BeginDeployment {
   expectedActive?: string | null;
   /** A restore: the deployment whose prior state it brings back. */
   restoredBefore?: string;
+}
+
+/** Why a deployment group failed. */
+export interface GroupError {
+  code: string;
+  message: string;
+  /** The app whose step failed. */
+  appId?: string;
+  detail?: Record<string, unknown>;
 }
 
 export interface StrikeInput {
@@ -192,6 +203,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       CREATE TABLE IF NOT EXISTS lifecycle (app_id TEXT PRIMARY KEY, purge_at INTEGER, purging_since INTEGER, purged_at INTEGER);
       CREATE TABLE IF NOT EXISTS imports (app_id TEXT PRIMARY KEY, touched_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS imported_resources (app_id TEXT NOT NULL, type TEXT NOT NULL, binding TEXT NOT NULL, PRIMARY KEY (app_id, type, binding));
+      CREATE TABLE IF NOT EXISTS deployment_groups (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, status TEXT NOT NULL, activated_at INTEGER, error TEXT, rollback_of TEXT, items TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS bookmarks (deployment_id TEXT NOT NULL, type TEXT NOT NULL, binding TEXT NOT NULL, shard INTEGER NOT NULL, bookmark TEXT NOT NULL,
         PRIMARY KEY (deployment_id, type, binding, shard));
     `);
@@ -203,6 +215,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     const appColumns = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(apps)").toArray().map((c) => c.name));
     if (!appColumns.has("rate_limits")) this.sql.exec("ALTER TABLE apps ADD COLUMN rate_limits TEXT");
     this.addColumn("deployments", "restored_before", "TEXT");
+    this.addColumn("deployments", "group_id", "TEXT");
     this.addColumn("lifecycle", "restored_at", "INTEGER");
     this.addColumn("lifecycle", "restored_version", "INTEGER");
     this.addColumn("strikes", "caller", "TEXT");
@@ -411,34 +424,139 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   begin(input: BeginDeployment): Result<Deployment> {
     return this.ctx.storage.transactionSync((): Result<Deployment> => {
       const now = Date.now();
-      if (this.meta("deleting") !== undefined) return err("E_CONFLICT", "the tenant is being deleted");
-      if (this.purging(input.appId, now)) return err("E_CONFLICT", "the app's data is being purged");
-      if (this.importing(input.appId, now)) return err("E_CONFLICT", "the app's data is being imported; finish the import first");
-      const abandoned = { code: "E_INTERNAL", message: "the deployment did not finish and was abandoned" };
-      this.sql.exec(
-        "UPDATE deployments SET status = 'failed', error = ? WHERE app_id = ? AND status IN ('pending', 'migrating', 'checking', 'activating') AND created_at <= ?",
-        JSON.stringify(abandoned), input.appId, now - STALE_DEPLOYMENT_MS,
-      );
-      const busy = this.sql
-        .exec<Row>(
-          "SELECT id, status FROM deployments WHERE app_id = ? AND status IN ('canary', 'pending', 'migrating', 'checking', 'activating')",
-          input.appId,
-        )
-        .toArray()[0];
-      if (busy?.status === "canary") return err("E_CONFLICT", "a canary of this app is running; promote or abort it first (POST /v1/apps/{appId}/canary)", { deployment: busy.id });
-      if (busy) return err("E_CONFLICT", "another deployment of this app is in progress", { deployment: busy.id });
-      const active = this.activeId(input.appId);
-      if (input.expectedActive !== undefined && input.expectedActive !== active) {
-        return err("E_CONFLICT", "the active deployment is not the expected one", { active, expectedActive: input.expectedActive });
-      }
-      const id = deploymentId(now);
-      this.sql.exec(
-        "INSERT INTO deployments (id, app_id, digest, version, schema_version, status, created_at, expected_active, restored_before) VALUES (?, ?, ?, ?, ?, 'migrating', ?, ?, ?)",
-        id, input.appId, input.digest, input.version, input.schemaVersion, now, active, input.restoredBefore ?? null,
-      );
-      this.sql.exec("INSERT INTO apps (app_id, active, created_at) VALUES (?, NULL, ?) ON CONFLICT (app_id) DO NOTHING", input.appId, now);
+      const checked = this.mayBegin(input, now);
+      if (!checked.ok) return checked;
+      const id = this.insertDeployment(input, now, checked.value);
       return ok(this.deployment(input.appId, id)!);
     });
+  }
+
+  /**
+   * Start a deployment group: one deployment per item, all in status "migrating", or none when
+   * any app may not begin (E_CONFLICT, as begin, with detail.appId).
+   */
+  beginGroup(inputs: BeginDeployment[], rollbackOf?: string): Result<DeploymentGroup> {
+    return this.ctx.storage.transactionSync((): Result<DeploymentGroup> => {
+      const now = Date.now();
+      const actives: (string | null)[] = [];
+      for (const input of inputs) {
+        const checked = this.mayBegin(input, now);
+        if (!checked.ok) return err(checked.error.code, input.appId + ": " + checked.error.message, { ...checked.error.detail, appId: input.appId });
+        actives.push(checked.value);
+      }
+      const group = groupId(now);
+      const items = inputs.map((input, i) => ({ appId: input.appId, digest: input.digest, deployment: this.insertDeployment(input, now, actives[i]!, group) }));
+      this.sql.exec("INSERT INTO deployment_groups (id, created_at, status, rollback_of, items) VALUES (?, ?, 'running', ?, ?)", group, now, rollbackOf ?? null, JSON.stringify(items));
+      return ok(this.group(group)!);
+    });
+  }
+
+  /** Whether a deployment of the app may begin now: resolves to the active deployment it starts from. */
+  private mayBegin(input: BeginDeployment, now: number): Result<string | null> {
+    if (this.meta("deleting") !== undefined) return err("E_CONFLICT", "the tenant is being deleted");
+    if (this.purging(input.appId, now)) return err("E_CONFLICT", "the app's data is being purged");
+    if (this.importing(input.appId, now)) return err("E_CONFLICT", "the app's data is being imported; finish the import first");
+    const abandoned = { code: "E_INTERNAL", message: "the deployment did not finish and was abandoned" };
+    this.sql.exec(
+      "UPDATE deployments SET status = 'failed', error = ? WHERE app_id = ? AND status IN ('pending', 'migrating', 'checking', 'activating') AND created_at <= ?",
+      JSON.stringify(abandoned), input.appId, now - STALE_DEPLOYMENT_MS,
+    );
+    const busy = this.sql
+      .exec<Row>(
+        "SELECT id, status FROM deployments WHERE app_id = ? AND status IN ('canary', 'pending', 'migrating', 'checking', 'activating')",
+        input.appId,
+      )
+      .toArray()[0];
+    if (busy?.status === "canary") return err("E_CONFLICT", "a canary of this app is running; promote or abort it first (POST /v1/apps/{appId}/canary)", { deployment: busy.id });
+    if (busy) return err("E_CONFLICT", "another deployment of this app is in progress", { deployment: busy.id });
+    const active = this.activeId(input.appId);
+    if (input.expectedActive !== undefined && input.expectedActive !== active) {
+      return err("E_CONFLICT", "the active deployment is not the expected one", { active, expectedActive: input.expectedActive });
+    }
+    return ok(active);
+  }
+
+  private insertDeployment(input: BeginDeployment, now: number, active: string | null, group?: string): string {
+    const id = deploymentId(now);
+    this.sql.exec(
+      "INSERT INTO deployments (id, app_id, digest, version, schema_version, status, created_at, expected_active, restored_before, group_id) VALUES (?, ?, ?, ?, ?, 'migrating', ?, ?, ?, ?)",
+      id, input.appId, input.digest, input.version, input.schemaVersion, now, active, input.restoredBefore ?? null, group ?? null,
+    );
+    this.sql.exec("INSERT INTO apps (app_id, active, created_at) VALUES (?, NULL, ?) ON CONFLICT (app_id) DO NOTHING", input.appId, now);
+    return id;
+  }
+
+  /**
+   * Switch every app of a group in one transaction, each a compare-and-swap against the pointer it
+   * saw at beginGroup; when one does not match, none switches and the group fails.
+   */
+  activateGroup(id: string, checks: Record<string, DeploymentCheck>): Result<DeploymentGroup> {
+    return this.ctx.storage.transactionSync((): Result<DeploymentGroup> => {
+      const group = this.sql.exec<Row>("SELECT * FROM deployment_groups WHERE id = ?", id).toArray()[0];
+      if (!group || group.status !== "running") return err("E_CONFLICT", "the group is not waiting to be activated", { group: id });
+      const rows = this.sql.exec<Row>("SELECT * FROM deployments WHERE group_id = ?", id).toArray();
+      for (const row of rows) {
+        const appId = row.app_id as string;
+        if (row.status !== "migrating" && row.status !== "checking") {
+          return this.failGroupIn(id, { code: "E_CONFLICT", message: "a deployment of the group is not waiting to be activated", appId });
+        }
+        const active = this.activeId(appId);
+        if (active !== ((row.expected_active as string | null) ?? null)) {
+          return this.failGroupIn(id, { code: "E_CONFLICT", message: "the active deployment of " + appId + " changed while the group was migrating", appId, detail: { active } });
+        }
+      }
+      for (const row of rows) {
+        const check = checks[row.id as string];
+        if (check) this.sql.exec("UPDATE deployments SET check_result = ? WHERE id = ?", JSON.stringify(check), row.id);
+        this.switchTo(row.app_id as string, row.id as string);
+      }
+      this.sql.exec("UPDATE deployment_groups SET status = 'active', activated_at = ? WHERE id = ?", Date.now(), id);
+      return ok(this.group(id)!);
+    });
+  }
+
+  /** A group failed (error.appId: the app whose step failed): every deployment of it still in progress fails, and nothing switches. */
+  failGroup(id: string, error: GroupError, check?: { deployment: string; check: DeploymentCheck }): DeploymentGroup | null {
+    return this.ctx.storage.transactionSync(() => {
+      if (check) this.sql.exec("UPDATE deployments SET check_result = ? WHERE id = ?", JSON.stringify(check.check), check.deployment);
+      this.failGroupIn(id, error);
+      return this.group(id);
+    });
+  }
+
+  private failGroupIn(id: string, error: GroupError): Result<never> {
+    for (const row of this.sql.exec<Row>("SELECT id, app_id FROM deployments WHERE group_id = ?", id).toArray()) {
+      const own = row.app_id === error.appId;
+      const e = own ? { code: error.code, message: error.message, ...(error.detail ? { detail: error.detail } : {}) } : { code: error.code, message: "another app of the group failed: " + error.appId, detail: { group: id, appId: error.appId } };
+      this.fail(row.app_id as string, row.id as string, e);
+    }
+    this.sql.exec("UPDATE deployment_groups SET status = 'failed', error = ? WHERE id = ? AND status = 'running'", JSON.stringify(error), id);
+    return err(error.code as ErrorCode, error.message, { group: id, ...(error.appId ? { appId: error.appId } : {}), ...error.detail });
+  }
+
+  group(id: string): DeploymentGroup | null {
+    const row = this.sql.exec<Row>("SELECT * FROM deployment_groups WHERE id = ?", id).toArray()[0];
+    return row ? this.toGroup(row) : null;
+  }
+
+  groups(limit = 50): { items: DeploymentGroup[] } {
+    return { items: this.sql.exec<Row>("SELECT * FROM deployment_groups ORDER BY created_at DESC, id DESC LIMIT ?", limit).toArray().map((r) => this.toGroup(r)) };
+  }
+
+  private toGroup(row: Row): DeploymentGroup {
+    const items = (JSON.parse(row.items as string) as { appId: string; digest: string; deployment: string }[]).map((i) => ({
+      ...i,
+      status: ((this.sql.exec<Row>("SELECT status FROM deployments WHERE id = ?", i.deployment).toArray()[0]?.status as DeploymentStatus | undefined) ?? "failed") as DeploymentStatus,
+    }));
+    let status = row.status as DeploymentGroupStatus;
+    // A group whose worker went away is over once its deployments are abandoned (or would be).
+    if (status === "running" && (items.some((i) => i.status === "failed") || (row.created_at as number) <= Date.now() - STALE_DEPLOYMENT_MS)) status = "failed";
+    const g: DeploymentGroup = { id: row.id as string, status, createdAt: row.created_at as number, items };
+    if (row.activated_at != null) g.activatedAt = row.activated_at as number;
+    if (row.error != null) g.error = JSON.parse(row.error as string) as NonNullable<DeploymentGroup["error"]>;
+    else if (status === "failed") g.error = { code: "E_INTERNAL", message: "the group did not finish and was abandoned" };
+    if (row.rollback_of != null) g.rollbackOf = row.rollback_of as string;
+    return g;
   }
 
   /** The migrations ran: the database is at the deployment's schema from now on, whatever happens next. */
@@ -1090,7 +1208,13 @@ function toDeployment(row: Row): Deployment {
   if (row.check_result != null) d.check = JSON.parse(row.check_result as string) as DeploymentCheck;
   if (row.canary != null) d.canary = canaryOf(row);
   if (row.restored_before != null) d.restoredBefore = row.restored_before as string;
+  if (row.group_id != null) d.group = row.group_id as string;
   return d;
+}
+
+/** Time-ordered and unique, like deployment ids, with "g" in front. */
+function groupId(now: number): string {
+  return "g" + deploymentId(now).slice(1);
 }
 
 /** Time-ordered and unique: "d" + 9 base-36 digits of the time + 8 random base-36 digits. */

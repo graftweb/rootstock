@@ -4,6 +4,9 @@ import type {
   AppDataStatus,
   AppDescription,
   DataExport,
+  DeploymentGroup,
+  DeploymentGroupRequest,
+  DeploymentGroupRollbackRequest,
   AppGrant,
   AppGrantInput,
   AppRateLimits,
@@ -137,6 +140,12 @@ export function createAdminClient(options: AdminClientOptions) {
     putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
     listDeployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),
+    /** Deploy several apps together: they all switch in one transaction, or none does. */
+    deployGroup: (request: DeploymentGroupRequest) => json<DeploymentGroup>(call({ method: "POST", path: "/v1/deployment-groups", json: request })),
+    getDeploymentGroup: (id: string) => json<DeploymentGroup>(call({ method: "GET", path: "/v1/deployment-groups/" + seg(id) })),
+    listDeploymentGroups: (options: { limit?: number } = {}) => json<Page<DeploymentGroup>>(call({ method: "GET", path: "/v1/deployment-groups" + query(options) })),
+    /** Every app of an active group back to its deployment from before the group, together. */
+    rollbackDeploymentGroup: (id: string, request: DeploymentGroupRollbackRequest = {}) => json<DeploymentGroup>(call({ method: "POST", path: "/v1/deployment-groups/" + seg(id) + "/rollback", json: request })),
     rollback: (appId: string, request: RollbackRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/rollback", json: request })),
     /** Bring SQL and KV back to before a deployment and redeploy the code active then (Cloudflare; E_UNSUPPORTED on workerd). */
     restore: (appId: string, request: RestoreRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/restore", json: request })),
