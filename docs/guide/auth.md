@@ -170,6 +170,7 @@ Webhooks and public APIs have no user and no host token. An app lists path prefi
 | deleting or changing a grant | for every token, within `ROOTSTOCK_AUTH_CACHE_MS` (default 2 s) |
 | deleting a consent | on offline calls, and on online ones the policy makes need it, within the same window |
 | `POST /v1/users/{userId}/revoke` | the user's tokens issued, and offline consents recorded, before `before` (default now), within the same window |
+| `POST /v1/users/{userId}/revoke` with `apps` | the same, only for the apps named: the user's tokens for them or through them (`azp`), and their offline consents. Other apps keep working, and calls from other apps to them for the user follow those apps' grants and consents |
 | removing a key from the tenant's JWKS | new assertions with it fail; tokens already issued live out their five minutes |
 | Rootstock's own signing keys | rotate every 30 days; the previous key stays published, so tokens in flight still verify |
 

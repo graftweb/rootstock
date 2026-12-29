@@ -64,7 +64,7 @@ export interface AuthOptions extends AuthDeps {
 }
 
 /** AuthState methods that do not change what context() returns; every other call drops cached contexts. */
-const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getGrant", "getConsent", "getRevokedBefore", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings"]);
+const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getGrant", "getConsent", "getRevokedBefore", "getAppRevokedBefore", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings"]);
 
 /** The backend, telling `written` about every write to a tenant's state once it is done. */
 function watchWrites(backend: AuthBackend, written: (tenantId: string) => void): AuthBackend {
@@ -171,6 +171,12 @@ function scopeError(e: Effective, target: string, via: { appId?: string; userId?
   if (denial.reason === "grant") return authorizationError(`${what}: the grant of ${via.appId ?? "the source app"} does not include ${denial.scopes.join(", ")}`, denied, { notGranted: denial.scopes });
   if (denial.reason === "consent") return authorizationError(`${what}: the user has not consented to ${permissions.join(", ")} for ${via.appId ?? "the source app"}`, denied);
   return authorizationError(`${what}: no scope of the target is allowed`, denied);
+}
+
+/** Whether something of the context's user from `at` (epoch ms) is void: revoked for the user, or for one of `apps`. */
+function revoked(ctx: TenantContext, apps: (string | undefined)[], at: number): boolean {
+  if (ctx.revokedBefore !== undefined && at < ctx.revokedBefore) return true;
+  return apps.some((a) => a !== undefined && ctx.appRevokedBefore[a] !== undefined && at < ctx.appRevokedBefore[a]!);
 }
 
 /** The scopes a principal lost and why, for the target's worker (requireScope reports them). */
@@ -432,9 +438,9 @@ export class AuthImpl implements Auth {
     const sub = str(c.sub);
     const azp = str(c.azp);
     const ceiling = c.scope.split(" ").filter((s) => s !== "");
-    const ctx = await this.context(target.tenantId, sub, azp !== undefined ? [azp] : [], ceilingRoles(ceiling));
+    const ctx = await this.context(target.tenantId, sub, azp !== undefined ? [azp, target.appId] : [target.appId], ceilingRoles(ceiling));
     if (!ctx.tenant) throw new RootstockError("E_TOKEN_INVALID", "unknown tenant");
-    if (sub !== undefined && ctx.revokedBefore !== undefined && c.iat * 1000 < ctx.revokedBefore) throw new RootstockError("E_TOKEN_INVALID", "revoked", { reason: "revoked" });
+    if (sub !== undefined && revoked(ctx, [azp, target.appId], c.iat * 1000)) throw new RootstockError("E_TOKEN_INVALID", "revoked", { reason: "revoked" });
     const hostDelegated = c.act?.sub === "host";
     const via = c.via ?? "direct";
     if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });
@@ -479,7 +485,7 @@ export class AuthImpl implements Auth {
     if (!consent?.offline) throw missing("consent", "the user has no offline consent for this app");
     const expiresAt = consent.expiresAt ?? consent.recordedAt + ctx.policy.offlineConsentMaxDays * 86_400_000;
     if (expiresAt <= this.now()) throw missing("consent", "the user's offline consent has expired");
-    if (ctx.revokedBefore !== undefined && consent.recordedAt < ctx.revokedBefore) throw missing("consent", "the user's consent was revoked");
+    if (revoked(ctx, [appId], consent.recordedAt)) throw missing("consent", "the user's consent was revoked");
     return consent;
   }
 
@@ -645,12 +651,12 @@ export class AuthImpl implements Auth {
     const roles = ceilingRoles(ceiling);
     if (roles.length > MAX_CEILING_REFS) throw new RootstockError("E_ASSERTION_INVALID", `the assertion refers to ${roles.length} named ceilings, over ${MAX_CEILING_REFS}`);
     if (!audienceIncludes(p.aud, ["rootstock", this.url])) throw new RootstockError("E_ASSERTION_INVALID", `aud must be "rootstock" or ${this.url}`);
-    const ctx = await state.context(sub, azp !== undefined ? [azp] : [], roles);
+    const ctx = await state.context(sub, azp !== undefined ? [azp, appId] : [appId], roles);
     if (!ctx.tenant || ctx.tenant.issuer !== issuer) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
     await this.verifyHostJwt(jwt, ctx.tenant, state, "E_ASSERTION_INVALID");
     // Counted once the assertion is verified, so that nobody else can use up a tenant's exchanges.
     await createLimiter(this.env).token(tenantId);
-    if (sub !== undefined && ctx.revokedBefore !== undefined && (p.iat as number) * 1000 < ctx.revokedBefore) throw new RootstockError("E_ASSERTION_INVALID", "revoked");
+    if (sub !== undefined && revoked(ctx, [azp, appId], (p.iat as number) * 1000)) throw new RootstockError("E_ASSERTION_INVALID", "revoked");
     const hostDelegated = p.via === undefined && azp === undefined && sub !== undefined;
     const via = (p.via as "graft" | "direct" | undefined) ?? "direct";
     if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });

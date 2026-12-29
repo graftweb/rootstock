@@ -222,6 +222,7 @@ The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.rea
 | an app doing anything new | `admin.deleteGrant(appId)` — live tokens stop working at once |
 | an app acting for a user offline | `admin.deleteConsent(userId, appId)` |
 | everything of a user (sign-out everywhere, leaving) | `admin.revokeUser(userId)` — tokens and offline consents from before now |
+| one app for a user (the user removed it, or you suspend it for them) | `admin.revokeUser(userId, undefined, [appId])` — the user's tokens for or through that app, and its offline consent, from before now |
 | a leaked signing key | remove it from your JWKS; tokens already issued expire within five minutes. The steps are in [Key rotation and revocation](keys.md) |
 
 ## 10. Logs

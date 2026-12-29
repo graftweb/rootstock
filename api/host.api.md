@@ -160,9 +160,10 @@ export declare function createAdminClient(options: AdminClientOptions): {
     putConsent: (userId: string, appId: string, consent: UserConsentInput) => Promise<UserConsent>;
     getConsent: (userId: string, appId: string) => Promise<UserConsent>;
     deleteConsent: (userId: string, appId: string) => Promise<void>;
-    revokeUser: (userId: string, before?: number) => Promise<{
+    revokeUser: (userId: string, before?: number, apps?: string[]) => Promise<{
         userId: string;
         before: number;
+        apps?: string[];
     }>;
     purgeUser: (userId: string, apps?: string[]) => Promise<UserPurgeResult>;
     getHostScopes: () => Promise<HostScopes>;

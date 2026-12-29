@@ -58,7 +58,7 @@ import type { PrincipalKind } from "./principal.js";
  *   DELETE /v1/shared/{type}/{name}                     empty it (?force=true while apps hold grants on it) → { deleted }
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
- *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms }
+ *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms, apps?: app ids }: the user's tokens and offline consents (of those apps)
  *   POST   /v1/users/{userId}/purge                     { apps? } → UserPurgeResult: each app deletes the user's data
  *   PUT    /v1/host-scopes                              scopes the host backend offers to apps
  *   PUT    /v1/policy                                   TenantAuthPolicy

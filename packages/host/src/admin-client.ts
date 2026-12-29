@@ -188,8 +188,14 @@ export function createAdminClient(options: AdminClientOptions) {
     putConsent: (userId: string, appId: string, consent: UserConsentInput) => json<UserConsent>(call({ method: "PUT", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId), json: consent })),
     getConsent: (userId: string, appId: string) => json<UserConsent>(call({ method: "GET", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId) })),
     deleteConsent: (userId: string, appId: string) => none(call({ method: "DELETE", path: "/v1/users/" + seg(userId) + "/consents/" + seg(appId) })),
-    /** Void the user's tokens (and consents) from before `before` (default now). */
-    revokeUser: (userId: string, before?: number) => json<{ userId: string; before: number }>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/revoke", json: before !== undefined ? { before } : {} })),
+    /**
+     * Void the user's tokens (and offline consents) from before `before` (default now): all of them, or only
+     * those through or for `apps` (and those apps' offline consents).
+     */
+    revokeUser: (userId: string, before?: number, apps?: string[]) =>
+      json<{ userId: string; before: number; apps?: string[] }>(
+        call({ method: "POST", path: "/v1/users/" + seg(userId) + "/revoke", json: { ...(before !== undefined ? { before } : {}), ...(apps ? { apps } : {}) } }),
+      ),
     /** Ask each installed app (or the given ones) to delete the user's data. */
     purgeUser: (userId: string, apps?: string[]) => json<UserPurgeResult>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/purge", json: apps ? { apps } : {} })),
     getHostScopes: () => json<HostScopes>(call({ method: "GET", path: "/v1/host-scopes" })),
