@@ -12,7 +12,7 @@ New codes may come in minor releases ([Compatibility](compatibility.md)): handle
 
 ## Identity and authorization
 
-The three refusals for a missing permission (`E_FORBIDDEN`, `E_SCOPE_NOT_GRANTED`, `E_CONSENT_REQUIRED`) carry the same `detail`: `permissions` (full names), `appId`, `userId` and `reason` (`ceiling`, `grant` or `consent`); see [When a permission is missing](auth.md#when-a-permission-is-missing).
+The three refusals for a missing permission (`E_FORBIDDEN`, `E_SCOPE_NOT_GRANTED`, `E_CONSENT_REQUIRED`) carry the same `detail`: `permissions` (full names), `appId`, `userId` and `reason` (`ceiling`, `grant` or `consent`); with several reasons, the consent is reported first, then the grant, then the ceiling. The code follows the reason, except offline: a missing offline grant is `E_CONSENT_REQUIRED` with `reason: "grant"`. See [When a permission is missing](auth.md#when-a-permission-is-missing).
 
 | Code | HTTP | When | What to do |
 |---|---|---|---|

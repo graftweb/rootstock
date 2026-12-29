@@ -57,6 +57,13 @@ export interface AuthorizationDenied {
   offline?: boolean;
 }
 
+/**
+ * The order in which reasons are reported when missing permissions have several: the consent first
+ * (the user can give it on the spot; after the host asks and retries, the next refusal names a grant
+ * or the ceiling), then the grant, then the ceiling.
+ */
+export const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[] = ["consent", "grant", "ceiling"];
+
 /** The error code of each reason a permission is missing. */
 export const AUTHORIZATION_CODES = {
   ceiling: "E_FORBIDDEN",

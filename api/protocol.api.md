@@ -19,6 +19,8 @@ export declare const AUTHORIZATION_CODES: {
     readonly consent: "E_CONSENT_REQUIRED";
 };
 
+export declare const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[];
+
 export interface AccessTokenClaims {
     iss: string;
     aud: string;

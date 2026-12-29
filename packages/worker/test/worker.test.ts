@@ -67,8 +67,10 @@ describe("defineWorker", () => {
       code: "E_CONSENT_REQUIRED",
       detail: { missing: ["notes.write"], permissions: ["app:com.acme.notes:notes.write"], appId: "com.acme.crm", userId: "u1", reason: "consent" },
     });
-    expect(thrown(p, "notes.share", "notes.write")).toMatchObject({ code: "E_SCOPE_NOT_GRANTED", detail: { missing: ["notes.share", "notes.write"], permissions: ["app:com.acme.notes:notes.share"], reason: "grant" } });
-    expect(thrown(p, "notes.write", "notes.admin")).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:com.acme.notes:notes.admin"], reason: "ceiling" } });
+    // In the gateway's order: consent, then grant, then ceiling.
+    expect(thrown(p, "notes.share", "notes.write")).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { missing: ["notes.share", "notes.write"], permissions: ["app:com.acme.notes:notes.write"], reason: "consent" } });
+    expect(thrown(p, "notes.admin", "notes.share")).toMatchObject({ code: "E_SCOPE_NOT_GRANTED", detail: { permissions: ["app:com.acme.notes:notes.share"], reason: "grant" } });
+    expect(thrown(p, "notes.admin")).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:com.acme.notes:notes.admin"], reason: "ceiling" } });
     expect(thrown(p, "notes.other")).toEqual({ code: "E_FORBIDDEN", detail: { missing: ["notes.other"], permissions: ["app:com.acme.notes:notes.other"] } });
   });
 

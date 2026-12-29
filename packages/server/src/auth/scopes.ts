@@ -7,6 +7,7 @@
  *   "app:<appId>:<scope>"  one scope of one app; <appId> or <scope> may be "*"
  *   "host:<scope>"         one host scope; <scope> may be "*"
  */
+import { AUTHORIZATION_REASON_ORDER } from "@graftweb/rootstock-protocol";
 import type { AppGrant, AuthorizationReason, AuthRequests, Permission, RootstockManifest, ScopeDeclaration, ScopePrincipal } from "@graftweb/rootstock-protocol";
 
 export const DEFAULT_SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app"];
@@ -180,14 +181,10 @@ function effective(input: EffectiveInput, allowCeiling: (c: readonly string[], s
   return { scopes, notGranted: Object.keys(denied).filter((s) => denied[s] === "grant"), denied };
 }
 
-/**
- * When nothing is left, the reason to report and the scopes it took: the last step that took any,
- * since those scopes got furthest (a consent would let them through, where the ceiling's scopes need
- * more than one decision).
- */
+/** The reason to report for denied scopes, in AUTHORIZATION_REASON_ORDER, and the scopes it took. */
 export function denialOf(denied: Record<string, AuthorizationReason>): { reason: AuthorizationReason; scopes: string[] } | undefined {
   const names = Object.keys(denied);
-  for (const reason of ["consent", "grant", "ceiling"] as const) {
+  for (const reason of AUTHORIZATION_REASON_ORDER) {
     const scopes = names.filter((s) => denied[s] === reason);
     if (scopes.length > 0) return { reason, scopes };
   }

@@ -5,6 +5,7 @@
  * RootstockError (requireScope's, for example) into its JSON error response.
  */
 import {
+  AUTHORIZATION_REASON_ORDER,
   PRINCIPAL_HEADER,
   REQUEST_ID_HEADER,
   RootstockError,
@@ -88,8 +89,8 @@ export function hasScope(principal: Principal, scope: string): boolean {
  * the missing scopes; detail.permissions has their full names, with appId, userId and reason when
  * the gateway took them away. The code follows the reason: E_FORBIDDEN (the user's ceiling, or no
  * reason), E_SCOPE_NOT_GRANTED (the grant of the app the request comes through), E_CONSENT_REQUIRED
- * (the user's consent). A scope missing for the ceiling is reported before one missing for a grant,
- * and that before one missing for a consent.
+ * (the user's consent). With several reasons, the gateway's order decides (AUTHORIZATION_REASON_ORDER):
+ * a missing consent first, then a grant, then the ceiling.
  */
 export function requireScope(who: Principal | WorkerContext, ...scopes: string[]): void {
   const principal = "principal" in who ? who.principal : who;
@@ -97,7 +98,7 @@ export function requireScope(who: Principal | WorkerContext, ...scopes: string[]
   if (!missing.length) return;
   const full = (s: string) => (principal.target !== undefined ? `app:${principal.target}:${s}` : s);
   const denied = principal.denied ?? {};
-  const reason = (["ceiling", "grant", "consent"] as const).find((r) => missing.some((s) => denied[s] === r));
+  const reason = AUTHORIZATION_REASON_ORDER.find((r) => missing.some((s) => denied[s] === r));
   if (reason === undefined) throw new RootstockError("E_FORBIDDEN", "needs " + missing.join(", "), { missing, permissions: missing.map(full) });
   const lacking = missing.filter((s) => denied[s] === reason);
   throw authorizationError(
