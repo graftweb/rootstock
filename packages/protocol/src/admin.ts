@@ -61,12 +61,15 @@ import type { PrincipalKind } from "./principal.js";
  *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms, apps?: app ids }: the user's tokens and offline consents (of those apps)
  *   POST   /v1/users/{userId}/purge                     { apps? } → UserPurgeResult: each app deletes the user's data
  *   PUT    /v1/host-scopes                              scopes the host backend offers to apps
+ *   PUT    /v1/host-api                                 ApiDescription of the host backend's API (env.RS.host()), for AI prompts and rootstock types
+ *   DELETE /v1/host-api
  *   PUT    /v1/policy                                   TenantAuthPolicy
  *   GET    /v1/ceilings                                 Page<NamedCeiling>: the tenant's named ceilings
  *   GET    /v1/ceilings/{name}                          NamedCeiling
  *   PUT    /v1/ceilings/{name}                          NamedCeilingInput → NamedCeiling: assertions refer to it as role:<name>
  *   DELETE /v1/ceilings/{name}
  *   GET    /v1/host-scopes
+ *   GET    /v1/host-api                                 ApiDescription, E_NOT_FOUND when the host has put none
  *   GET    /v1/policy
  *   PUT    /v1/metrics/alerts                           UsageAlertsInput → UsageAlerts (with the signing secret when new or rotated)
  *   GET    /v1/metrics/alerts                           UsageAlerts (never the secret)
@@ -121,6 +124,12 @@ export interface Tenant extends TenantRegistration {
 
 /** PUT /v1/host-scopes: the scopes the host backend offers to apps, by local name ("profile.read"). */
 export type HostScopes = Record<string, ScopeDeclaration>;
+
+/** An API description: an OpenAPI document (3.x, as JSON), or Markdown. */
+export type ApiDescription = { format: "openapi"; document: Record<string, unknown> } | { format: "markdown"; text: string };
+
+/** Most bytes PUT /v1/host-api takes (the JSON body). */
+export const MAX_HOST_API_BYTES = 512 * 1024;
 
 /**
  * checking: migrated, the smoke check is running. canary: checked, serving a share of the app's
@@ -467,7 +476,7 @@ export interface AppDescription {
   /** Path prefixes served without credentials, as granted. */
   public?: string[];
   /** An API description the package ships (an OpenAPI document, or Markdown), if any. */
-  api?: { format: "openapi"; document: Record<string, unknown> } | { format: "markdown"; text: string };
+  api?: ApiDescription;
 }
 
 /** What a log entry is about: a request to the app, a platform event, or a line the app logged. */

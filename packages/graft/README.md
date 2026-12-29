@@ -51,4 +51,4 @@ const d = describeInstall({
 
 It only describes: the host still decides the Graft grant (the registry's `decide`) and the Rootstock grant (`admin.putGrant`).
 
-`describeForAI(host, { forApp, describe })` adds the backends' scopes and API to `host.describeForAI()`. See [docs/design](../../docs/design/README.md) §6.
+`describeForAI(host, { forApp, describe, host? })` adds the backends' scopes and API to `host.describeForAI()`, and with `host` the host's own API (`admin.getHostScopes()` and `admin.getHostApi()`) as apps' backends call it with `env.RS.host()`. See [docs/design](../../docs/design/README.md) §6.

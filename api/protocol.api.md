@@ -50,6 +50,14 @@ export interface AlertLogEntry extends LogEntryBase {
     suspension?: Suspension;
 }
 
+export type ApiDescription = {
+    format: "openapi";
+    document: Record<string, unknown>;
+} | {
+    format: "markdown";
+    text: string;
+};
+
 export interface AppDataPurge {
     appId: string;
     purgedAt: number;
@@ -77,13 +85,7 @@ export interface AppDescription {
     };
     scopes: Record<string, ScopeDeclaration>;
     public?: string[];
-    api?: {
-        format: "openapi";
-        document: Record<string, unknown>;
-    } | {
-        format: "markdown";
-        text: string;
-    };
+    api?: ApiDescription;
 }
 
 export interface AppFetcher {
@@ -634,6 +636,8 @@ export type LogPage = Page<LogEntry>;
 export declare const MANIFEST_FILE = "rootstock.json";
 
 export declare const MANIFEST_SCHEMA_URL = "https://cdn.jsdelivr.net/npm/@graftweb/rootstock-protocol@0/schema/rootstock.v1.json";
+
+export declare const MAX_HOST_API_BYTES: number;
 
 export declare const METRICS: readonly [
     "requests",

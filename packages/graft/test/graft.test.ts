@@ -296,5 +296,28 @@ describe("describeForAI", () => {
     expect(md).toContain("## Backends (Rootstock)");
     expect(md).toContain("`notes.read`: Read notes");
     expect(md).toContain("`GET /notes`: List notes");
+    expect(md).not.toContain("## Host API");
+  });
+
+  it("adds the host's API", async () => {
+    const md = await describeForAI(
+      { describeForAI: () => "# Host\n" },
+      {
+        describe: async () => undefined,
+        host: async () => ({
+          scopes: { "profile.read": { description: "The user's profile" } },
+          api: { format: "openapi", document: { openapi: "3.1.0", paths: { "/profile": { get: { summary: "The user's profile" }, parameters: [] } } } },
+        }),
+      },
+    );
+    expect(md).toContain("## Host API (Rootstock)");
+    expect(md).toContain("env.RS.host().fetch");
+    expect(md).toContain("`host:profile.read`: The user's profile");
+    expect(md).toContain("`GET /profile`: The user's profile");
+    expect(md).not.toContain("PARAMETERS");
+    expect(md).not.toContain("## Backends");
+    const text = await describeForAI({ describeForAI: () => "# Host\n" }, { describe: async () => undefined, host: async () => ({ api: { format: "markdown", text: "Orders: GET /orders\n" } }) });
+    expect(text).toContain("Orders: GET /orders");
+    expect(await describeForAI({ describeForAI: () => "# Host\n" }, { describe: async () => undefined, host: async () => ({ scopes: {} }) })).toBe("# Host\n");
   });
 });

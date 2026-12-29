@@ -2,6 +2,7 @@ import { PACKAGE_MEDIA_TYPE } from "@graftweb/rootstock-protocol";
 import type {
   AppDataPurge,
   AppDataStatus,
+  ApiDescription,
   AppDescription,
   DataExport,
   DeploymentGroup,
@@ -200,6 +201,11 @@ export function createAdminClient(options: AdminClientOptions) {
     purgeUser: (userId: string, apps?: string[]) => json<UserPurgeResult>(call({ method: "POST", path: "/v1/users/" + seg(userId) + "/purge", json: apps ? { apps } : {} })),
     getHostScopes: () => json<HostScopes>(call({ method: "GET", path: "/v1/host-scopes" })),
     putHostScopes: (scopes: HostScopes) => json<HostScopes>(call({ method: "PUT", path: "/v1/host-scopes", json: scopes })),
+    /** The host backend's API as apps call it with env.RS.host(); E_NOT_FOUND when none was put. */
+    getHostApi: () => json<ApiDescription>(call({ method: "GET", path: "/v1/host-api" })),
+    /** Describe the host backend's API: describeForAI and rootstock types read it. */
+    putHostApi: (api: ApiDescription) => json<ApiDescription>(call({ method: "PUT", path: "/v1/host-api", json: api })),
+    deleteHostApi: () => none(call({ method: "DELETE", path: "/v1/host-api" })),
     getPolicy: () => json<TenantAuthPolicy>(call({ method: "GET", path: "/v1/policy" })),
     putPolicy: (policy: Partial<TenantAuthPolicy>) => json<TenantAuthPolicy>(call({ method: "PUT", path: "/v1/policy", json: policy })),
     // named ceilings: assertions refer to them as role:<name>

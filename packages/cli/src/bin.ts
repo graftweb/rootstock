@@ -7,10 +7,11 @@ import { DATA_USAGE, runData } from "./data.js";
 import { deploy } from "./deploy.js";
 import { LOGS_USAGE, runLogs } from "./logs.js";
 import { MANAGE_COMMANDS, MANAGE_USAGE, runManage, type ManageCommand } from "./manage.js";
-import { TYPES_FILE, writeTypes } from "./types.js";
+import { HOST_TYPES_FILE } from "./host-types.js";
+import { readHostApi, TYPES_FILE, writeTypes } from "./types.js";
 import { METRICS_USAGE, runMetrics } from "./metrics.js";
 import { CliError, formatIssues, type Issue } from "./report.js";
-import type { CanaryOptions } from "@graftweb/rootstock-protocol";
+import type { ApiDescription, CanaryOptions } from "@graftweb/rootstock-protocol";
 
 const USAGE = `rootstock <command> [options]
 
@@ -28,6 +29,9 @@ Commands:
       --strict              Fail on warnings too
   types [dir]             Write the worker's Env type from rootstock.json (rootstock dev keeps it up to date)
       --out <file>          Default <dir>/${TYPES_FILE}
+      --host-api <file|gateway>
+                            Also write <dir>/${HOST_TYPES_FILE}: HostClient, env.RS.host() typed from the host's
+                            OpenAPI document (a file, or "gateway": what the host put, with --url and --key as deploy)
   deploy [dir|file]       Upload a package and deploy it
       --url <url>           Gateway URL (env ROOTSTOCK_URL)
       --key <key>           Admin API key (env ROOTSTOCK_ADMIN_KEY)
@@ -179,6 +183,7 @@ async function main(argv: string[]): Promise<number> {
       "no-sourcemap": { type: "boolean" },
       against: { type: "string" },
       strict: { type: "boolean" },
+      "host-api": { type: "string" },
       ...ADMIN_OPTIONS,
       app: { type: "string" },
       expect: { type: "string" },
@@ -216,9 +221,15 @@ async function main(argv: string[]): Promise<number> {
       return failed ? 1 : 0;
     }
     case "types": {
-      const r = await writeTypes({ dir, ...(v.out ? { out: v.out } : {}) });
+      const source = v["host-api"];
+      let hostApi: ApiDescription | undefined;
+      if (source === "gateway") {
+        const target = await adminTarget(v, "types --host-api gateway");
+        hostApi = await admin("read the host's API", target.url, (await adminClient(target)).getHostApi());
+      } else if (source !== undefined) hostApi = await readHostApi(source);
+      const r = await writeTypes({ dir, ...(v.out ? { out: v.out } : {}), ...(hostApi ? { hostApi } : {}) });
       if (out.json) console.log(JSON.stringify(r));
-      else console.log((r.changed ? "wrote " : "unchanged ") + r.out);
+      else for (const f of [r, ...(r.host ? [r.host] : [])]) console.log((f.changed ? "wrote " : "unchanged ") + f.out);
       return 0;
     }
     case "deploy": {

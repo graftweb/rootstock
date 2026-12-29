@@ -65,7 +65,7 @@ export interface AuthOptions extends AuthDeps {
 }
 
 /** AuthState methods that do not change what context() returns; every other call drops cached contexts. */
-const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getGrant", "getConsent", "getRevokedBefore", "getAppRevokedBefore", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings"]);
+const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getHostApi", "getGrant", "getConsent", "getRevokedBefore", "getAppRevokedBefore", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings"]);
 
 /** The backend, telling `written` about every write to a tenant's state once it is done. */
 function watchWrites(backend: AuthBackend, written: (tenantId: string) => void): AuthBackend {

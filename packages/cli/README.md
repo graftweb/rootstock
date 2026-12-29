@@ -7,6 +7,7 @@ rootstock check                 # rootstock.json, the worker build, env names an
 rootstock check --against active  # …and the migrations of the active deployment are unchanged
 rootstock build                 # .rootstock/<id>-<version>.rootstock, prints the digest
 rootstock types                 # rootstock-env.d.ts: the worker's Env from rootstock.json
+rootstock types --host-api gateway  # …and rootstock-host.d.ts: HostClient, env.RS.host() typed from the host's OpenAPI
 rootstock dev                   # local Rootstock + local host; redeploys on every change
 rootstock serve --port 8787     # Rootstock on workerd with a data directory (control, sql and worker processes)
 rootstock deploy --url https://rs.example.com --key $ROOTSTOCK_ADMIN_KEY

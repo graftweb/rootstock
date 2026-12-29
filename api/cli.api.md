@@ -120,6 +120,8 @@ export declare const ENTRY_CANDIDATES: string[];
 
 export type Files = Map<string, Uint8Array>;
 
+export declare const HOST_TYPES_FILE = "rootstock-host.d.ts";
+
 export interface Issue {
     severity: "error" | "warning";
     where: string;
@@ -131,6 +133,17 @@ export declare const TYPES_FILE = "rootstock-env.d.ts";
 export interface TypesOptions {
     dir: string;
     out?: string;
+    hostApi?: ApiDescription;
+    hostOut?: string;
+}
+
+export interface TypesResult {
+    out: string;
+    changed: boolean;
+    host?: {
+        out: string;
+        changed: boolean;
+    };
 }
 
 export declare function admin<T>(what: string, url: string, p: Promise<T>): Promise<T>;
@@ -164,11 +177,15 @@ export declare function findEntry(dir: string, entry?: string): string;
 
 export declare function formatIssues(issues: readonly Issue[]): string;
 
+export declare function generateHostTypes(api: ApiDescription): string | undefined;
+
 export declare function generateTypes(manifest: RootstockManifest): string;
 
 export declare function lintMigration(path: string, sql: string): Issue[];
 
 export declare function migrationDirs(manifest: RootstockManifest): string[];
+
+export declare function readHostApi(file: string): Promise<ApiDescription>;
 
 export declare function readManifest(dir: string): Promise<{
     manifest: RootstockManifest;
@@ -186,10 +203,7 @@ export declare function scanSource(path: string, code: string, manifest: Rootsto
 
 export declare function serverPackageDir(from?: string): string;
 
-export declare function writeTypes(o: TypesOptions): Promise<{
-    out: string;
-    changed: boolean;
-}>;
+export declare function writeTypes(o: TypesOptions): Promise<TypesResult>;
 
 export declare function writeZip(files: Files): Uint8Array;
 ```

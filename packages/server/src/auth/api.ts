@@ -1,8 +1,8 @@
 /*
  * The HTTP part of auth: token exchange, JWKS, the operator API and auth's part of the admin API.
  */
-import { RootstockError, isAppId, jwkAlg, DIGEST_PATTERN, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
-import type { AppGrant, AppGrantInput, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import { RootstockError, isAppId, jwkAlg, DIGEST_PATTERN, MAX_HOST_API_BYTES, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
+import type { ApiDescription, AppGrant, AppGrantInput, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
 import type { AuthImpl } from "./auth.js";
 import { MAX_NAMED_CEILINGS, MAX_SCOPE_BYTES, requestIdOf } from "./auth.js";
 import { CEILING_NAME, SCOPE_NAME, authRequests, parseNamedCeiling } from "./scopes.js";
@@ -118,6 +118,20 @@ export function parseScopeDeclarations(v: unknown): HostScopes {
   return out;
 }
 
+/** The body of PUT /v1/host-api: { format: "openapi", document } or { format: "markdown", text }. */
+export function parseApiDescription(v: unknown): ApiDescription {
+  if (isObject(v) && v.format === "openapi") {
+    if (!isObject(v.document)) throw invalid("document must be an OpenAPI document (a JSON object)");
+    if (typeof v.document.openapi !== "string") throw invalid("document.openapi must be the OpenAPI version, such as \"3.1.0\"");
+    return { format: "openapi", document: v.document };
+  }
+  if (isObject(v) && v.format === "markdown") {
+    if (typeof v.text !== "string" || v.text.trim() === "") throw invalid("text must be a non-empty string");
+    return { format: "markdown", text: v.text };
+  }
+  throw invalid("the body must be { format: \"openapi\", document } or { format: \"markdown\", text }");
+}
+
 /** A grant as PUT /grant takes it: E_REQUEST_INVALID for anything else. */
 export function parseGrantInput(body: unknown): AppGrantInput {
   if (!isObject(body)) throw invalid("the grant must be an object");
@@ -214,6 +228,7 @@ function match(method: string, path: string): Handler | undefined {
   m = /^\/v1\/users\/([^/]+)\/revoke$/.exec(path);
   if (m) return method === "POST" ? revokeRoute(m[1]!) : notAllowed;
   if (path === "/v1/host-scopes") return method === "GET" || method === "PUT" ? hostScopesRoute : notAllowed;
+  if (path === "/v1/host-api") return method === "GET" || method === "PUT" || method === "DELETE" ? hostApiRoute : notAllowed;
   if (path === "/v1/policy") return method === "GET" || method === "PUT" ? policyRoute : notAllowed;
   if (path === "/v1/ceilings") return method === "GET" ? ceilingsRoute : notAllowed;
   m = /^\/v1\/ceilings\/([^/]+)$/.exec(path);
@@ -380,6 +395,30 @@ const hostScopesRoute: Handler = async (auth, request) => {
   const state = auth.backend.tenant(tenantId);
   if (request.method === "GET") return json(await state.getHostScopes());
   return json(await state.putHostScopes(parseScopeDeclarations(await jsonBody(request))));
+};
+
+const hostApiRoute: Handler = async (auth, request) => {
+  const { tenantId } = await auth.admin(request);
+  const state = auth.backend.tenant(tenantId);
+  if (request.method === "GET") {
+    const api = await state.getHostApi();
+    if (!api) throw new RootstockError("E_NOT_FOUND", "the host has not described its API");
+    return json(api);
+  }
+  if (request.method === "DELETE") {
+    if (!(await state.deleteHostApi())) throw new RootstockError("E_NOT_FOUND", "the host has not described its API");
+    return new Response(null, { status: 204 });
+  }
+  const text = await request.text();
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes > MAX_HOST_API_BYTES) throw invalid("the description has " + bytes + " bytes, over " + MAX_HOST_API_BYTES, { bytes, limit: MAX_HOST_API_BYTES });
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw invalid("the body must be JSON");
+  }
+  return json(await state.putHostApi(parseApiDescription(body)));
 };
 
 const policyRoute: Handler = async (auth, request) => {

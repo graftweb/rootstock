@@ -64,6 +64,8 @@ const RULES: Rule[] = [
   ["POST", /^\/users\/([^/]+)\/revoke$/, "user.revoke", pick("before", "apps")],
   ["POST", /^\/users\/([^/]+)\/purge$/, "user.purge"],
   ["PUT", /^\/host-scopes$/, "host-scopes.put"],
+  ["PUT", /^\/host-api$/, "host-api.put"],
+  ["DELETE", /^\/host-api$/, "host-api.delete"],
   ["PUT", /^\/policy$/, "policy.put"],
   ["POST", /^\/deployment-groups$/, "deployment-group.create", (body) => ({ group: body.id, apps: ((body.items as { appId: string; deployment: string }[] | undefined) ?? []).map((i) => ({ appId: i.appId, deployment: i.deployment })) })],
   ["POST", /^\/deployment-groups\/([^/]+)\/rollback$/, "deployment-group.rollback", (body) => ({ group: body.id })],

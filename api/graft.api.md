@@ -29,6 +29,7 @@ export interface DescribeInstallInput {
 export interface DescribeOptions {
     forApp?: string;
     describe(appId: string | undefined): Promise<AppDescription | AppDescription[] | undefined>;
+    host?(): Promise<HostDescription | undefined>;
 }
 
 export interface DirectToken {
@@ -111,6 +112,11 @@ export interface GraftManifestLike {
     extra?: Record<string, unknown>;
 }
 
+export interface HostDescription {
+    scopes?: HostScopes;
+    api?: ApiDescription;
+}
+
 export interface InstallDescription {
     appId: string;
     version: string;
@@ -182,6 +188,8 @@ export type WireBody = string | ArrayBuffer | ArrayBufferView | Blob | ReadableS
 export declare function describeBackendMarkdown(d: AppDescription): string;
 
 export declare function describeForAI(host: DescribeHost, options: DescribeOptions): Promise<string>;
+
+export declare function describeHostMarkdown(d: HostDescription): string;
 
 export declare function describeInstall(input: DescribeInstallInput): InstallDescription;
 

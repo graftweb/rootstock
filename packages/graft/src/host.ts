@@ -3,7 +3,7 @@
  * every request is the router's ctx.caller; nothing the app sends can change it.
  */
 import { GraftError, type CallContext, type ExposeOptions } from "@graftweb/host";
-import { APP_VERSION_HEADER, RESERVED_HEADER_PREFIX, isAppId, type AppDescription, type ErrorBody } from "@graftweb/rootstock-protocol";
+import { APP_VERSION_HEADER, RESERVED_HEADER_PREFIX, isAppId, type ApiDescription, type AppDescription, type ErrorBody, type HostScopes } from "@graftweb/rootstock-protocol";
 import { FETCH_METHOD, TOKEN_METHOD, type DirectToken, type FetchRequest, type FetchResponse, type TokenRequest, type WireBody } from "./wire.js";
 
 export * from "./wire.js";
@@ -334,6 +334,43 @@ export interface DescribeOptions {
    * forApp (or nothing for the host); return undefined when the app has no backend.
    */
   describe(appId: string | undefined): Promise<AppDescription | AppDescription[] | undefined>;
+  /**
+   * The host backend's API as backends call it with env.RS.host(): its scopes (GET /v1/host-scopes) and its
+   * description (GET /v1/host-api), through the host backend. Leave it out, or return undefined, for no such section.
+   */
+  host?(): Promise<HostDescription | undefined>;
+}
+
+/** What describeForAI says about the host backend's API. */
+export interface HostDescription {
+  scopes?: HostScopes;
+  api?: ApiDescription;
+}
+
+/** Markdown lines for an API description: its endpoints (OpenAPI) or its text. */
+function apiLines(api: ApiDescription | undefined): string[] {
+  if (api?.format === "markdown") return ["", api.text.trim()];
+  if (api?.format !== "openapi") return [];
+  const lines = ["", "Endpoints:", ""];
+  const paths = (api.document as { paths?: Record<string, Record<string, { summary?: string }>> }).paths ?? {};
+  for (const [path, ops] of Object.entries(paths)) {
+    for (const [m, op] of Object.entries(ops)) if (/^(get|put|post|delete|patch|head|options)$/.test(m)) lines.push("- `" + m.toUpperCase() + " " + path + "`" + (op?.summary ? ": " + op.summary : ""));
+  }
+  return lines;
+}
+
+/** Markdown for an AI prompt: the host backend's scopes and API, and how a backend calls it. */
+export function describeHostMarkdown(d: HostDescription): string {
+  const lines = ["## Host API (Rootstock)", ""];
+  lines.push("Call it from the app's backend worker: `const res = await env.RS.host().fetch(\"/path\", init)`; res is a standard Response. For the user of the request, within what the user and the app's grant allow; `env.RS.host({ as: \"app\" })` uses the app's own permissions (cron, queues).");
+  lines.push("Ask for a scope in rootstock.json as `host:<scope>` (auth.requests.app, or auth.requests.delegate for the user's).");
+  const scopes = Object.entries(d.scopes ?? {});
+  if (scopes.length) {
+    lines.push("", "Scopes:", "");
+    for (const [name, s] of scopes) lines.push("- `host:" + name + "`" + (s.description ? ": " + s.description : "") + (s.principals ? " (" + s.principals.join(", ") + ")" : ""));
+  }
+  lines.push(...apiLines(d.api));
+  return lines.join("\n");
 }
 
 /** Markdown for an AI prompt: a backend's version, scopes, public paths and API, and how an app calls it. */
@@ -348,22 +385,18 @@ export function describeBackendMarkdown(d: AppDescription): string {
     for (const [name, s] of scopes) lines.push("- `" + name + "`" + (s.description ? ": " + s.description : "") + (s.principals ? " (" + s.principals.join(", ") + ")" : ""));
   }
   if (d.public?.length) lines.push("", "Public paths (no credentials): " + d.public.map((p) => "`" + p + "`").join(", "));
-  if (d.api?.format === "markdown") lines.push("", d.api.text.trim());
-  else if (d.api?.format === "openapi") {
-    const paths = (d.api.document as { paths?: Record<string, Record<string, { summary?: string }>> }).paths ?? {};
-    lines.push("", "Endpoints:", "");
-    for (const [path, ops] of Object.entries(paths)) {
-      for (const [m, op] of Object.entries(ops)) if (/^(get|put|post|delete|patch|head|options)$/.test(m)) lines.push("- `" + m.toUpperCase() + " " + path + "`" + (op?.summary ? ": " + op.summary : ""));
-    }
-  }
+  lines.push(...apiLines(d.api));
   return lines.join("\n");
 }
 
-/** host.describeForAI with a section on the Rootstock backends the app (or the host) can call. */
+/** host.describeForAI with sections on the Rootstock backends the app (or the host) can call, and on the host's API. */
 export async function describeForAI(host: DescribeHost, options: DescribeOptions): Promise<string> {
   const text = host.describeForAI(options.forApp ? { forApp: options.forApp } : {});
-  const found = await options.describe(options.forApp);
+  const [found, own] = await Promise.all([options.describe(options.forApp), options.host?.()]);
   const list = found === undefined ? [] : Array.isArray(found) ? found : [found];
-  if (!list.length) return text;
-  return text.trimEnd() + "\n\n## Backends (Rootstock)\n\n" + list.map(describeBackendMarkdown).join("\n\n") + "\n";
+  const sections: string[] = [];
+  if (list.length) sections.push("## Backends (Rootstock)\n\n" + list.map(describeBackendMarkdown).join("\n\n"));
+  if (own && (own.api || Object.keys(own.scopes ?? {}).length)) sections.push(describeHostMarkdown(own));
+  if (!sections.length) return text;
+  return text.trimEnd() + "\n\n" + sections.join("\n\n") + "\n";
 }
