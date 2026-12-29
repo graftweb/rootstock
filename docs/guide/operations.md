@@ -1,7 +1,7 @@
 # Operations
 
 Running Rootstock in production: the topology, what to set up before tenants depend on it, keys, backups, monitoring,
-the circuit breaker, upgrades and capacity, and what to do in an incident. Each section links to the guide or design
+the circuit breaker, upgrades, capacity and sizing for business apps, and what to do in an incident. Each section links to the guide or design
 section with the details instead of repeating them.
 
 ## Topology
@@ -245,7 +245,7 @@ canary (`rootstock deploy --canary`) that rolls itself back.
 | Token exchanges per tenant (`token`); admin API (`admin`) | 100/s, burst 200; 50/s, burst 100 | `ROOTSTOCK_RATE_LIMITS` |
 | Failed authentications per address (`failure`) | 1/s, burst 20 | `ROOTSTOCK_RATE_LIMITS` |
 | Audit entries an app writes (`audit`); for one caller of it (`auditCaller`) | 20/s, burst 100; 2/s, burst 20 | `ROOTSTOCK_RATE_LIMITS` |
-| Wall clock: requests (to the headers); events | 30 s; 15 min | — |
+| Wall clock: requests (to the headers); events | 30 s; 10 min | — |
 | Subrequests per invocation | 1000 | the app's `limits.subrequests` |
 | Request body; package upload | 100 MB; 10 MB | — |
 | Assertion scope, exchange narrowing, one named ceiling; named ceilings per assertion; per tenant | 16 KiB; 32; 1000 | — |
@@ -262,6 +262,71 @@ with `--workers N`, and on Cloudflare with N isolates, a caller can get up to N 
 Self-hosted, the worker processes run every app, and one SQL process every database. CPU is the first limit, and nothing bounds an app's CPU time but
 the wall clock and the watchdog. Watch the machine's CPU and disk, and leave room on the disk for SQLite to grow.
 Uninstalled apps keep their data for `ROOTSTOCK_RETENTION_DAYS`.
+
+## Sizing for business apps
+
+The defaults above suit a tenant with a few apps and light traffic. A business deployment, such as an ERP with dozens
+of apps and hundreds of people at work at once, needs some of them raised, and a few planned around. These are
+starting points to adjust against the metrics and the `429` answers, not measured capacities. Size for the busy hour,
+not the daily average.
+
+**Requests.** Most apps' calls come from people clicking through screens. One screen is a few requests, so a person at
+work averages well under 1 request per second to any one app. The per-caller bucket (`caller`, 50/s, burst 100) covers
+that. The per-app total is what runs out first.
+
+| What | How to size it | Suggested start |
+|---|---|---|
+| `app` of an app many people use (orders, inventory) | people active in the busy hour × requests per person per second × 2 | 300/s, burst 600 for some 300 people at once |
+| `app` of an app other apps call (customers, products, prices) | the sum of its callers' rates: calls through `env.RS.app()` count against the target's total, once per hop and per item of a fan-out | as much as its callers' totals together |
+| `caller` | leave it, unless one user's automation (an import, a sync) is meant to go faster | 50/s, burst 100 |
+| `anonymous`, `anonymousCaller` | webhooks and public pages only | the defaults |
+| `token` (per tenant) | users × apps they use in a token's lifetime ÷ `accessTokenTtlSeconds` (300 s). The host's token client caches tokens until 30 s before they expire | the default for 500 users of 10 apps (about 20/s) |
+| `admin` (per tenant) | deployments, grants and consents. Bulk work (consents for every user, a migration of many apps) should go at a steady pace | the default, with bulk work held under 50/s |
+| `audit`, `auditCaller` (`env.RS.audit`) | one entry per business action, not per request | the defaults (20/s for an app, 2/s for one user) |
+
+**How the limits fit together.** The operator sets how far each limit may go, and the tenant sets each app's own
+limits within that:
+
+1. The operator sets the platform's defaults and ceilings in `ROOTSTOCK_RATE_LIMITS`. For a business deployment, keep the
+   defaults and raise the ceiling, so that tenants can raise their busy apps themselves:
+   `{"ceiling": {"app": {"rate": 1000, "burst": 2000}, "caller": {"rate": 100, "burst": 200}}}`.
+2. For one app that needs more, the operator sets that app's ceiling with `PUT /v1/tenants/{t}/apps/{a}/rate-limit-ceiling`.
+3. The tenant sets the app's limits up to its ceiling with `PUT /v1/apps/{a}/rate-limits` (host client:
+   `admin.putRateLimits`), and `GET` shows what applies.
+
+Lowering a ceiling also lowers the limits already set under it. Watch `detail.limit` in `429` answers and
+`requests` in `GET /v1/apps/{a}/metrics`: they show which bucket to raise. Self-hosted with `--workers N` (and on Cloudflare with N isolates), one caller can get up to N times `caller`, while
+the per-app totals stay exact.
+
+**Storage.** An app's SQL, KV and blob resources share 100 MiB unless the host sets their quotas
+(`PUT /v1/apps/{a}/resources`). Business data outgrows that, so set a quota for each resource you expect to grow. Size
+it as rows × bytes per row, doubled for indexes, plus a year of growth, and check
+`GET /v1/apps/{a}/usage` monthly.
+
+- Keep files (attachments, scans, exports) in a blob resource, not in SQL: a row is at most 2 MB, and a database
+  stays faster when it holds records only.
+- One SQL resource is one database whose statements run one at a time. Keep `batch()` calls short, and move long
+  reports to a queue, where an event has 10 minutes instead of a request's 30 seconds.
+- Data that several apps read, such as master data, can go in a shared KV or blob resource. Its quota is its own
+  (100 MiB by default, `PUT /v1/shared/{type}/{name}`), and it is counted once, however many apps use it.
+
+**People and roles.** Write each role's permissions once as a named ceiling (`PUT /v1/ceilings/{name}`) and put
+`role:<name>` in assertions. A ceiling written out in full grows with every app and scope, and some 250 entries already
+make a token longer than nginx accepts in one header by default ([Reverse proxy and TLS](#reverse-proxy-and-tls-self-hosted)); a token that names
+roles stays under 1 KB. Changing a role then applies to live tokens within `ROOTSTOCK_AUTH_CACHE_MS`.
+
+**Logs and audit.** Rootstock keeps logs and audit entries for operations, not as an archive:
+
+- An app's log keeps 5000 entries for at most 7 days. A busy app reaches 5000 within minutes, so collect the JSON lines
+  (stdout, or Workers Logs on Cloudflare) if you need more.
+- The audit log keeps a tenant's last 100,000 entries for at most 400 days, the entries apps write included. 50,000
+  business actions a day fill it in two days. Copy it regularly to your own storage: page through
+  `GET /v1/audit?after=<cursor>` every few minutes and keep the last cursor.
+
+**Work that does not fit in a request.** A request has 30 seconds to its response headers and 1000 subrequests
+(binding calls, `env.RS` calls, `fetch()`). A month-end close, an import of a large file or a report over a year
+of orders does not fit. Queue it in steps (an event has 10 minutes and its own subrequests), write progress to SQL,
+and let the front end poll or stream.
 
 ## Incidents
 
