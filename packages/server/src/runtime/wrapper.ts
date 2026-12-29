@@ -24,6 +24,10 @@
  * no strike; waiting on its own code, its SQL or the internet, the runtime's wall clock decides
  * and counts. Limit errors those calls reject with are not the app's either: they get no
  * LIMIT_HEADER.
+ *
+ * For Server-Timing, the wrapper also counts an invocation's binding calls by kind and adds up how
+ * long each took, until the response: TIMING_HEADER on the response says so, and the runtime turns
+ * it into Server-Timing entries.
  */
 import { EVENTS_PATH, PRINCIPAL_HEADER, REQUEST_ID_HEADER } from "@graftweb/rootstock-protocol";
 import { MAX_CONSOLE_BATCH, MAX_MESSAGE } from "../observe/entries.js";
@@ -45,6 +49,8 @@ export const LIMIT_ERROR = /too many subrequests|exceeded (?:its )?cpu|cpu time 
 export const LIMIT_HEADER = "Rootstock-Limit-Exceeded";
 /** Response header by which the wrapper tells the runtime that the wall clock ran out while the app waited on the platform (it never leaves the runtime). */
 export const PLATFORM_WAIT_HEADER = "Rootstock-Platform-Wait";
+/** Response header by which the wrapper tells the runtime an invocation's binding calls, as Server-Timing entries (it never leaves the runtime). */
+export const TIMING_HEADER = "Rootstock-Timing";
 /** How long before the wall clock the wrapper answers for an invocation that waits on the platform. */
 export const PLATFORM_WAIT_MARGIN_MS = 250;
 
@@ -71,6 +77,7 @@ const BASE = "http://rootstock.invalid";
 const LIMIT = ${LIMIT_ERROR.toString()};
 const LIMIT_HEADER = ${JSON.stringify(LIMIT_HEADER)};
 const PLATFORM_WAIT_HEADER = ${JSON.stringify(PLATFORM_WAIT_HEADER)};
+const TIMING_HEADER = ${JSON.stringify(TIMING_HEADER)};
 const PLATFORM_WAIT_MARGIN_MS = ${PLATFORM_WAIT_MARGIN_MS};
 const MAX_LOGS = ${MAX_CONSOLE_BATCH - 1};
 const MAX_MESSAGE = ${MAX_MESSAGE};
@@ -120,7 +127,7 @@ async function flushLogs(rs) {
   }
 }
 
-// The current invocation: its subrequests { n, limit } and the platform calls it waits on (waits).
+// The current invocation: its subrequests { n, limit }, the platform calls it waits on (waits) and its binding calls by kind (timing).
 const invocation = new AsyncLocalStorage();
 function count() {
   const c = invocation.getStore();
@@ -142,7 +149,22 @@ function waiting(result) {
   );
   return result;
 }
-function counted(raw, platformCall) {
+// A binding call: counted for its kind, with how long it took.
+function timed(kind, result) {
+  const c = invocation.getStore();
+  if (!c || !result || typeof result.then !== "function") return result;
+  const t = (c.timing[kind] ??= { n: 0, ms: 0 });
+  t.n++;
+  const started = Date.now();
+  const done = () => {
+    t.ms += Date.now() - started;
+  };
+  result.then(done, done);
+  return result;
+}
+function counted(raw, kind) {
+  // SQL is the app's own work; KV, blobs and queues are the platform's.
+  const platformCall = kind !== "sql";
   return new Proxy(raw, {
     get(target, key) {
       const value = target[key];
@@ -150,11 +172,19 @@ function counted(raw, platformCall) {
       // An RPC stub's members are stubs too: call them as methods, never through .apply.
       return (...args) => {
         count();
-        const result = target[key](...args);
+        const result = timed(kind, target[key](...args));
         return platformCall ? waiting(result) : result;
       };
     },
   });
+}
+// The response with the invocation's binding calls, for the runtime.
+function withTiming(response, store) {
+  const kinds = Object.entries(store.timing);
+  if (kinds.length === 0 || response.status === 101) return response;
+  const out = new Response(response.body, response);
+  out.headers.set(TIMING_HEADER, kinds.map(([kind, t]) => kind + ";dur=" + t.ms + ';desc="' + t.n + '"').join(", "));
+  return out;
 }
 const platformFetch = globalThis.fetch;
 globalThis.fetch = function fetch(input, init) {
@@ -162,9 +192,11 @@ globalThis.fetch = function fetch(input, init) {
   return platformFetch(input, init);
 };
 // Run an invocation; with budgetMs, answer for it when the wall clock is about to run out while it waits on the platform.
-async function track(raw, budgetMs, requestId, fn) {
+function invocationStore(raw) {
   const limit = raw[META]?.subrequests;
-  const store = { n: 0, limit: typeof limit === "number" ? limit : Infinity, waits: 0 };
+  return { n: 0, limit: typeof limit === "number" ? limit : Infinity, waits: 0, timing: {} };
+}
+async function track(store, budgetMs, requestId, fn) {
   const result = invocation.run(store, fn);
   if (typeof budgetMs !== "number") return await result;
   let timer;
@@ -190,7 +222,7 @@ function envFor(raw, rs) {
     const copy = { ...raw };
     delete copy[META];
     // SQL is the app's own work; KV, blobs and queues are the platform's.
-    for (const [name, kind] of Object.entries(raw.__rootstock_bindings ?? {})) if (copy[name]) copy[name] = counted(copy[name], kind !== "sql");
+    for (const [name, kind] of Object.entries(raw.__rootstock_bindings ?? {})) if (copy[name]) copy[name] = counted(copy[name], kind);
     const wrapped = wrapEnv(copy);
     resources = wrapped.__rootstock_resources ?? raw.__rootstock_resources ?? {};
     // Short values would mask ordinary words.
@@ -342,12 +374,13 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     const ctx = context(this.ctx, principal);
     if (requestId) inflight.add(requestId);
     let response;
+    const store = invocationStore(this.env);
     try {
       if (typeof app.fetch !== "function") response = errorResponse("E_NOT_FOUND", 404, "the app's worker has no fetch handler", requestId);
-      else response = await track(this.env, budgetMs, requestId, () => app.fetch(request, env, ctx));
+      else response = withTiming(await track(store, budgetMs, requestId, () => app.fetch(request, env, ctx)), store);
     } catch (e) {
       capture("exception", "error", [e]);
-      response = failure(e, requestId);
+      response = withTiming(failure(e, requestId), store);
     }
     await flushLogs(rs);
     if (requestId) inflight.delete(requestId);
@@ -363,7 +396,7 @@ export class ${WRAPPER_ENTRYPOINT} extends WorkerEntrypoint {
     const ctx = context(this.ctx, principal);
     if (requestId) inflight.add(requestId);
     try {
-      return await track(this.env, budgetMs, requestId, () => dispatch(type, body, principal, env, ctx));
+      return await track(invocationStore(this.env), budgetMs, requestId, () => dispatch(type, body, principal, env, ctx));
     } catch (e) {
       capture("exception", "error", [e]);
       return failure(e, requestId);

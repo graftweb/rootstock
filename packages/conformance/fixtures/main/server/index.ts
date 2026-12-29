@@ -142,6 +142,12 @@ export default {
       }
       return json({ ...out, unchanged: (await sum()) === before });
     }
+    // Server-Timing: the app's own entry, kept, and three SQL calls and one KV call the platform counts.
+    if (path === "/timing") {
+      for (let i = 0; i < 3; i++) await env.DB.prepare("SELECT ? AS n").bind(i).first();
+      await env.CACHE.get("timing");
+      return new Response("ok", { headers: { "server-timing": 'own;desc="the app"' } });
+    }
     if (path === "/sql/meta") return attempt(async () => (await env.DB.prepare("UPDATE items SET name = name WHERE 1").run()).meta.changes);
     if (path === "/sql/raw") return attempt(() => env.DB.prepare("SELECT 1 AS one, 'x' AS two").raw({ columnNames: true }));
     if (path === "/sql/bad") return attempt(() => env.DB.prepare("SELEC nothing").all());
