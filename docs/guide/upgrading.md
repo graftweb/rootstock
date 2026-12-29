@@ -4,6 +4,17 @@ Rootstock keeps its data across versions: a newer server reads what an older one
 
 Rehearse an upgrade with the drill in `packages/conformance/upgrade`: it writes data with a released version and checks it after upgrading to the checkout (see [the conformance README](../../packages/conformance/README.md#upgrade-drill)).
 
+## From 0.5.0
+
+Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. There are no new Durable Object classes.
+
+What behaves differently ([release notes](../release-notes/0.6.0.md#upgrading-from-05)):
+
+- A package whose manifest has `exports` or a `readFrom` binding deploys only to a 0.6 platform.
+- A `sql` resource with `readFrom` has no `migrations`: code that reads every `sql` resource's migrations should skip it. Grants can hold `infra:sql:<app>/<binding>` permissions.
+- `GET` and `DELETE /v1/tenants/{id}` of a tenant that is not registered answer `E_NOT_FOUND` as before, without creating the tenant's auth state.
+- On Cloudflare, `rs-gateway` in `Server-Timing` carries the gateway's data center as `desc`.
+
 ## From 0.4.0
 
 Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. There are no new Durable Object classes; the operator's package catalog is a registry object of its own, created when first used.
