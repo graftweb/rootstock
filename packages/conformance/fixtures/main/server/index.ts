@@ -92,6 +92,31 @@ export default {
     if (path === "/sql/meta") return attempt(async () => (await env.DB.prepare("UPDATE items SET name = name WHERE 1").run()).meta.changes);
     if (path === "/sql/raw") return attempt(() => env.DB.prepare("SELECT 1 AS one, 'x' AS two").raw({ columnNames: true }));
     if (path === "/sql/bad") return attempt(() => env.DB.prepare("SELEC nothing").all());
+    // Which virtual table modules SQL accepts: each one created, used and dropped, or its error code.
+    if (path === "/sql/modules") {
+      const tries: Record<string, string[]> = {
+        fts5: ["CREATE VIRTUAL TABLE vt_fts5 USING fts5(body)", "INSERT INTO vt_fts5 (body) VALUES ('hello world')", "SELECT count(*) AS n FROM vt_fts5 WHERE vt_fts5 MATCH 'hello'"],
+        "fts5 trigram": ["CREATE VIRTUAL TABLE vt_tri USING fts5(body, tokenize = 'trigram')", "INSERT INTO vt_tri (body) VALUES ('中文全文检索')", "SELECT count(*) AS n FROM vt_tri WHERE vt_tri MATCH '全文检'"],
+        "fts5 unicode61": ["CREATE VIRTUAL TABLE vt_uni USING fts5(body, tokenize = 'unicode61')", "INSERT INTO vt_uni (body) VALUES ('中文全文检索')", "SELECT count(*) AS n FROM vt_uni WHERE vt_uni MATCH '全文检'"],
+        rtree: ["CREATE VIRTUAL TABLE vt_rtree USING rtree(id, minX, maxX)", "INSERT INTO vt_rtree VALUES (1, 0, 10)", "SELECT count(*) AS n FROM vt_rtree WHERE minX <= 5 AND maxX >= 5"],
+        fts4: ["CREATE VIRTUAL TABLE vt_fts4 USING fts4(body)"],
+        fts3: ["CREATE VIRTUAL TABLE vt_fts3 USING fts3(body)"],
+        geopoly: ["CREATE VIRTUAL TABLE vt_geo USING geopoly(a)"],
+        json_each: ["SELECT count(*) AS n FROM json_each('[1,2,3]')"],
+      };
+      const out: Record<string, unknown> = {};
+      for (const [name, statements] of Object.entries(tries)) {
+        try {
+          let last: unknown;
+          for (const q of statements) last = (await env.DB.prepare(q).all()).results;
+          out[name] = { ok: true, value: last };
+        } catch (e) {
+          out[name] = { ok: false, code: await codeOf(e), message: String((e as Error).message ?? e) };
+        }
+      }
+      for (const t of ["vt_fts5", "vt_tri", "vt_uni", "vt_rtree"]) await env.DB.prepare("DROP TABLE IF EXISTS " + t).run().catch(() => {});
+      return json(out);
+    }
     if (path === "/sql/fill") {
       // About 100 KB in one statement: over a quota set just above the database's size.
       await env.DB.exec("CREATE TABLE IF NOT EXISTS fill (b BLOB)");

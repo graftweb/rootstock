@@ -105,15 +105,18 @@ interface NodeDatabase {
 
 const TRANSACTION = /^(BEGIN|COMMIT|END|ROLLBACK|SAVEPOINT|RELEASE)$/i;
 const FORBIDDEN = /^(ATTACH|DETACH|VACUUM)$/i;
+/** The virtual table modules the platform's SQLite accepts; it refuses others (fts3, fts4, geopoly…) as not authorized. */
+const VIRTUAL_MODULES = new Set(["fts5", "rtree", "rtree_i32"]);
+const VIRTUAL_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\b[\s\S]*?\bUSING\s+([A-Za-z0-9_]+)/i;
 
-/** The statements of a SQL text, without comments and string contents, each as its first keyword. */
-function statements(sql: string): string[] {
-  const out: string[] = [];
+/** The statements of a SQL text, without comments and string contents: each one's first keyword and text. */
+function statements(sql: string): { keyword: string; text: string }[] {
+  const out: { keyword: string; text: string }[] = [];
   let current = "";
   let i = 0;
   const flush = () => {
     const word = /^\s*([A-Za-z]+)/.exec(current)?.[1];
-    if (current.trim()) out.push(word ?? "");
+    if (current.trim()) out.push({ keyword: word ?? "", text: current });
     current = "";
   };
   while (i < sql.length) {
@@ -142,9 +145,11 @@ function statements(sql: string): string[] {
 
 function guard(sql: string, single: boolean): void {
   const list = statements(sql);
-  for (const keyword of list) {
+  for (const { keyword, text } of list) {
     if (TRANSACTION.test(keyword)) throw new RootstockError("E_SQL_TX_UNSUPPORTED", keyword.toUpperCase() + " is not supported");
     if (FORBIDDEN.test(keyword)) throw new RootstockError("E_SQL", keyword.toUpperCase() + " is not allowed", { cause: "not authorized" });
+    const module = VIRTUAL_TABLE.exec(text)?.[1];
+    if (module !== undefined && !VIRTUAL_MODULES.has(module.toLowerCase())) throw new RootstockError("E_SQL", "not authorized: SQLITE_AUTH", { cause: "not authorized: SQLITE_AUTH" });
   }
   if (single && list.length !== 1) throw new RootstockError("E_SQL", list.length === 0 ? "no SQL statement" : "prepare() takes one statement; use batch() for several", { statements: list.length });
 }

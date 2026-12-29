@@ -215,6 +215,17 @@ describe("sql", () => {
     expect(await value(t.call(MAIN, "/sql/raw"))).toEqual([["one", "two"], [1, "x"]]);
   });
 
+  it("allows the virtual table modules fts5 (with the trigram tokenizer) and rtree, and refuses fts3, fts4 and geopoly", async () => {
+    const m = (await (await t.call(MAIN, "/sql/modules")).json()) as Record<string, { ok: boolean; value?: { n: number }[]; code?: string }>;
+    expect(m.fts5).toEqual({ ok: true, value: [{ n: 1 }] });
+    // unicode61 does not split text without spaces, such as Chinese; trigram finds any substring of three characters or more.
+    expect(m["fts5 trigram"]).toEqual({ ok: true, value: [{ n: 1 }] });
+    expect(m["fts5 unicode61"]).toEqual({ ok: true, value: [{ n: 0 }] });
+    expect(m.rtree).toEqual({ ok: true, value: [{ n: 1 }] });
+    expect(m.json_each).toEqual({ ok: true, value: [{ n: 3 }] });
+    for (const refused of ["fts3", "fts4", "geopoly"]) expect(m[refused]).toMatchObject({ ok: false, code: "E_SQL" });
+  });
+
   it("fails bad statements with E_SQL", async () => {
     expect(await outcome(t.call(MAIN, "/sql/bad"))).toMatchObject({ ok: false, code: "E_SQL" });
   });
