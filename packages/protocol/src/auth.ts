@@ -16,8 +16,9 @@ export interface UserAssertion {
   jti: string;
   /**
    * The user's ceiling, space separated; "*" means no ceiling (the host trusts silently). Entries
-   * are full names ("app:<appId>:<scope>", "app:<appId>:*", "host:<scope>", "host:*") or bare scope
-   * names, which mean scopes of the exchange's target app.
+   * are full names ("app:<appId>:<scope>", "app:<appId>:*", "host:<scope>", "host:*"), bare scope
+   * names, which mean scopes of the exchange's target app, or "role:<name>", a named ceiling of the
+   * tenant (PUT /v1/ceilings/{name}; at most 32). At most 16 KiB.
    */
   scope: string;
   /** The source app. A Graft host proxy takes it from the router's caller, never from the app. */
@@ -69,8 +70,8 @@ export interface AccessTokenClaims {
   /** RFC 8693 actor. */
   act?: { sub: string; act?: unknown };
   /**
-   * aud "app:<appId>": the user's ceiling in full names (the gateway intersects it again on every
-   * request). aud "host": the effective host scopes, local names.
+   * aud "app:<appId>": the user's ceiling in full names and "role:<name>" entries (the gateway
+   * expands and intersects it again on every request). aud "host": the effective host scopes, local names.
    */
   scope: string;
   /** aud "host": host scopes (local names) the host declares but the call lost, and why; see Principal.denied. */

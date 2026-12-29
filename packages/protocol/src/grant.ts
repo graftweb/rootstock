@@ -45,6 +45,24 @@ export interface UserConsent {
   expiresAt?: number;
 }
 
+/**
+ * A named ceiling (a role): a set of full permission names that assertions refer to as
+ * "role:<name>". The gateway expands it on every request, so a token stays small however many
+ * permissions the role has, and changing the role applies to tokens already issued.
+ */
+export interface NamedCeiling {
+  name: string;
+  /** Full permission names, space separated, normalized. */
+  scope: string;
+  /** Epoch milliseconds. */
+  updatedAt: number;
+}
+
+/** PUT /v1/ceilings/{name}: full permission names, space separated ("app:<appId>:<scope>", "host:<scope>", "*"). */
+export interface NamedCeilingInput {
+  scope: string;
+}
+
 export interface TenantAuthPolicy {
   /** Lifetime of access tokens. Default 300. */
   accessTokenTtlSeconds: number;

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AppGrant, RootstockManifest } from "@graftweb/rootstock-protocol";
 import {
+  ceilingRoles,
   denialOf,
+  expandCeiling,
+  parseNamedCeiling,
   authRequests,
   ceilingAllowsApp,
   ceilingAllowsHost,
@@ -73,6 +76,21 @@ describe("permissions", () => {
       { resource: "app:a", access: ["y"] },
       { resource: "host:p", access: ["call"] },
     ]);
+  });
+});
+
+describe("named ceilings", () => {
+  it("keep role:<name> entries in a ceiling and expand them", () => {
+    const c = normalizeCeiling("role:sales role:bad/name read role:", "t");
+    expect(c).toEqual(["role:sales", "app:t:read"]);
+    expect(ceilingRoles(c)).toEqual(["sales"]);
+    expect(expandCeiling(c, { sales: ["app:a:x", "app:t:read"] })).toEqual(["app:a:x", "app:t:read"]);
+    expect(expandCeiling(["role:gone", "host:p"], {})).toEqual(["host:p"]);
+  });
+  it("are defined in full names, without other named ceilings", () => {
+    expect(parseNamedCeiling(" app:a:x  host:*  app:a:x * ")).toEqual(["app:a:x", "host:*", "*"]);
+    expect(() => parseNamedCeiling("read")).toThrow(/full permission name/);
+    expect(() => parseNamedCeiling("role:x")).toThrow(/do not refer/);
   });
 });
 

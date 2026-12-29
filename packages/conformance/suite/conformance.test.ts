@@ -84,6 +84,30 @@ describe("handler and principal", () => {
     expect(p.denied).toEqual({ "items.write": "ceiling", "items.public": "ceiling" });
   });
 
+  it("expands a named ceiling on every request, so that changing it applies to live tokens", async () => {
+    const role = "conf-reader";
+    await t.admin.putCeiling(role, "app:" + MAIN + ":items.read");
+    try {
+      const { access_token } = await t.tokens.exchange({ app: MAIN, userId: "erin", scope: "role:" + role });
+      expect(access_token.length).toBeLessThan(1000);
+      const whoami = async () => (await (await fetch(appUrl(target.url, t.tenantId, MAIN, "/whoami"), { headers: { authorization: "Bearer " + access_token } })).json()) as Principal;
+      const p = await whoami();
+      expect(p.scopes).toEqual(["items.read"]);
+      expect(p.ceiling).toEqual(["role:" + role]);
+      await t.admin.putCeiling(role, "app:" + MAIN + ":*");
+      expect((await eventually(whoami, (q) => q.scopes.includes("items.write"), 10_000)).scopes).toEqual(expect.arrayContaining(["items.read", "items.write"]));
+    } finally {
+      await t.admin.deleteCeiling(role);
+    }
+  });
+
+  it("refuses an assertion whose scope is over 16 KiB, and one naming an unknown ceiling", async () => {
+    const scope = Array.from({ length: 800 }, (_, i) => "app:conformance.m" + String(i).padStart(4, "0") + ":*").join(" ");
+    const refused = (s: string) => t.tokens.exchange({ app: MAIN, userId: "erin", scope: s }).then(() => undefined, (e: { code?: string; detail?: unknown }) => e);
+    expect(await refused(scope)).toMatchObject({ code: "E_ASSERTION_INVALID", detail: { limit: 16 * 1024 } });
+    expect(await refused("role:conf-nobody")).toMatchObject({ code: "E_ASSERTION_INVALID" });
+  });
+
   it("refuses a token for nothing of the app, naming the permissions in full and the reason", async () => {
     const e = await t.tokens.exchange({ app: MAIN, userId: "bob", scope: "app:" + PEER + ":peer.read" }).then(
       () => undefined,

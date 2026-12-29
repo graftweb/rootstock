@@ -24,7 +24,7 @@ import { handleApi } from "./api.js";
 import { cacheWindow, ContextCache } from "./cache.js";
 import { TenantKeys } from "./jwks.js";
 import { KeyRing } from "./keys.js";
-import { denialOf, effectiveAppScopes, effectiveHostScopes, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
+import { ceilingRoles, denialOf, effectiveAppScopes, effectiveHostScopes, expandCeiling, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
 import type { Effective } from "./scopes.js";
 import type { AuthMethod, RemoteAuthState, StoredConsent, TenantContext } from "./store.js";
 
@@ -36,6 +36,16 @@ export const CLOCK_SKEW_SECONDS = 60;
 export const MAX_CHAIN = 4;
 /** Name of the platform's auth object (tenant ids cannot contain "_"). */
 export const PLATFORM_OBJECT = "__platform";
+/**
+ * Longest scope an assertion, an exchange's narrowing or a named ceiling may have, UTF-8 bytes. Every
+ * request carries the token, and a token is about 4/3 of its scope plus 450 bytes (some 22 KB at the
+ * limit): name a ceiling with "role:<name>" to keep tokens small.
+ */
+export const MAX_SCOPE_BYTES = 16 * 1024;
+/** Most named ceilings ("role:<name>") one assertion may refer to. */
+export const MAX_CEILING_REFS = 32;
+/** Most named ceilings a tenant may define. */
+export const MAX_NAMED_CEILINGS = 1000;
 /** Bounds on TenantAuthPolicy.accessTokenTtlSeconds, seconds. */
 export const TOKEN_TTL_MIN = 30;
 export const TOKEN_TTL_MAX = 3600;
@@ -54,7 +64,7 @@ export interface AuthOptions extends AuthDeps {
 }
 
 /** AuthState methods that do not change what context() returns; every other call drops cached contexts. */
-const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getGrant", "getConsent", "getRevokedBefore", "useJti", "tenantByIssuer", "signingKeys"]);
+const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getGrant", "getConsent", "getRevokedBefore", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings", "countCeilings"]);
 
 /** The backend, telling `written` about every write to a tenant's state once it is done. */
 function watchWrites(backend: AuthBackend, written: (tenantId: string) => void): AuthBackend {
@@ -191,9 +201,9 @@ export class AuthImpl implements Auth {
     this.backend = watchWrites(options.backend ?? durableBackend(env), (tenantId) => this.contexts.invalidate(tenantId));
   }
 
-  /** What a request needs from the tenant: from the isolate's cache, at most the cache window old. */
-  context(tenantId: string, userId: string | undefined, appIds: string[]): Promise<TenantContext> {
-    return this.contexts.get(tenantId, userId, appIds, () => this.backend.tenant(tenantId).context(userId, appIds));
+  /** What a request needs from the tenant: from the isolate's cache, at most the cache window old. `ceilings`: named ceilings to read. */
+  context(tenantId: string, userId: string | undefined, appIds: string[], ceilings: string[] = []): Promise<TenantContext> {
+    return this.contexts.get(tenantId, userId, appIds, () => this.backend.tenant(tenantId).context(userId, appIds, ceilings), ceilings);
   }
 
   nowSeconds(): number {
@@ -381,15 +391,15 @@ export class AuthImpl implements Auth {
     const c = await this.verifyAccessToken(token, `app:${target.appId}`, target.tenantId);
     const sub = str(c.sub);
     const azp = str(c.azp);
-    const ctx = await this.context(target.tenantId, sub, azp !== undefined ? [azp] : []);
+    const ceiling = c.scope.split(" ").filter((s) => s !== "");
+    const ctx = await this.context(target.tenantId, sub, azp !== undefined ? [azp] : [], ceilingRoles(ceiling));
     if (!ctx.tenant) throw new RootstockError("E_TOKEN_INVALID", "unknown tenant");
     if (sub !== undefined && ctx.revokedBefore !== undefined && c.iat * 1000 < ctx.revokedBefore) throw new RootstockError("E_TOKEN_INVALID", "revoked", { reason: "revoked" });
     const hostDelegated = c.act?.sub === "host";
     const via = c.via ?? "direct";
     if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });
-    const ceiling = c.scope.split(" ").filter((s) => s !== "");
     const e = this.userScopes(ctx, target.appId, manifest, {
-      ceiling,
+      ceiling: expandCeiling(ceiling, ctx.ceilings),
       ...(sub !== undefined ? { sub } : {}),
       ...(azp !== undefined ? { azp } : {}),
       consentRequired: this.clientConsentRequired(ctx, { hostDelegated, ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), target: target.appId }),
@@ -444,7 +454,7 @@ export class AuthImpl implements Auth {
     if (chain.length > MAX_CHAIN) throw new RootstockError("E_CHAIN_TOO_LONG", `${chain.join(" → ")} → ${target.appId}`, { chain });
     const mode = this.mode(from, options);
     const userId = mode.kind === "app" ? undefined : mode.userId;
-    const ctx = await this.context(caller.tenantId, userId, [caller.appId]);
+    const ctx = await this.context(caller.tenantId, userId, [caller.appId], mode.kind === "propagate" ? ceilingRoles(mode.ceiling) : []);
     const grant = ctx.grants[caller.appId];
     const self = caller.appId === target.appId;
     const base = { tenantId: caller.tenantId, requestId: from.requestId, chain };
@@ -472,7 +482,7 @@ export class AuthImpl implements Auth {
     const e = effectiveAppScopes(target.appId, {
       declared: target.manifest.auth?.scopes,
       who: userId === undefined ? "anonymous" : "user",
-      ceiling,
+      ceiling: expandCeiling(ceiling, ctx.ceilings),
       via: { permissions: grant?.delegate, self },
       ...(consent !== undefined ? { consent } : {}),
     });
@@ -495,7 +505,7 @@ export class AuthImpl implements Auth {
     if (from.tenantId !== caller.tenantId) throw new RootstockError("E_FORBIDDEN", "the principal belongs to another tenant");
     const mode = this.mode(from, options);
     const userId = mode.kind === "app" ? undefined : mode.userId;
-    const ctx = await this.context(caller.tenantId, userId, [caller.appId]);
+    const ctx = await this.context(caller.tenantId, userId, [caller.appId], mode.kind === "propagate" ? ceilingRoles(mode.ceiling) : []);
     const url = ctx.tenant?.hostUrl;
     if (!url) throw new RootstockError("E_NOT_FOUND", "the tenant registered no hostUrl");
     const grant = ctx.grants[caller.appId];
@@ -503,7 +513,7 @@ export class AuthImpl implements Auth {
     if (mode.kind === "app") {
       e = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.app, self: false } });
     } else {
-      const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId, mode.userId).scopes) : mode.ceiling;
+      const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId, mode.userId).scopes) : expandCeiling(mode.ceiling, ctx.ceilings);
       const consentRequired = mode.kind === "propagate" && ctx.policy.requireConsentForDelegation && userId !== undefined;
       e = effectiveHostScopes({
         declared: ctx.hostScopes,
@@ -585,8 +595,17 @@ export class AuthImpl implements Auth {
     if (p.via !== undefined && p.via !== "graft" && p.via !== "direct") throw new RootstockError("E_ASSERTION_INVALID", 'via is "graft" or "direct"');
     if (p.target !== undefined && p.target !== appId) throw new RootstockError("E_ASSERTION_INVALID", "the assertion is bound to another target");
     if (typeof p.scope !== "string") throw new RootstockError("E_ASSERTION_INVALID", "scope is required");
+    for (const [what, scope] of [["the assertion's scope", p.scope], ["scope", form.scope]] as const) {
+      const bytes = scope === undefined ? 0 : new TextEncoder().encode(scope).length;
+      if (bytes > MAX_SCOPE_BYTES) {
+        throw new RootstockError(what === "scope" ? "E_REQUEST_INVALID" : "E_ASSERTION_INVALID", `${what} has ${bytes} bytes, over ${MAX_SCOPE_BYTES}: name the ceiling (role:<name>) instead of listing it`, { bytes, limit: MAX_SCOPE_BYTES });
+      }
+    }
+    let ceiling = normalizeCeiling(p.scope, appId);
+    const roles = ceilingRoles(ceiling);
+    if (roles.length > MAX_CEILING_REFS) throw new RootstockError("E_ASSERTION_INVALID", `the assertion refers to ${roles.length} named ceilings, over ${MAX_CEILING_REFS}`);
     if (!audienceIncludes(p.aud, ["rootstock", this.url])) throw new RootstockError("E_ASSERTION_INVALID", `aud must be "rootstock" or ${this.url}`);
-    const ctx = await state.context(sub, azp !== undefined ? [azp] : []);
+    const ctx = await state.context(sub, azp !== undefined ? [azp] : [], roles);
     if (!ctx.tenant || ctx.tenant.issuer !== issuer) throw new RootstockError("E_ASSERTION_INVALID", "unknown issuer");
     await this.verifyHostJwt(jwt, ctx.tenant, state, "E_ASSERTION_INVALID");
     // Counted once the assertion is verified, so that nobody else can use up a tenant's exchanges.
@@ -597,10 +616,12 @@ export class AuthImpl implements Auth {
     if (!hostDelegated) this.checkClient(ctx, { ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), via });
     const manifest = await this.manifestOf(tenantId, appId);
     if (!manifest) throw new RootstockError("E_NO_DEPLOYMENT", `${appId} has no active deployment`);
-    let ceiling = normalizeCeiling(p.scope, appId);
-    if (form.scope !== undefined) ceiling = intersectCeilings(ceiling, normalizeCeiling(form.scope, appId));
+    const unknown = roles.filter((r) => !(r in ctx.ceilings));
+    if (unknown.length > 0) throw new RootstockError("E_ASSERTION_INVALID", `no named ceiling ${unknown.join(", ")}`, { ceilings: unknown });
+    // The token keeps role:<name> as it is (the gateway expands it on every request); a narrowing needs the entries.
+    if (form.scope !== undefined) ceiling = intersectCeilings(expandCeiling(ceiling, ctx.ceilings), normalizeCeiling(form.scope, appId));
     const e = this.userScopes(ctx, appId, manifest, {
-      ceiling,
+      ceiling: expandCeiling(ceiling, ctx.ceilings),
       ...(sub !== undefined ? { sub } : {}),
       ...(azp !== undefined ? { azp } : {}),
       consentRequired: this.clientConsentRequired(ctx, { hostDelegated, ...(sub !== undefined ? { sub } : {}), ...(azp !== undefined ? { azp } : {}), target: appId }),

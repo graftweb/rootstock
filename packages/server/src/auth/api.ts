@@ -4,8 +4,8 @@
 import { RootstockError, isAppId, jwkAlg, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
 import type { AppGrant, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
 import type { AuthImpl } from "./auth.js";
-import { requestIdOf } from "./auth.js";
-import { SCOPE_NAME, authRequests } from "./scopes.js";
+import { MAX_NAMED_CEILINGS, MAX_SCOPE_BYTES, requestIdOf } from "./auth.js";
+import { CEILING_NAME, SCOPE_NAME, authRequests, parseNamedCeiling } from "./scopes.js";
 import type { StoredConsent } from "./store.js";
 
 const SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app", "host", "anonymous"];
@@ -197,6 +197,9 @@ function match(method: string, path: string): Handler | undefined {
   if (m) return method === "POST" ? revokeRoute(m[1]!) : notAllowed;
   if (path === "/v1/host-scopes") return method === "GET" || method === "PUT" ? hostScopesRoute : notAllowed;
   if (path === "/v1/policy") return method === "GET" || method === "PUT" ? policyRoute : notAllowed;
+  if (path === "/v1/ceilings") return method === "GET" ? ceilingsRoute : notAllowed;
+  m = /^\/v1\/ceilings\/([^/]+)$/.exec(path);
+  if (m) return ceilingRoute(method, m[1]!);
   return undefined;
 }
 
@@ -364,3 +367,41 @@ const policyRoute: Handler = async (auth, request) => {
   if (request.method === "GET") return json(await state.getPolicy());
   return json(await state.putPolicy(parsePolicy(await jsonBody(request))));
 };
+
+const ceilingsRoute: Handler = async (auth, request) => {
+  const { tenantId } = await auth.admin(request);
+  return json({ items: await auth.backend.tenant(tenantId).listCeilings() });
+};
+
+function ceilingRoute(method: string, rawName: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const name = segment(rawName);
+    if (!CEILING_NAME.test(name)) throw invalid(`${name} is not a ceiling name (letters, digits, ".", "_", "-"; at most 64)`);
+    const state = auth.backend.tenant(tenantId);
+    if (method === "GET") {
+      const c = await state.getCeiling(name);
+      if (!c) throw new RootstockError("E_NOT_FOUND", `no named ceiling ${name}`);
+      return json(c);
+    }
+    if (method === "PUT") {
+      const body = await jsonBody(request);
+      if (!isObject(body) || typeof body.scope !== "string") throw invalid("the body must be { scope: string }");
+      const bytes = new TextEncoder().encode(body.scope).length;
+      if (bytes > MAX_SCOPE_BYTES) throw invalid(`scope has ${bytes} bytes, over ${MAX_SCOPE_BYTES}`, { bytes, limit: MAX_SCOPE_BYTES });
+      let entries: string[];
+      try {
+        entries = parseNamedCeiling(body.scope);
+      } catch (e) {
+        throw invalid((e as Error).message);
+      }
+      if (!(await state.getCeiling(name)) && (await state.countCeilings()) >= MAX_NAMED_CEILINGS) throw invalid(`a tenant has at most ${MAX_NAMED_CEILINGS} named ceilings`);
+      return json(await state.putCeiling({ name, scope: entries.join(" "), updatedAt: auth.now() }));
+    }
+    if (method === "DELETE") {
+      if (!(await state.deleteCeiling(name))) throw new RootstockError("E_NOT_FOUND", `no named ceiling ${name}`);
+      return new Response(null, { status: 204 });
+    }
+    return notAllowed(auth, request);
+  };
+}

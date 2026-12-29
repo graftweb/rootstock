@@ -544,6 +544,74 @@ describe("requireConsentForDelegation", () => {
   });
 });
 
+describe("named ceilings", () => {
+  const mail = { appId: "com.acme.mail", manifest: manifests["com.acme.mail"]! };
+  const crm = { tenantId: "acme", appId: "com.acme.crm" };
+  const body = async (res: Response) => ((await res.json()) as { error?: { code: string; message: string; detail?: Record<string, unknown> } } & Record<string, unknown>);
+
+  it("are defined with full names only, listed, and deleted", async () => {
+    const s = await setup();
+    const put = await s.admin("PUT", "/v1/ceilings/sales", { scope: "app:com.acme.crm:contacts.read  host:profile.read app:com.acme.crm:contacts.read" });
+    expect(put.status).toBe(200);
+    expect(await body(put)).toMatchObject({ name: "sales", scope: "app:com.acme.crm:contacts.read host:profile.read" });
+    expect((await s.admin("PUT", "/v1/ceilings/bad", { scope: "contacts.read" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/ceilings/bad", { scope: "role:sales" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/ceilings/bad%20name", { scope: "*" })).status).toBe(400);
+    expect((await s.admin("PUT", "/v1/ceilings/big", { scope: "app:a.b.c:" + "x".repeat(16 * 1024) })).status).toBe(400);
+    expect(((await body(await s.admin("GET", "/v1/ceilings"))).items as { name: string }[]).map((c) => c.name)).toEqual(["sales"]);
+    expect((await s.admin("DELETE", "/v1/ceilings/sales")).status).toBe(204);
+    expect((await s.admin("GET", "/v1/ceilings/sales")).status).toBe(404);
+  });
+
+  it("stay as role:<name> in the token and are expanded on every request, so changes apply to live tokens", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/ceilings/sales", { scope: "app:com.acme.crm:contacts.read" });
+    const tok = await s.token({ sub: "u1", scope: "role:sales status.read" }, "com.acme.crm");
+    expect(decodeJwt(tok).payload.scope).toBe("role:sales app:com.acme.crm:status.read");
+    const p = await s.authenticate(tok, "com.acme.crm");
+    expect(p.scopes).toEqual(["contacts.read", "status.read"]);
+    expect(p.ceiling).toEqual(["role:sales", "app:com.acme.crm:status.read"]);
+    await s.admin("PUT", "/v1/ceilings/sales", { scope: "app:com.acme.crm:*" });
+    expect((await s.authenticate(tok, "com.acme.crm")).scopes).toEqual(["contacts.read", "contacts.write", "status.read"]);
+    await s.admin("DELETE", "/v1/ceilings/sales");
+    expect((await s.authenticate(tok, "com.acme.crm")).scopes).toEqual(["status.read"]);
+  });
+
+  it("are expanded for app-to-app and host calls too", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    await s.admin("PUT", "/v1/host-scopes", { "profile.read": {}, "orders.write": {} });
+    await s.admin("PUT", "/v1/ceilings/sales", { scope: "app:com.acme.crm:* app:com.acme.mail:send host:profile.read" });
+    const from = await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "role:sales" }, "com.acme.crm"), "com.acme.crm");
+    const p = await s.auth.delegate(from, crm, mail, {});
+    expect(p.scopes).toEqual(["send"]);
+    expect(p.ceiling).toEqual(["role:sales"]);
+    expect(decodeJwt((await s.auth.hostToken(from, crm, {})).token).payload.scope).toBe("profile.read");
+  });
+
+  it("refuse an unknown name, too many names, and an exchange narrows to plain entries", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/ceilings/sales", { scope: "app:com.acme.crm:contacts.read app:com.acme.crm:contacts.write" });
+    expect(await body(await s.exchange({ sub: "u1", scope: "role:nobody" }, "com.acme.crm"))).toMatchObject({ error: { code: "E_ASSERTION_INVALID", detail: { ceilings: ["nobody"] } } });
+    const many = Array.from({ length: 33 }, (_, i) => "role:r" + i).join(" ");
+    expect((await body(await s.exchange({ sub: "u1", scope: many }, "com.acme.crm"))).error?.code).toBe("E_ASSERTION_INVALID");
+    const narrowed = await s.token({ sub: "u1", scope: "role:sales" }, "com.acme.crm", "contacts.write");
+    expect(decodeJwt(narrowed).payload.scope).toBe("app:com.acme.crm:contacts.write");
+  });
+
+  it("an assertion's scope has at most 16 KiB", async () => {
+    const s = await setup();
+    const entries = (n: number) => Array.from({ length: n }, (_, i) => `app:com.acme.m${String(i).padStart(4, "0")}:*`).join(" ");
+    const over = entries(800);
+    expect(new TextEncoder().encode(over).length).toBeGreaterThan(16 * 1024);
+    expect(await body(await s.exchange({ sub: "u1", scope: over }, "com.acme.crm"))).toMatchObject({ error: { code: "E_ASSERTION_INVALID", detail: { limit: 16 * 1024 } } });
+    expect((await s.exchange({ sub: "u1", scope: "contacts.read" }, "com.acme.crm", over)).status).toBe(400);
+    const under = entries(700);
+    expect(new TextEncoder().encode(under).length).toBeLessThanOrEqual(16 * 1024);
+    expect((await s.exchange({ sub: "u1", scope: under + " app:com.acme.crm:*" }, "com.acme.crm")).status).toBe(200);
+  });
+});
+
 describe("signing keys", () => {
   it("rotate after 30 days and keep the previous key published", async () => {
     const s = await setup();

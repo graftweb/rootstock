@@ -33,8 +33,8 @@ export interface Principal {
   claims?: Record<string, unknown>;
   /**
    * The user's ceiling the gateway carries for delegated calls (client, user-delegated): full
-   * permission names ("app:<appId>:<scope>", "app:<appId>:*", "host:<scope>", "*"). An app checks
-   * `scopes`, never this.
+   * permission names ("app:<appId>:<scope>", "app:<appId>:*", "host:<scope>", "*") and named
+   * ceilings ("role:<name>", not expanded). An app checks `scopes`, never this.
    */
   ceiling?: string[];
   /** The app whose worker receives this principal: the gateway sets it on every request and event. */

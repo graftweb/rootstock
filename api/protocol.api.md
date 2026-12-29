@@ -637,6 +637,16 @@ export interface MigrationFile {
     version: number;
 }
 
+export interface NamedCeiling {
+    name: string;
+    scope: string;
+    updatedAt: number;
+}
+
+export interface NamedCeilingInput {
+    scope: string;
+}
+
 export declare const PACKAGE_EXTENSION = ".rootstock";
 
 export declare const PACKAGE_MEDIA_TYPE = "application/vnd.rootstock.package+zip";

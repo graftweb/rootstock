@@ -1,5 +1,5 @@
 /*
- * The isolate's cache of tenant contexts (grants, consents, revocations, policy, host scopes): one
+ * The isolate's cache of tenant contexts (grants, consents, revocations, policy, host scopes, named ceilings): one
  * round trip to the tenant's AuthObject per key and window instead of one per request. Writes made
  * through this isolate drop the tenant's entries at once; writes made elsewhere take effect here
  * within the window (docs/design §7).
@@ -26,9 +26,9 @@ export class ContextCache {
     private readonly now: () => number,
   ) {}
 
-  get(tenantId: string, userId: string | undefined, appIds: string[], load: () => Promise<TenantContext>): Promise<TenantContext> {
+  get(tenantId: string, userId: string | undefined, appIds: string[], load: () => Promise<TenantContext>, ceilings: string[] = []): Promise<TenantContext> {
     if (this.windowMs <= 0) return load();
-    const key = JSON.stringify([tenantId, userId ?? null, [...new Set(appIds)].sort()]);
+    const key = JSON.stringify([tenantId, userId ?? null, [...new Set(appIds)].sort(), [...new Set(ceilings)].sort()]);
     const now = this.now();
     const hit = this.entries.get(key);
     if (hit && hit.expires > now) return hit.value;

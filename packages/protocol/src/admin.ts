@@ -57,6 +57,10 @@ import type { PrincipalKind } from "./principal.js";
  *   POST   /v1/users/{userId}/purge                     { apps? } → UserPurgeResult: each app deletes the user's data
  *   PUT    /v1/host-scopes                              scopes the host backend offers to apps
  *   PUT    /v1/policy                                   TenantAuthPolicy
+ *   GET    /v1/ceilings                                 Page<NamedCeiling>: the tenant's named ceilings
+ *   GET    /v1/ceilings/{name}                          NamedCeiling
+ *   PUT    /v1/ceilings/{name}                          NamedCeilingInput → NamedCeiling: assertions refer to it as role:<name>
+ *   DELETE /v1/ceilings/{name}
  *   GET    /v1/host-scopes
  *   GET    /v1/policy
  *   PUT    /v1/metrics/alerts                           UsageAlertsInput → UsageAlerts (with the signing secret when new or rotated)
