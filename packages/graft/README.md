@@ -7,7 +7,7 @@ Host:
 ```ts
 import { rootstockProxy } from "@graftweb/rootstock-graft/host";
 
-rootstockProxy(host, {
+const proxy = rootstockProxy(host, {
   gateway: "https://rs.example.com/acme",
   // The host backend checks its session, signs a user assertion with azp and target, and exchanges it at /v1/token.
   // scope comes from the app: the backend may only narrow the token with it, never use it as the user's ceiling.
@@ -15,7 +15,12 @@ rootstockProxy(host, {
     fetch("/api/rootstock-token", { method: "POST", body: JSON.stringify({ azp, target, scope }) }).then((r) => r.json()),
   // Part of the token cache key; without it, call proxy.clear() when the session changes.
   user: () => session.userId,
+  // A 403 (a permission not granted, beyond the user's ceiling, or without consent): ask, then retry once.
+  onDenied: async ({ azp, target, error }) => (error?.code === "E_CONSENT_REQUIRED" && (await askConsent(azp, target, error.detail)) ? "retry" : "pass"),
 });
+
+// What the host signs for a user changed (a consent withdrawn, a new role): drop their cached tokens.
+proxy.invalidate({ user: session.userId });
 ```
 
 App:

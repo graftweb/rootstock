@@ -5,6 +5,14 @@
 ## @graftweb/rootstock-graft/host
 
 ```ts
+export interface Denial {
+    azp: string;
+    target: string;
+    user?: string;
+    response: Response;
+    error?: ErrorBody["error"];
+}
+
 export interface DescribeHost {
     describeForAI(opts?: {
         forApp?: string;
@@ -129,6 +137,7 @@ export interface ProxyHost {
 
 export interface RootstockProxy {
     clear(): void;
+    invalidate(filter?: TokenFilter): void;
     dispose(): void;
 }
 
@@ -138,12 +147,19 @@ export interface RootstockProxyOptions {
     user?: () => string | null | undefined;
     allow?: ExposeOptions["allow"];
     direct?: boolean | ((params: TokenParams) => boolean);
+    onDenied?: (denial: Denial) => "retry" | "pass" | void | Promise<"retry" | "pass" | void>;
     maxUploadBytes?: number;
     streamUploads?: boolean;
     fetch?: typeof fetch;
 }
 
 export declare const TOKEN_METHOD = "rootstock.token";
+
+export interface TokenFilter {
+    azp?: string;
+    target?: string;
+    user?: string;
+}
 
 export interface TokenParams {
     azp: string;

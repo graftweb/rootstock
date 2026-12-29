@@ -105,6 +105,110 @@ describe("host proxy", () => {
     expect(s.requests[1]!.init.body).toBe("data");
   });
 
+  it("onDenied: a 403 the host resolves is retried once with a new token", async () => {
+    let user = "u1";
+    let calls = 0;
+    const denied = { error: { code: "E_CONSENT_REQUIRED", message: "consent", detail: { permissions: ["app:com.acme.crm:read"] } } };
+    const seen: unknown[] = [];
+    const s = setup(
+      {
+        user: () => user,
+        onDenied: async (d) => {
+          seen.push({ azp: d.azp, target: d.target, user: d.user, error: d.error, status: d.response.status, body: await d.response.json() });
+          return "retry" as const;
+        },
+      },
+      () => (++calls === 1 ? Response.json(denied, { status: 403 }) : new Response("fine")),
+    );
+    const b = backend(s.app("com.acme.notes"), { target: "com.acme.crm" });
+    const res = await b.fetch("/x", { method: "PUT", body: "data" });
+    expect(await res.text()).toBe("fine");
+    expect(seen).toEqual([{ azp: "com.acme.notes", target: "com.acme.crm", user: "u1", error: denied.error, status: 403, body: denied }]);
+    expect(s.requests.map((r) => [r.headers.get("authorization"), r.init.body])).toEqual([["Bearer t1", "data"], ["Bearer t2", "data"]]);
+    // The new token is the one cached.
+    await b.fetch("/y");
+    expect(s.requests[2]!.headers.get("authorization")).toBe("Bearer t2");
+    user = "u2";
+    await b.fetch("/y");
+    expect(s.requests[3]!.headers.get("authorization")).toBe("Bearer t3");
+  });
+
+  it("onDenied: pass, or a second 403, gives the app the response as the gateway sent it", async () => {
+    const body = { error: { code: "E_SCOPE_NOT_GRANTED", message: "not granted" } };
+    let answer: "retry" | "pass" | undefined = "pass";
+    let denials = 0;
+    const s = setup({ onDenied: () => (denials++, answer) }, () => Response.json(body, { status: 403, statusText: "Forbidden", headers: { "x-request-id": "r1" } }));
+    const b = backend(s.app("com.acme.notes"));
+    let res = await b.fetch("/x");
+    expect([res.status, res.statusText, res.headers.get("x-request-id"), await res.json()]).toEqual([403, "Forbidden", "r1", body]);
+    expect(s.requests).toHaveLength(1);
+    answer = undefined;
+    expect((await b.fetch("/x")).status).toBe(403);
+    expect(s.requests).toHaveLength(2);
+    // retry only once
+    answer = "retry";
+    res = await b.fetch("/x");
+    expect([res.status, await res.json()]).toEqual([403, body]);
+    expect(s.requests).toHaveLength(4);
+    expect(denials).toBe(3);
+  });
+
+  it("onDenied is not asked about a body streamed as a stream, nor without onDenied", async () => {
+    let denials = 0;
+    const s = setup({ streamUploads: true, onDenied: () => (denials++, "retry" as const) }, () => new Response("no", { status: 403 }));
+    const upload = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array([1]));
+        c.close();
+      },
+    });
+    const res = await backend(s.app("com.acme.notes")).fetch("/u", { method: "POST", body: upload, duplex: "half" } as RequestInit);
+    expect([res.status, await res.text(), denials]).toEqual([403, "no", 0]);
+  });
+
+  it("invalidate drops the tokens that match, and tokens being fetched", async () => {
+    let user = "u1";
+    const s = setup({ user: () => user });
+    const fetchFn = s.methods.get("rootstock.fetch")!;
+    const auth = async (azp: string, target?: string) => {
+      await fetchFn({ path: "/", ...(target ? { target } : {}) }, s.ctx(azp));
+      return s.requests.at(-1)!.headers.get("authorization");
+    };
+    expect(await auth("com.acme.notes")).toBe("Bearer t1");
+    expect(await auth("com.acme.notes", "com.acme.crm")).toBe("Bearer t2");
+    s.proxy.invalidate({ target: "com.acme.crm" });
+    expect(await auth("com.acme.notes")).toBe("Bearer t1");
+    expect(await auth("com.acme.notes", "com.acme.crm")).toBe("Bearer t3");
+    s.proxy.invalidate({ user: "u2" });
+    expect(await auth("com.acme.notes", "com.acme.crm")).toBe("Bearer t3");
+    s.proxy.invalidate({ azp: "com.acme.notes", user: "u1" });
+    expect(await auth("com.acme.notes")).toBe("Bearer t4");
+    s.proxy.invalidate();
+    expect(await auth("com.acme.notes", "com.acme.crm")).toBe("Bearer t5");
+    user = "u2";
+    expect(await auth("com.acme.notes", "com.acme.crm")).toBe("Bearer t6");
+  });
+
+  it("a token that was being fetched when invalidated is used once but not cached", async () => {
+    let release!: () => void;
+    let n = 0;
+    const s = setup({
+      getToken: async () => {
+        const i = ++n;
+        if (i === 1) await new Promise<void>((r) => (release = r));
+        return { access_token: "t" + i, expires_in: 300 };
+      },
+    });
+    const b = backend(s.app("com.acme.notes"));
+    const first = b.fetch("/a");
+    await new Promise((r) => setTimeout(r, 0));
+    s.proxy.invalidate();
+    release();
+    await first;
+    await b.fetch("/b");
+    expect(s.requests.map((r) => r.headers.get("authorization"))).toEqual(["Bearer t1", "Bearer t2"]);
+  });
+
   it("streams response bodies and buffers request streams", async () => {
     const s = setup({}, (_u, init) => {
       const enc = new TextEncoder();
