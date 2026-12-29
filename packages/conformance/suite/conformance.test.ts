@@ -732,6 +732,16 @@ describe("tenant location", () => {
       await placed.grantAll(PEER);
       const r = await placed.call(PEER, "/kv/missing");
       expect(await r.json()).toEqual({ ok: true, value: null });
+      // Where its objects run: data centers on Cloudflare, one place on workerd.
+      const where = await operator.getPlacement(placed.tenantId, [MAIN]).catch((e: { code?: string }) => e);
+      expect(where).toMatchObject({ code: "E_NO_DEPLOYMENT" });
+      const p = await operator.getPlacement(placed.tenantId, [PEER]);
+      if (p.platform === "workerd") expect(p).toEqual({ tenantId: placed.tenantId, platform: "workerd", hint: "weur" });
+      else {
+        const dc = expect.stringMatching(/^[A-Z]{3}$/);
+        expect(p).toMatchObject({ platform: "cloudflare", hint: "weur", gateway: dc, registry: dc, auth: dc, apps: { [PEER]: {} } });
+      }
+      await expect(operator.getPlacement("conf-never-registered")).rejects.toMatchObject({ code: "E_NOT_FOUND" });
     } finally {
       await placed.dispose();
     }

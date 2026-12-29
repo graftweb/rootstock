@@ -27,6 +27,7 @@ export declare class AppStateObject extends DurableObject<PlatformEnv> {
 
 export declare class AuthObject extends DurableObject<PlatformEnv> {
     constructor(ctx: DurableObjectState, env: PlatformEnv);
+    colo(): Promise<string | null>;
     run(method: AuthMethod, args: unknown[]): unknown;
 }
 
@@ -255,6 +256,7 @@ export declare class RegistryObject extends DurableObject<PlatformEnv> {
     takePackage(pkg: StoredPackage): StoredPackage;
     packageFiles(digest: string, prefixes?: string[]): Record<string, Uint8Array> | null;
     active(appId: string, policy: BreakerPolicy): Pointer | null;
+    colo(): Promise<string | null>;
     location(): string | null;
     setLocation(hint: string | null): void;
     rateLimitSettings(appId: string): StoredAppRateLimits | null;
@@ -331,6 +333,7 @@ export declare class SqlBinding extends Binding {
 
 export declare class SqlObject extends DurableObject<PlatformEnv> {
     constructor(ctx: DurableObjectState, env: PlatformEnv);
+    colo(): Promise<string | null>;
     query(query: SqlQuery, quota: number | null, readOnly?: boolean): Promise<Result<unknown>>;
     batch(queries: {
         sql: string;

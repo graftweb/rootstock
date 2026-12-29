@@ -273,6 +273,10 @@ function tenantRoute(method: string, tenantId: string): Handler {
       await auth.tenantPlaced(tenantId, reg.location);
       return json(tenant);
     }
+    // Asking a tenant's object creates it, where the request happens to be: not before the tenant is registered (its location).
+    if ((method === "GET" || method === "DELETE") && !(await auth.backend.platform().tenantIds()).includes(tenantId)) {
+      throw new RootstockError("E_NOT_FOUND", `no tenant ${tenantId}`);
+    }
     const state = auth.backend.tenant(tenantId);
     if (method === "GET") {
       const t = await state.getTenant();

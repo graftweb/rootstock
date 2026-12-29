@@ -1216,6 +1216,16 @@ export interface TenantLocation {
     hint?: LocationHint;
 }
 
+export interface TenantPlacement {
+    tenantId: string;
+    platform: "cloudflare" | "workerd";
+    hint?: LocationHint;
+    gateway?: string;
+    registry?: string | null;
+    auth?: string | null;
+    apps?: Record<string, Record<string, string | null>>;
+}
+
 export interface TenantRegistration {
     issuer: string;
     jwks?: {

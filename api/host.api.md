@@ -268,6 +268,7 @@ export declare function createOperatorClient(options: {
     putTenant: (tenantId: string, registration: TenantRegistration) => Promise<Tenant>;
     getTenant: (tenantId: string) => Promise<Tenant>;
     deleteTenant: (tenantId: string) => Promise<void>;
+    getPlacement: (tenantId: string, apps?: string[]) => Promise<TenantPlacement>;
     strike: (tenantId: string, appId: string, request: StrikeRequest) => Promise<AppSuspension>;
     putRateLimitCeiling: (tenantId: string, appId: string, ceiling: AppRateLimitSettings) => Promise<AppRateLimits>;
     deleteRateLimitCeiling: (tenantId: string, appId: string) => Promise<AppRateLimits>;

@@ -134,6 +134,23 @@ export interface TenantLocation {
   hint?: LocationHint;
 }
 
+/**
+ * GET /v1/tenants/{id}/placement (operator): the Cloudflare data center each of a tenant's objects runs in, as its
+ * own outbound requests see it. On workerd there is one place: platform "workerd" and nothing else.
+ */
+export interface TenantPlacement {
+  tenantId: string;
+  platform: "cloudflare" | "workerd";
+  /** The tenant's location hint, as registered. */
+  hint?: LocationHint;
+  /** Where the gateway that answered runs (request.cf.colo). */
+  gateway?: string;
+  registry?: string | null;
+  auth?: string | null;
+  /** With ?app=: the app's SQL databases, by binding. */
+  apps?: Record<string, Record<string, string | null>>;
+}
+
 export interface Tenant extends TenantRegistration {
   tenantId: string;
   policy: TenantAuthPolicy;

@@ -97,6 +97,14 @@ The hint is one of Cloudflare's: `wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, 
   app's objects at its first deployment or first use. Objects that exist already stay where they are, so set the hint
   when you register the tenant. Changing it later moves nothing.
 - A registration is replaced as a whole: a `PUT` without `location` clears the hint for objects created after it.
+- **A tenant id that was used before keeps its places.** Objects are named after the tenant and its apps, so a tenant
+  deleted and registered again under the same id finds its old objects, wherever they were created, whatever its
+  new hint says. Register a tenant you want elsewhere under an id that was never used.
+- Check where a tenant's objects run with `operator.getPlacement(tenantId, [appId])`
+  (`GET /v1/tenants/{id}/placement?app=<appId>`). It returns the data center of the gateway that answered, of the
+  tenant's registry and auth state, and of each SQL database of the apps named, as the objects' own requests see it.
+  Every answer on an app path also names the gateway's data center in `Server-Timing` (`rs-gateway;desc="FRA"`):
+  `rs-sql` is the round trips from there to the databases.
 - It is a hint, not a guarantee of where data is stored (no jurisdiction).
 - Self-hosted, there is one place, and the hint is ignored.
 
@@ -186,7 +194,7 @@ the upgrade ([conformance README](../../packages/conformance/README.md#upgrade-d
 - **Server-Timing**: every answer on an app path says where its time went, after the app's own entries:
   `rs-app` (the app's worker, to its response headers), `rs-sql`, `rs-kv`, `rs-blob`, `rs-queue` (the app's calls of
   that kind, `dur` their round trips added up and `desc` how many), and `rs-gateway` (the whole time at the gateway,
-  the app included). `rs-gateway` − `rs-app` is the platform's own share. Browsers read them from any origin
+  the app included; on Cloudflare `desc` is its data center). `rs-gateway` − `rs-app` is the platform's own share. Browsers read them from any origin
   (`Timing-Allow-Origin: *`). On Cloudflare the clock moves only on I/O, so a worker's pure computation does not show.
 - **Metrics**: per app with `admin.getMetrics()` or `rootstock metrics`, kept per 5 minutes for 35 days and per day for
   400. On Cloudflare the same counts go to the Analytics Engine dataset `rootstock_usage` (index `<tenant>/<app>`),
