@@ -7,6 +7,10 @@
   "main": "dist/worker.js",
   "no_bundle": true,
   "compatibility_date": "2026-12-01",
+  // The platform's fetch() (env.RS.host() to a hostUrl, granted egress, jwksUri, webhooks) goes out as a
+  // request from the Internet would: to a hostname of a zone of this account it passes that zone's
+  // Worker routes and security settings, instead of going straight to the zone's origin.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
   "observability": { "enabled": true },
   "worker_loaders": [{ "binding": "LOADER" }],
