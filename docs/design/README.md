@@ -68,7 +68,8 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 - App Worker 拿到的绑定全部是平台入口的 RPC stub，`props` 固定身份；共享物理资源的隔离在入口内强制（键规范化、前缀），不在 App 代码中。
 - principal 的 `target` 由运行时在调用 App Worker（请求与事件）时设为该 App 的 id。
 - principal 经 `Rootstock-Principal` 头（principal UTF-8 JSON 的 base64url，`encodePrincipal`）传给 App Worker（网关先剥离所有入站 `Rootstock-*` 头）。需要按调用者判定的操作（`env.RS.app/host/asUser/audit`）不信任 App 传回的任何对象：运行时每个请求创建一个 `PlatformEntrypoint` stub，其 `props` 固定该请求已验证的 principal，作为 RPC 参数交给 App Worker 的包装模块（§8.3）。
-- 错误一律 `RootstockError` → `{ error: { code, message, hint, detail, requestId } }`。新错误码先加进 `packages/protocol/src/errors.ts`。
+- 错误一律 `RootstockError` → `{ error: { code, message, hint, detail, requestId } }`。新错误码先加进 `packages/protocol/src/errors.ts`。平台自己答复 `E_INTERNAL` 时，网关另在 console 打一行 `{"rootstock":"error",requestId,method,path,code,cause}`（workerd 的 stderr、Cloudflare 的 Workers Logs），原因不只在答复里。
+- 对 DO 的只读调用（auth 状态除 `useJti` 外的读、注册表的活动指针与包文件）遇到 Cloudflare 标为 `retryable` 的错误（对象被重置、连接中断）时用新 stub 再试一次（`src/retry.ts`）；`overloaded` 不重试，免得加重负载；写不重试（可能已经生效，如 `useJti` 记下的 jti）。
 - 时间一律 epoch 毫秒，选项时长以 `Ms`/`Seconds` 结尾。
 
 ## 4. 包格式
@@ -142,7 +143,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ## 7. 身份与授权（`src/auth`、`@graftweb/rootstock-host`）
 
-**存储**：`AuthObject`（SQLite DO）。每个租户一个实例（按 tenantId 命名）：登记信息、policy、AppGrant、UserConsent、按用户的 revokedBefore（与按 (用户, App) 的 `app_revocations`）、Host scope 与 Host API 描述、断言/管理 JWT 的 jti 重放缓存。另有一个平台实例 `__platform`（租户 id 不含 `_`，不会冲突）：issuer → 租户的索引（UserAssertion 只带 iss），以及 Rootstock 签名密钥。网关每个请求至多对租户实例做一次 RPC（`context`：Grant、Consent、revokedBefore、policy、Host scope 一并取回）。结果在 isolate 内按 (租户, 用户, App 集合) 缓存 `ROOTSTOCK_AUTH_CACHE_MS`（默认 2000 ms，`0` 关闭；`src/auth/cache.ts`），所以每个租户实例每个窗口、每个键只承受一次读，而不是每个请求一次。经本 isolate 的写（`watchWrites` 包住 backend，凡不属于只读方法的调用完成后）立即丢弃该租户的全部缓存，包括在途的读；其他 isolate 的写在窗口内生效。因此 **Grant/Consent/撤销对已签发令牌在 ≤ `ROOTSTOCK_AUTH_CACHE_MS` 内生效**。令牌交换（`/v1/token`）不走缓存：它本来就要为 jti 访问租户实例，被撤销的用户换不到新令牌。管理 JWT 的校验也不走缓存。conformance 中的 revocation 用例检查撤销在窗口内生效。
+**存储**：`AuthObject`（SQLite DO）。每个租户一个实例（按 tenantId 命名）：登记信息、policy、AppGrant、UserConsent、按用户的 revokedBefore（与按 (用户, App) 的 `app_revocations`）、Host scope 与 Host API 描述、断言/管理 JWT 的 jti 重放缓存。另有一个平台实例 `__platform`（租户 id 不含 `_`，不会冲突）：issuer → 租户的索引（UserAssertion 只带 iss），以及 Rootstock 签名密钥。令牌交换在 isolate 内缓存这个索引 60 s（`IssuerCache`，只记有租户的 issuer，读失败不记），平台实例因此不必承受每一次交换的读；issuer 换了租户而缓存过时时，交换发现租户登记的 issuer 不符，丢掉这一项再读一次。网关每个请求至多对租户实例做一次 RPC（`context`：Grant、Consent、revokedBefore、policy、Host scope 一并取回）。结果在 isolate 内按 (租户, 用户, App 集合) 缓存 `ROOTSTOCK_AUTH_CACHE_MS`（默认 2000 ms，`0` 关闭；`src/auth/cache.ts`），所以每个租户实例每个窗口、每个键只承受一次读，而不是每个请求一次。经本 isolate 的写（`watchWrites` 包住 backend，凡不属于只读方法的调用完成后）立即丢弃该租户的全部缓存，包括在途的读；其他 isolate 的写在窗口内生效。因此 **Grant/Consent/撤销对已签发令牌在 ≤ `ROOTSTOCK_AUTH_CACHE_MS` 内生效**。令牌交换（`/v1/token`）不走缓存：它本来就要为 jti 访问租户实例，被撤销的用户换不到新令牌。管理 JWT 的校验也不走缓存。conformance 中的 revocation 用例检查撤销在窗口内生效。
 
 **租户登记**：运营端点 `PUT /v1/tenants/{id}`（`ROOTSTOCK_OPERATOR_KEY`）。issuer 全局唯一，先在平台实例占用新 issuer、再写租户、最后释放旧 issuer。JWKS 内联或 `jwksUri`（https；http 仅限 localhost），后者在 isolate 内缓存 5 分钟，遇到未知 kid 至多每 30 秒重取一次。只接受 Ed25519（EdDSA）与 P-256（ES256）。`DELETE /v1/tenants/{id}` 删除 auth 的租户状态并释放 issuer，然后经 `AuthDeps.tenantDeleted` 交给控制面级联删除该租户的 App 与数据（§10.9）。
 

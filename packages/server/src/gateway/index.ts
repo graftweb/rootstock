@@ -68,6 +68,11 @@ export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: Exec
   } catch (e) {
     const error = toError(e);
     if (served.app) served.app.code = error.code;
+    // The platform's own failure: the answer carries its cause, and so does the platform's log, for the operator.
+    if (error.code === "E_INTERNAL") {
+      const cause = error.detail?.cause ?? error.message;
+      console.error(JSON.stringify({ rootstock: "error", requestId, method: request.method, path: new URL(request.url).pathname, code: error.code, cause }));
+    }
     response = error.toResponse(requestId);
   }
   response = new Response(response.body, response);

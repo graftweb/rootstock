@@ -159,7 +159,9 @@ the upgrade ([conformance README](../../packages/conformance/README.md#upgrade-d
   - `exception` entries and 5xx answers rising;
   - self-hosted, the watchdog's events on stderr (`"source":"rootstock-watchdog"`): `restarting`, `attributed`,
     `suspended`, `gave-up`;
-  - `{"rootstock":"tenant-deleted",…}`, the operator's record of a tenant deletion.
+  - `{"rootstock":"tenant-deleted",…}`, the operator's record of a tenant deletion;
+  - `{"rootstock":"error",…}` on stderr (Workers Logs on Cloudflare), one line for each `500 E_INTERNAL` the platform
+    answered itself, with the request id, method, path and cause.
 - **Metrics**: per app with `admin.getMetrics()` or `rootstock metrics`, kept per 5 minutes for 35 days and per day for
   400. On Cloudflare the same counts go to the Analytics Engine dataset `rootstock_usage` (index `<tenant>/<app>`),
   for dashboards across apps and tenants. They are operational numbers, not a billing ledger.

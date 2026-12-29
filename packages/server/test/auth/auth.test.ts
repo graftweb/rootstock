@@ -35,6 +35,29 @@ describe("tenant registration", () => {
 });
 
 describe("token exchange", () => {
+  it("reads an issuer's tenant once per isolate, and follows an issuer that moved to another tenant", async () => {
+    const s = await setup();
+    const platform = s.backend.platform;
+    let lookups = 0;
+    s.backend.platform = () => {
+      const p = platform();
+      return new Proxy(p, { get: (t, m: string) => (m === "tenantByIssuer" && lookups++, t[m as keyof typeof t]) });
+    };
+    await s.token({ sub: "u1" }, "com.acme.crm");
+    await s.token({ sub: "u2" }, "com.acme.crm");
+    expect(lookups).toBe(1);
+    // The issuer moves: this isolate still maps it to acme, finds that acme has another issuer now, and reads it again.
+    await s.call("PUT", "/v1/tenants/acme", { token: "op-key", body: { issuer: "https://new.acme.test", jwks: { keys: [s.host.publicJwk] } } });
+    expect((await s.call("PUT", "/v1/tenants/other", { token: "op-key", body: { issuer: ISSUER, jwks: { keys: [s.host.publicJwk] } } })).status).toBe(200);
+    const tok = await s.token({ sub: "u1" }, "com.acme.crm");
+    expect(decodeJwt(tok).payload.tnt).toBe("other");
+    expect(lookups).toBe(2);
+    // A deleted tenant's issuer is read again (and found to be gone); an unknown issuer is not remembered.
+    await s.call("DELETE", "/v1/tenants/other", { token: "op-key" });
+    for (let i = 0; i < 2; i++) expect((await s.exchange({ sub: "u1" }, "com.acme.crm")).status).toBe(400);
+    expect(lookups).toBe(4);
+  });
+
   it("issues a token for the app's own front end through a Graft host", async () => {
     const s = await setup();
     const res = await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft", claims: { roles: ["sales"] } }, "com.acme.crm");
