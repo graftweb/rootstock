@@ -44,6 +44,11 @@ after five failed starts in a row of one process, so the service manager covers 
 - **The gateway's origin hosts no trusted page.** Every app is served on it, sandboxed and without cookies.
 - **App origins** (optional) are a domain of their own, a different site from your host and from the gateway: see
   [App origins](app-origins.md). With Graft, its runtime origin is yet another domain.
+- **The host's URL** (a tenant's `hostUrl`, where `env.RS.host()` calls go). On Cloudflare, Rootstock's Worker
+  calls it with `fetch()`, and Cloudflare refuses a Worker's request to a `*.workers.dev` Worker of the same account
+  (error 1042, which reaches the app as a 404). A host that runs on Workers in the same account needs a custom domain
+  (a Custom Domain or a route on your zone) as its `hostUrl`. A host anywhere else, or self-hosted Rootstock, has no
+  such restriction.
 
 ## Reverse proxy and TLS (self-hosted)
 
@@ -257,6 +262,7 @@ Uninstalled apps keep their data for `ROOTSTOCK_RETENTION_DAYS`.
 | Repeated restarts self-hosted, the same app `attributed` each time | an endless loop or unbounded query in that app | it is suspended after the second; tell its tenant; resume it after a fix |
 | Many `429 E_RATE_LIMITED` | a busy app, a misbehaving client, or an attack | `detail.limit` names the bucket; raise it, or find the caller in the logs |
 | All of a tenant's tokens fail (`E_UNAUTHENTICATED`) | its JWKS or `jwksUri` changed or is unreachable, or `ROOTSTOCK_URL` changed | check the registration (`getTenant`) and the audit log for `tenant.put`; see [keys](keys.md) |
+| On Cloudflare, every `env.RS.host()` call answers 404 | the host is a `*.workers.dev` Worker of the same account as Rootstock, which Cloudflare refuses (error 1042) | give the host a custom domain and register it as the tenant's `hostUrl` ([above](#topology)) |
 | A key leaked | — | [Key rotation and revocation](keys.md) |
 | After a restore or a move, token exchange and `/.well-known/jwks.json` fail, and apps that need secrets do not load | a different KEK: Rootstock's signing keys and the secrets cannot be opened | start with the KEK the data was written with; there is no other way to open them |
 | Data wrong after an upgrade | a regression in a data move | stop; restore the backup from before the upgrade with the previous version; report it with the drill's output |

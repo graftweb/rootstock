@@ -46,6 +46,8 @@ await createOperatorClient({ url: "https://rs.example.com", operatorKey }).putTe
 });
 ```
 
+On Cloudflare, a host that is a Worker in the same account as Rootstock needs a custom domain for `hostUrl`: Cloudflare refuses requests from one Worker to another's `*.workers.dev` address in the same account ([Operations](operations.md#topology)).
+
 The operator is whoever runs the deployment; when you host Rootstock yourself, it is you. A `jwksUri` lets you rotate keys without the operator: Rootstock caches it for five minutes and refetches when it sees a kid it does not know.
 
 ## 3. The admin client

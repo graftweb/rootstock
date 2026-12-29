@@ -6,7 +6,7 @@
 > Status: **implementation design v1 (in development)**. Based on the [feasibility analysis and design report](../../feasibility/README.md) (Chinese). This document records the concrete decisions made on the way from the report to the implementation; where it conflicts with the report, this document wins, and a change in behavior updates it in the same PR.
 
 ## 1. One worker codebase, two platforms
-<!-- zh: 42899857db46 -->
+<!-- zh: f3abcd5dc251 -->
 
 The platform part of Rootstock (gateway, control plane, infrastructure services, schedulers) is itself a set of Workers and Durable Objects, written with capabilities that both `workerd` and Cloudflare support. The same build output runs:
 
@@ -38,6 +38,7 @@ The remaining platform differences:
 | Billing | — | Counted per daily unique (name, code): the name contains the deployment id; no `load()` or random names |
 | Deployment | `rootstock serve` | `rootstock deploy-cloudflare` (`packages/cli/src/cloudflare.ts`: wrangler, with the same `dist/worker.js` and `wrangler.jsonc` from the installed `@graftweb/rootstock-server`); in the repository, `packages/server/scripts/deploy-cloudflare.mjs` builds first and then calls it |
 | Point-in-time recovery (SQLite DOs) | `getCurrentBookmark` hands out bookmarks, `onNextSessionRestoreBookmark` fails with "does not implement point-in-time recovery" (probe `pitr`): back up the data directory instead (`rootstock backup`) | any bookmark of the last 30 days can be restored (§10.10) |
+| Host calls (`env.RS.host()`) | the platform's `fetch()` to any `hostUrl` | also the platform Worker's `fetch()`: Cloudflare refuses requests to another `*.workers.dev` Worker of the same account (error 1042, a 404 for the app), so a host Worker in the same account needs a custom domain as its `hostUrl` |
 
 Hence:
 
