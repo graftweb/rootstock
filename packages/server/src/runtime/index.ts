@@ -338,7 +338,7 @@ function errorResponse(e: unknown, requestId?: string): Response {
 export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformProps> {
   private check(): PlatformProps {
     const props = this.ctx.props;
-    if (Date.now() > props.exp) throw new RootstockError("E_FORBIDDEN", "env.RS was kept beyond the request it belongs to");
+    if (Date.now() > props.exp) throw new RootstockError("E_CONTEXT_EXPIRED", "env.RS was used after its invocation's wall clock ended", { expiredAt: props.exp });
     return props;
   }
 

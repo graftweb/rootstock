@@ -48,7 +48,7 @@ export { RootstockError } from "@graftweb/rootstock-protocol";
 export interface WorkerContext {
   /** Who is calling, as the gateway established it. scopes is already the effective set. */
   readonly principal: Principal;
-  /** Keep the worker alive for a promise after the response; env.RS is not usable from it. */
+  /** Keep the worker alive for a promise after the response; env.RS stops at the invocation's wall clock (E_CONTEXT_EXPIRED). */
   waitUntil(promise: Promise<unknown>): void;
 }
 

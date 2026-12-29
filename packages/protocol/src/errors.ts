@@ -26,6 +26,7 @@ export const ERRORS = {
   E_QUOTA_EXCEEDED: { status: 507, hint: "The resource is over its quota; delete data or ask the host for a larger quota." },
   E_RATE_LIMITED: { status: 429, hint: "Too many requests for this app or tenant; retry after the Retry-After header." },
   E_LIMIT_EXCEEDED: { status: 503, hint: "The worker exceeded its CPU, memory or subrequest limit." },
+  E_CONTEXT_EXPIRED: { status: 503, hint: "env.RS works only within its invocation's wall clock (30 s for a request, until its headers; 10 min for an event): a streamed response or waitUntil that goes on longer cannot call other apps or the host. Its bindings (SQL, KV, blobs, queues) still work; hand longer work to a queue." },
   E_EGRESS_DENIED: { status: 403, hint: "Outbound fetch to this origin is not granted; add it to egress in rootstock.json and have the host grant it." },
   E_PAYLOAD_TOO_LARGE: { status: 413, hint: "The request body is over the tenant's limit." },
   E_UPGRADE_REQUIRED: { status: 426, hint: "The backend no longer supports this front-end version; the host should update the app." },
