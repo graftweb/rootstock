@@ -30,7 +30,7 @@ import { EVENT_WALL_MS, type ActiveApp, type Control, type Events, type Runtime,
 import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
 import { outboundFetch } from "../outbound.js";
-import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, PLATFORM_WAIT_HEADER, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
+import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, PLATFORM_WAIT_HEADER, SHIM_MODULE, TIMING_HEADER, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
 export const REQUEST_WALL_MS = 30_000;
@@ -42,6 +42,7 @@ export { EVENT_WALL_MS } from "../internal.js";
 export const DEFAULT_SUBREQUESTS = 1000;
 /** Wall-clock limit for the smoke check of a new deployment (the health event), loading included. */
 export const HEALTH_WALL_MS = 10_000;
+export const SERVER_TIMING_HEADER = "Server-Timing";
 /** The source field of the lines ROOTSTOCK_INFLIGHT_LOG writes (the watchdog of rootstock serve reads them). */
 export const INFLIGHT_SOURCE = "rootstock-inflight";
 /** How long the egress entrypoint trusts a copy of an app's permissions. */
@@ -179,7 +180,7 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
    * (the wrapper says so) and limit errors of platform calls do not. A probe of a suspended app
    * reports whether it passed. With ROOTSTOCK_INFLIGHT_LOG its start and end are logged.
    */
-  async function run(app: ActiveApp, principal: Principal, kind: string, started: Started, call: (budgetMs: number) => Promise<Response>, wallMs: number): Promise<Response> {
+  async function run(app: ActiveApp, principal: Principal, kind: string, started: Started, call: (budgetMs: number) => Promise<Response>, wallMs: number, timing = false): Promise<Response> {
     const tenantId = principal.tenantId;
     const appId = app.deployment.appId;
     // Requests count at most perCaller strikes per caller; events are the app's own.
@@ -200,6 +201,7 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
         warmed.add(started.name);
         counted = true;
       }
+      const called = Date.now();
       const res = await withTimeout(call(wallMs), wallMs);
       if (res.headers.has(PLATFORM_WAIT_HEADER)) {
         // The wall clock ran out while the app waited on the platform.
@@ -212,9 +214,9 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
         const out = new Response(res.body, res);
         out.headers.delete(LIMIT_HEADER);
         await strike("limit", res.headers.get(LIMIT_HEADER) ?? "");
-        return out;
+        return withServerTiming(out, Date.now() - called, timing);
       }
-      return res;
+      return withServerTiming(res, Date.now() - called, timing);
     } catch (e) {
       if (!counted) throw e;
       if (e instanceof RootstockError && e.code === "E_LIMIT_EXCEEDED") {
@@ -237,13 +239,14 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     }
   }
 
-  async function invoke(app: ActiveApp, request: Request, from: Principal, wallMs = REQUEST_WALL_MS): Promise<Response> {
+  /** With timing (the gateway's requests), the response carries Server-Timing entries for the app and its binding calls. */
+  async function invoke(app: ActiveApp, request: Request, from: Principal, wallMs = REQUEST_WALL_MS, timing = false): Promise<Response> {
     const principal: Principal = { ...from, target: app.deployment.appId };
     const started = await start(app, principal, wallMs);
     const headers = new Headers(request.headers);
     headers.set(PRINCIPAL_HEADER, encodePrincipal(principal));
     headers.set(REQUEST_ID_HEADER, principal.requestId);
-    return run(app, principal, "request", started, (budgetMs) => started.entry.handle(new Request(request, { headers }), started.rs, budgetMs), wallMs);
+    return run(app, principal, "request", started, (budgetMs) => started.entry.handle(new Request(request, { headers }), started.rs, budgetMs), wallMs, timing);
   }
 
   async function deliver(app: ActiveApp, event: PlatformEvent, from: Principal): Promise<Response> {
@@ -260,6 +263,20 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
   }
 
   return { invoke, deliver };
+}
+
+/**
+ * The wrapper's count of binding calls, off the response; with timing, as Server-Timing entries after the
+ * app's own: rs-app (from the call to the app's headers, its loading excluded), then rs-<kind> per binding kind
+ * (their durations added up, desc the number of calls).
+ */
+function withServerTiming(res: Response, appMs: number, timing: boolean): Response {
+  const bindings = res.headers.get(TIMING_HEADER);
+  if (bindings === null && !timing) return res;
+  const out = new Response(res.body, res);
+  out.headers.delete(TIMING_HEADER);
+  if (timing) out.headers.append(SERVER_TIMING_HEADER, ["rs-app;dur=" + appMs, ...(bindings ? bindings.split(", ").map((e) => "rs-" + e) : [])].join(", "));
+  return out;
 }
 
 // Invocations of this isolate, numbered: request ids repeat along App → App calls. (No random values at global scope.)

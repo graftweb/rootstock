@@ -28,7 +28,7 @@ import {
 import { auditRequest, handleAudit } from "../audit.js";
 import { compose } from "../compose.js";
 import { limitBody, safeDecode } from "../http.js";
-import { appRequestUrl, invokeCounted } from "../runtime/index.js";
+import { appRequestUrl, invokeCounted, SERVER_TIMING_HEADER } from "../runtime/index.js";
 import type { PlatformEnv } from "../env.js";
 import type { NewLogEntry, Observe } from "../observe/index.js";
 import { clientAddress, countsAsFailure, createLimiter, type Limiter } from "../ratelimit.js";
@@ -82,9 +82,13 @@ export async function gatewayFetch(request: Request, env: PlatformEnv, ctx: Exec
     response.headers.set("Access-Control-Allow-Origin", "*");
     response.headers.set("Access-Control-Expose-Headers", "*");
     response.headers.delete("Access-Control-Allow-Credentials");
+    // Server-Timing is readable by any origin's front end too (PerformanceResourceTiming.serverTiming).
+    response.headers.set("Timing-Allow-Origin", "*");
   }
   const app = served.app;
   if (app) {
+    // The whole time at the gateway to the response's headers: authentication, limits, the app and its calls.
+    response.headers.append(SERVER_TIMING_HEADER, "rs-gateway;dur=" + (Date.now() - started));
     const entry: NewLogEntry = { type: "request", occurredAt: started, requestId, deployment: app.deployment, method: request.method, path: app.path, status: response.status, wallMs: Date.now() - started };
     if (app.code) entry.code = app.code;
     if (app.principal) entry.principal = app.principal;
@@ -250,7 +254,7 @@ async function serveApp(
     body: request.body && limitBody(request.body, MAX_REQUEST_BYTES),
     redirect: "manual",
   });
-  const res = await invokeCounted(ctx, m.control, tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId }));
+  const res = await invokeCounted(ctx, m.control, tenantId, app, () => m.runtime.invoke(app, forwarded, { ...principal, tenantId, requestId }, undefined, true));
   return { response: to.origin ? appOriginResponse(res) : appResponse(res), platform: false };
 }
 

@@ -236,6 +236,21 @@ describe("sql", () => {
     });
   });
 
+  it("says in Server-Timing how long the gateway and the app took, and the app's binding calls", async () => {
+    const res = await t.call(MAIN, "/timing");
+    expect(await res.text()).toBe("ok");
+    expect(res.headers.get("rootstock-timing")).toBeNull();
+    expect(res.headers.get("timing-allow-origin")).toBe("*");
+    const entries = (res.headers.get("server-timing") ?? "").split(/,\s*/);
+    expect(entries[0]).toBe('own;desc="the app"');
+    const names = entries.map((e) => e.split(";")[0]);
+    expect(names).toEqual(["own", "rs-app", "rs-sql", "rs-kv", "rs-gateway"]);
+    expect(entries.find((e) => e.startsWith("rs-sql;"))).toMatch(/^rs-sql;dur=\d+;desc="3"$/);
+    expect(entries.find((e) => e.startsWith("rs-kv;"))).toMatch(/^rs-kv;dur=\d+;desc="1"$/);
+    const dur = (name: string) => Number(/dur=(\d+)/.exec(entries.find((e) => e.startsWith(name + ";"))!)![1]);
+    expect(dur("rs-gateway")).toBeGreaterThanOrEqual(dur("rs-app"));
+  });
+
   it("reports changes and raw rows", async () => {
     expect(await value(t.call(MAIN, "/sql/meta"))).toBe(1);
     expect(await value(t.call(MAIN, "/sql/raw"))).toEqual([["one", "two"], [1, "x"]]);

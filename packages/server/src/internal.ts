@@ -261,7 +261,8 @@ export interface Runtime {
    * adds the principal and request id headers. wallMs: its wall clock (default the request's; an
    * App → App call gets what is left of its caller's).
    */
-  invoke(app: ActiveApp, request: Request, principal: Principal, wallMs?: number): Promise<Response>;
+  /** With timing, the response carries Server-Timing entries for the app and its binding calls. */
+  invoke(app: ActiveApp, request: Request, principal: Principal, wallMs?: number, timing?: boolean): Promise<Response>;
 }
 
 /**
