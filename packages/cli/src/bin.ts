@@ -47,6 +47,8 @@ Commands:
       --domain <host>       Attach a custom domain (repeatable)
       --app-origin <t>      "https://{key}.<domain>": every app on its own origin too, with a route
       --zone <name>         The zone of that route (default: the domain)
+      --service <o>=<w>     Reach origin o (a tenant's hostUrl, a jwksUri) through a service binding to
+                            Worker w of the account, not fetch() (repeatable): a host on Workers
       --secrets-dir <dir>   Where generated secrets are written (default .rootstock)
       --dry-run             Validate with wrangler, upload nothing
                             Needs wrangler (npx wrangler login) and a Workers Paid account
@@ -99,13 +101,14 @@ async function runDeployCloudflare(argv: string[]): Promise<number> {
       domain: { type: "string", multiple: true },
       "app-origin": { type: "string" },
       zone: { type: "string" },
+      service: { type: "string", multiple: true },
       "secrets-dir": { type: "string" },
       "dry-run": { type: "boolean" },
     },
   });
   const url = v.url ?? process.env.ROOTSTOCK_URL;
   if (!url) throw new CliError("deploy-cloudflare needs --url", [], "The gateway's public URL, such as https://rootstock.<subdomain>.workers.dev; it is the token issuer, so choose the final one.");
-  const { deployCloudflare } = await import("./cloudflare.js");
+  const { deployCloudflare, parseService } = await import("./cloudflare.js");
   await deployCloudflare({
     url,
     ...(v.name ? { name: v.name } : {}),
@@ -113,6 +116,7 @@ async function runDeployCloudflare(argv: string[]): Promise<number> {
     ...(v.domain ? { domains: v.domain } : {}),
     ...(v["app-origin"] ? { appOrigin: v["app-origin"] } : {}),
     ...(v.zone ? { zone: v.zone } : {}),
+    ...(v.service ? { services: v.service.map(parseService) } : {}),
     ...(v["secrets-dir"] ? { secretsDir: v["secrets-dir"] } : {}),
     dryRun: v["dry-run"] ?? false,
   });

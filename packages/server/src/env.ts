@@ -47,6 +47,12 @@ export interface PlatformEnv {
    */
   ROOTSTOCK_EGRESS?: "direct";
   /**
+   * Origins the platform's own requests reach through a service binding instead of fetch(), JSON:
+   * { "https://erp.example.com": "HOST_ERP" } with HOST_ERP a service binding of the platform worker
+   * (src/outbound.ts). On Cloudflare, for a host that is a Worker of the same account.
+   */
+  ROOTSTOCK_SERVICE_ORIGINS?: string;
+  /**
    * The request header that carries the client's address, set by the platform in front of the
    * gateway: "cf-connecting-ip" on Cloudflare, the reverse proxy's header (such as x-real-ip) on
    * workerd. Without it no limit is kept per address.

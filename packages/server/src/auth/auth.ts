@@ -20,6 +20,7 @@ import type { PlatformEnv } from "../env.js";
 import { objectStub } from "../objects.js";
 import type { AdminIdentity, Auth, AuthDeps, DeployGrants, InfraGrant, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
+import { outboundFetch } from "../outbound.js";
 import { handleApi, parseGrantInput } from "./api.js";
 import { cacheWindow, ContextCache } from "./cache.js";
 import { TenantKeys } from "./jwks.js";
@@ -215,7 +216,7 @@ export class AuthImpl implements Auth {
     } else {
       this.keys = rings.get(this.url) ?? new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       rings.set(this.url, this.keys);
-      this.tenantKeys = tenantKeyCaches.get(this.url) ?? new TenantKeys(fetch, this.now);
+      this.tenantKeys = tenantKeyCaches.get(this.url) ?? new TenantKeys(outboundFetch(env), this.now);
       tenantKeyCaches.set(this.url, this.tenantKeys);
       this.contexts = contextCaches.get(this.url) ?? new ContextCache(window, this.now);
       contextCaches.set(this.url, this.contexts);

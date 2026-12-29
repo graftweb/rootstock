@@ -14,6 +14,7 @@ import type { PlatformEnv } from "../env.js";
 import { BUCKET_MS, BUCKET_RETENTION_MS, DAILY_RETENTION_MS, DAY_MS, add, isEmpty, zero, type Counters } from "./meter.js";
 import { webhookConfig, sign, type WebhookConfig } from "./webhook.js";
 import { withLegacyEntry, withLegacyEvent } from "../legacy.js";
+import { outboundFetch } from "../outbound.js";
 
 /** Entries kept per app. */
 export const MAX_ENTRIES = 5000;
@@ -223,7 +224,7 @@ export class LogObject extends DurableObject<PlatformEnv> {
       for (const d of due) {
         // Calls queued before 0.2.0 go out with the current field names.
         const body = JSON.stringify(withLegacyEvent(JSON.parse(d.body) as WebhookEvent));
-        const error = config ? await deliver(config, d.id, body) : "no webhook is configured";
+        const error = config ? await deliver(outboundFetch(this.env), config, d.id, body) : "no webhook is configured";
         if (error === undefined || !config) {
           this.sql.exec("DELETE FROM deliveries WHERE id = ?", d.id);
           continue;
@@ -257,10 +258,10 @@ export class LogObject extends DurableObject<PlatformEnv> {
 }
 
 /** POST one webhook call; undefined when it was acknowledged, else why not. */
-async function deliver(config: WebhookConfig, id: string, body: string): Promise<string | undefined> {
+async function deliver(fetcher: typeof fetch, config: WebhookConfig, id: string, body: string): Promise<string | undefined> {
   const t = Math.floor(Date.now() / 1000);
   try {
-    const res = await fetch(config.url, {
+    const res = await fetcher(config.url, {
       method: "POST",
       headers: { "content-type": "application/json", "rootstock-webhook-id": id, "rootstock-signature": `t=${t},v1=${await sign(config.secret, t + "." + body)}` },
       body,

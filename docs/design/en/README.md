@@ -6,7 +6,7 @@
 > Status: **implementation design v1 (in development)**. Based on the [feasibility analysis and design report](../../feasibility/README.md) (Chinese). This document records the concrete decisions made on the way from the report to the implementation; where it conflicts with the report, this document wins, and a change in behavior updates it in the same PR.
 
 ## 1. One worker codebase, two platforms
-<!-- zh: c66f7b526256 -->
+<!-- zh: ad2d4df366bf -->
 
 The platform part of Rootstock (gateway, control plane, infrastructure services, schedulers) is itself a set of Workers and Durable Objects, written with capabilities that both `workerd` and Cloudflare support. The same build output runs:
 
@@ -38,7 +38,7 @@ The remaining platform differences:
 | Billing | — | Counted per daily unique (name, code): the name contains the deployment id; no `load()` or random names |
 | Deployment | `rootstock serve` | `rootstock deploy-cloudflare` (`packages/cli/src/cloudflare.ts`: wrangler, with the same `dist/worker.js` and `wrangler.jsonc` from the installed `@graftweb/rootstock-server`); in the repository, `packages/server/scripts/deploy-cloudflare.mjs` builds first and then calls it |
 | Point-in-time recovery (SQLite DOs) | `getCurrentBookmark` hands out bookmarks, `onNextSessionRestoreBookmark` fails with "does not implement point-in-time recovery" (probe `pitr`): back up the data directory instead (`rootstock backup`) | any bookmark of the last 30 days can be restored (§10.10) |
-| Host calls (`env.RS.host()`) | the platform's `fetch()` to any `hostUrl` | also the platform Worker's `fetch()`: Cloudflare refuses requests to another `*.workers.dev` Worker of the same account (error 1042, a 404 for the app), so a host Worker in the same account needs a custom domain as its `hostUrl`. The platform Worker has the compatibility flag `global_fetch_strictly_public`: a request to a hostname on a zone of the account (the gateway's own zone included) goes through that zone's Worker routes and security rules as one from the Internet would; without it, a same-zone request goes straight to the origin, bypassing the routes (and fails for a hostname served only by a Worker route behind a `100::` placeholder record) |
+| Host calls (`env.RS.host()`) | the platform's `fetch()` to any `hostUrl` | also the platform Worker's `fetch()`: Cloudflare refuses requests to another `*.workers.dev` Worker of the same account (error 1042, a 404 for the app), so a host Worker in the same account needs a custom domain as its `hostUrl`, or a service binding: for the origins `ROOTSTOCK_SERVICE_ORIGINS` lists (JSON, origin → name of a service binding of the platform Worker, `src/outbound.ts`; `rootstock deploy-cloudflare --service <origin>=<worker>` makes the binding and the variable), the platform's own requests (`hostUrl`, `jwksUri`, webhooks, apps' egress) go out through the binding's `fetch()`, with the same URL and headers. The platform Worker has the compatibility flag `global_fetch_strictly_public`: a request to a hostname on a zone of the account (the gateway's own zone included) goes through that zone's Worker routes and security rules as one from the Internet would; without it, a same-zone request goes straight to the origin, bypassing the routes (and fails for a hostname served only by a Worker route behind a `100::` placeholder record) |
 
 Hence:
 

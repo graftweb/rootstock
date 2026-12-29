@@ -24,6 +24,7 @@ import type { PlatformEnv, WorkerCode } from "../env.js";
 import { EVENT_WALL_MS, type ActiveApp, type Control, type Events, type Runtime, type RuntimeDeps } from "../internal.js";
 import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
 import { egressAllowed, isBlockedHost } from "./egress.js";
+import { outboundFetch } from "../outbound.js";
 import { IDENTITY_SHIM, LIMIT_ERROR, LIMIT_HEADER, META_KEY, PLATFORM_WAIT_HEADER, SHIM_MODULE, WRAPPER_COMPAT_FLAG, WRAPPER_ENTRYPOINT, WRAPPER_MODULE, wrapperSource } from "./wrapper.js";
 
 /** Wall-clock limit for a request, until the response headers arrive. Both platforms need it: neither enforces cpuMs on loaded workers. */
@@ -404,7 +405,7 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
       headers.set("Authorization", "Bearer " + token);
       headers.set(REQUEST_ID_HEADER, requestId);
       // Never follow a redirect: it would carry the bearer token to wherever it points. The app gets the 3xx.
-      return await fetch(url.replace(/\/+$/, "") + source.pathname + source.search, { method: request.method, headers, body: request.body, redirect: "manual" });
+      return await outboundFetch(this.env)(url.replace(/\/+$/, "") + source.pathname + source.search, { method: request.method, headers, body: request.body, redirect: "manual" });
     } catch (e) {
       return errorResponse(e, requestId);
     }
@@ -430,7 +431,7 @@ export class EgressEntrypoint extends WorkerEntrypoint<PlatformEnv, EgressProps>
   }
 
   override async fetch(request: Request): Promise<Response> {
-    const network = this.env.PUBLIC_NET ?? (this.env.ROOTSTOCK_EGRESS === "direct" ? { fetch: (r: Request) => fetch(r) } : undefined);
+    const network = this.env.PUBLIC_NET ?? (this.env.ROOTSTOCK_EGRESS === "direct" ? { fetch: (r: Request) => outboundFetch(this.env)(r) } : undefined);
     const deny = (url: URL, message: string) => new RootstockError("E_EGRESS_DENIED", message, { origin: url.origin }).toResponse();
     if (!network) return deny(new URL(request.url), "this platform has no public network for egress (PUBLIC_NET)");
     const headers = new Headers(request.headers);

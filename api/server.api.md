@@ -197,6 +197,7 @@ export interface PlatformEnv {
     ROOTSTOCK_RETENTION_DAYS?: string;
     PUBLIC_NET?: Fetcher;
     ROOTSTOCK_EGRESS?: "direct";
+    ROOTSTOCK_SERVICE_ORIGINS?: string;
     ROOTSTOCK_CLIENT_IP_HEADER?: string;
     ROOTSTOCK_APP_ORIGIN?: string;
     ROOTSTOCK_RATE_LIMITS?: string;

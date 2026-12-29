@@ -29,6 +29,11 @@ export interface CloudflareDeployOptions {
   appOrigin?: string;
   /** The zone of that route. Default: the app origins' domain. */
   zone?: string;
+  /**
+   * Origins the platform reaches through a service binding to a Worker of the account instead of
+   * fetch(): a host on Workers, whose *.workers.dev address Cloudflare refuses to Workers of the same account.
+   */
+  services?: { origin: string; service: string }[];
   /** Validate, upload nothing. */
   dryRun?: boolean;
   /** Where generated secrets are kept. Default: .rootstock in the working directory. */
@@ -43,6 +48,24 @@ export interface CloudflareDeployOptions {
 }
 
 const BUCKET = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+const WORKER_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** --service "<origin>=<worker>": the origin (https, as fetch() would see it) and the Worker that serves it. */
+export function parseService(value: string): { origin: string; service: string } {
+  const i = value.lastIndexOf("=");
+  const origin = i > 0 ? value.slice(0, i) : "";
+  const service = i > 0 ? value.slice(i + 1) : "";
+  let url: URL | undefined;
+  try {
+    url = new URL(origin);
+  } catch {
+    url = undefined;
+  }
+  if (!url || url.protocol !== "https:" || url.origin !== origin.replace(/\/$/, "") || !WORKER_NAME.test(service)) {
+    throw new CliError('--service must be "<origin>=<worker>", such as https://erp.example.com=erp-host: ' + value);
+  }
+  return { origin: url.origin, service };
+}
 
 /** The installed @graftweb/rootstock-server's directory. */
 export function serverPackageDir(from = process.cwd()): string {
@@ -100,6 +123,10 @@ export async function deployCloudflare(o: CloudflareDeployOptions): Promise<void
       .replace(/("bucket_name"\s*:\s*")[^"]+"/, "$1" + bucket + '"');
     // A wildcard route needs its zone named (the --route flag cannot say it).
     if (domain) copy = copy.replace("{", '{\n  "routes": ' + JSON.stringify([{ pattern: "*." + domain + "/*", zone_name: o.zone ?? domain }]) + ",");
+    // A service binding per --service, and the origins the platform sends to each (ROOTSTOCK_SERVICE_ORIGINS).
+    const services = o.services ?? [];
+    if (new Set(services.map((x) => x.origin)).size !== services.length) throw new CliError("--service names an origin twice");
+    if (services.length) copy = copy.replace("{", '{\n  "services": ' + JSON.stringify(services.map((x, i) => ({ binding: "ROOTSTOCK_SERVICE_" + i, service: x.service }))) + ",");
     const deployConfig = join(work, "wrangler.jsonc");
     writeFileSync(deployConfig, copy);
 
@@ -118,6 +145,7 @@ export async function deployCloudflare(o: CloudflareDeployOptions): Promise<void
     const deployArgs = ["deploy", "--name", name, "--var", "ROOTSTOCK_URL:" + rootstockUrl, "--message", message];
     for (const d of o.domains ?? []) deployArgs.push("--domain", d);
     if (domain) deployArgs.push("--var", "ROOTSTOCK_APP_ORIGIN:" + o.appOrigin!.trim().replace(/\/$/, ""));
+    if (services.length) deployArgs.push("--var", "ROOTSTOCK_SERVICE_ORIGINS:" + JSON.stringify(Object.fromEntries(services.map((x, i) => [x.origin, "ROOTSTOCK_SERVICE_" + i]))));
 
     // Validate before anything is uploaded or created.
     wrangler([...deployArgs, "--dry-run"]);
