@@ -169,6 +169,21 @@ await env.RS.asUser(userId).app("com.acme.mail").fetch("https://mail/send", { me
 
 The URL's origin is ignored; the path and query go to the target. See [App to app](auth.md#app-to-app).
 
+When the host describes its API with OpenAPI (`admin.putHostApi`), type your calls to it:
+
+```sh
+npx rootstock types notes --host-api gateway   # with --url and --key as deploy; or --host-api openapi.json
+```
+
+```ts
+import type { HostClient } from "../rootstock-host";
+
+const host = env.RS.host() as HostClient;
+const me = await (await host.fetch("/profile")).json(); // the type of the host's answer
+```
+
+`notes/rootstock-host.d.ts` has one `fetch` overload per operation of the document (other methods than GET need `method`), `HostSchemas` and `HostApi` (each operation's request and response bodies). Calls the document does not describe stay untyped. Run it again when the host's API changes; `rootstock dev` leaves this file alone.
+
 ## 7. Run it locally
 
 ```sh

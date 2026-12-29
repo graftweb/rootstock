@@ -30,6 +30,8 @@ describe("audit routes", () => {
       ["DELETE", "/v1/shared/blob/acme.crm%2Ffiles", { action: "shared.delete", target: "blob/acme.crm/files" }],
       ["POST", "/v1/users/u1/purge", { action: "user.purge", target: "u1" }],
       ["PUT", "/v1/host-scopes", { action: "host-scopes.put" }],
+      ["PUT", "/v1/host-api", { action: "host-api.put" }],
+      ["DELETE", "/v1/host-api", { action: "host-api.delete" }],
       ["PUT", "/v1/policy", { action: "policy.put" }],
       ["PUT", "/v1/ceilings/sales", { action: "ceiling.put", target: "sales" }],
       ["DELETE", "/v1/ceilings/sales", { action: "ceiling.delete", target: "sales" }],

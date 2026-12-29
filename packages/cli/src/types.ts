@@ -5,8 +5,10 @@
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { RootstockManifest } from "@graftweb/rootstock-protocol";
+import type { ApiDescription, RootstockManifest } from "@graftweb/rootstock-protocol";
 import { readManifest } from "./build.js";
+import { generateHostTypes, HOST_TYPES_FILE } from "./host-types.js";
+import { CliError } from "./report.js";
 
 /** Where types writes by default, in the source directory. */
 export const TYPES_FILE = "rootstock-env.d.ts";
@@ -50,14 +52,52 @@ export interface TypesOptions {
   dir: string;
   /** Default <dir>/rootstock-env.d.ts. */
   out?: string;
+  /** The host's API (an OpenAPI description): also write HostClient, the type of env.RS.host(). */
+  hostApi?: ApiDescription;
+  /** Default <dir>/rootstock-host.d.ts. */
+  hostOut?: string;
 }
 
-/** Write the declaration file; resolves to its path and whether it changed. */
-export async function writeTypes(o: TypesOptions): Promise<{ out: string; changed: boolean }> {
-  const { manifest } = await readManifest(o.dir);
-  const out = resolve(o.out ?? join(o.dir, TYPES_FILE));
-  const text = generateTypes(manifest);
+export interface TypesResult {
+  out: string;
+  changed: boolean;
+  /** The host's types, when hostApi was given. */
+  host?: { out: string; changed: boolean };
+}
+
+async function writeIfChanged(out: string, text: string): Promise<boolean> {
   const before = existsSync(out) ? await readFile(out, "utf8") : undefined;
   if (before !== text) await writeFile(out, text);
-  return { out, changed: before !== text };
+  return before !== text;
+}
+
+/** Write the declaration files; resolves to their paths and whether they changed. */
+export async function writeTypes(o: TypesOptions): Promise<TypesResult> {
+  const { manifest } = await readManifest(o.dir);
+  const hostText = o.hostApi ? generateHostTypes(o.hostApi) : undefined;
+  if (o.hostApi && hostText === undefined) throw new CliError("the host's API is described in Markdown: there are no types to generate", [], "Types come from an OpenAPI description (PUT /v1/host-api with format \"openapi\").");
+  const out = resolve(o.out ?? join(o.dir, TYPES_FILE));
+  const result: TypesResult = { out, changed: await writeIfChanged(out, generateTypes(manifest)) };
+  if (hostText !== undefined) {
+    const hostOut = resolve(o.hostOut ?? join(o.dir, HOST_TYPES_FILE));
+    result.host = { out: hostOut, changed: await writeIfChanged(hostOut, hostText) };
+  }
+  return result;
+}
+
+/**
+ * The host's API for --host-api: "gateway" asks the admin API (GET /v1/host-api); a file is an OpenAPI
+ * document (JSON), or what PUT /v1/host-api takes.
+ */
+export async function readHostApi(file: string): Promise<ApiDescription> {
+  let v: unknown;
+  try {
+    v = JSON.parse(await readFile(file, "utf8"));
+  } catch (e) {
+    throw new CliError("--host-api " + file + ": " + (e as Error).message, [], "Pass an OpenAPI document as JSON, or \"gateway\" to read what the host put.");
+  }
+  const o = typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  if (o.format === "openapi" || o.format === "markdown") return o as unknown as ApiDescription;
+  if (typeof o.openapi !== "string") throw new CliError("--host-api " + file + " is not an OpenAPI document (it has no openapi field)");
+  return { format: "openapi", document: o };
 }

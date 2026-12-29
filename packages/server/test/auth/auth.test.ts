@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RootstockError, decodeJwt, importJwk, signJwt, verifyJwtSignature } from "@graftweb/rootstock-protocol";
+import { MAX_HOST_API_BYTES, RootstockError, decodeJwt, importJwk, signJwt, verifyJwtSignature } from "@graftweb/rootstock-protocol";
 import type { AccessTokenClaims, AppGrant, Principal } from "@graftweb/rootstock-protocol";
 import { AuthImpl } from "../../src/auth/auth.js";
 import { ISSUER, URL_BASE, errorCode, hostKey, manifests, memoryBackend, setup, testEnv } from "./helpers.js";
@@ -305,6 +305,24 @@ describe("admin API", () => {
     expect((await s.admin("PUT", "/v1/policy", { nope: true })).status).toBe(400);
     expect(await (await s.admin("PUT", "/v1/policy", { accessTokenTtlSeconds: 60 })).json()).toMatchObject({ accessTokenTtlSeconds: 60, allowDirectClients: true });
     expect((await (await s.exchange({ sub: "u1" }, "com.acme.crm")).json()) as object).toMatchObject({ expires_in: 60 });
+  });
+
+  it("stores the host's API description", async () => {
+    const s = await setup();
+    expect((await s.admin("GET", "/v1/host-api")).status).toBe(404);
+    const doc = { openapi: "3.1.0", info: { title: "Host", version: "1" }, paths: { "/profile": { get: { summary: "The user's profile" } } } };
+    expect(await (await s.admin("PUT", "/v1/host-api", { format: "openapi", document: doc })).json()).toEqual({ format: "openapi", document: doc });
+    expect(await (await s.admin("GET", "/v1/host-api")).json()).toEqual({ format: "openapi", document: doc });
+    expect(await (await s.admin("PUT", "/v1/host-api", { format: "markdown", text: "# Host API" })).json()).toEqual({ format: "markdown", text: "# Host API" });
+    for (const bad of [{ format: "openapi", document: { paths: {} } }, { format: "markdown", text: " " }, { format: "yaml", text: "a: 1" }, []]) {
+      expect((await s.admin("PUT", "/v1/host-api", bad)).status, JSON.stringify(bad)).toBe(400);
+    }
+    const big = await s.admin("PUT", "/v1/host-api", { format: "markdown", text: "x".repeat(MAX_HOST_API_BYTES) });
+    expect(big.status).toBe(400);
+    expect(((await big.json()) as { error: { detail: { limit: number } } }).error.detail.limit).toBe(MAX_HOST_API_BYTES);
+    expect((await s.admin("DELETE", "/v1/host-api")).status).toBe(204);
+    expect((await s.admin("DELETE", "/v1/host-api")).status).toBe(404);
+    expect((await s.admin("GET", "/v1/host-api")).status).toBe(404);
   });
 
   it("leaves other paths alone", async () => {

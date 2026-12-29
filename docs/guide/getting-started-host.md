@@ -215,6 +215,14 @@ const call = await verifier.verifyRequest(request); // { appId, userId?, scopes,
 
 The scopes are the host scopes you declared (`admin.putHostScopes({ "profile.read": { description: "…" } })`) that the app's grant and the user's ceiling both allow; the token may carry none, and your backend decides what to accept.
 
+Describe the API apps reach this way, for the people and the AI writing them:
+
+```ts
+await admin.putHostApi({ format: "openapi", document: openapi }); // an OpenAPI 3.x document, or { format: "markdown", text }
+```
+
+`rootstock types --host-api gateway` then gives app authors a typed `env.RS.host()`, and `describeForAI(host, { forApp, describe, host: async () => ({ scopes: await admin.getHostScopes(), api: await admin.getHostApi() }) })` from `@graftweb/rootstock-graft/host` adds a "Host API" section to the AI's prompt. The description is at most 512 KiB; Rootstock checks no request against it.
+
 ## 9. Revoke
 
 | To stop | Do |

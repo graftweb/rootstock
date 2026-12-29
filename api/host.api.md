@@ -168,6 +168,9 @@ export declare function createAdminClient(options: AdminClientOptions): {
     purgeUser: (userId: string, apps?: string[]) => Promise<UserPurgeResult>;
     getHostScopes: () => Promise<HostScopes>;
     putHostScopes: (scopes: HostScopes) => Promise<HostScopes>;
+    getHostApi: () => Promise<ApiDescription>;
+    putHostApi: (api: ApiDescription) => Promise<ApiDescription>;
+    deleteHostApi: () => Promise<void>;
     getPolicy: () => Promise<TenantAuthPolicy>;
     putPolicy: (policy: Partial<TenantAuthPolicy>) => Promise<TenantAuthPolicy>;
     listCeilings: () => Promise<Page<NamedCeiling>>;

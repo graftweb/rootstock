@@ -5,7 +5,7 @@
  * Every method is synchronous, so each runs atomically inside its Durable Object.
  */
 import { DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
-import type { AppGrant, HostScopes, NamedCeiling, Tenant, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import type { ApiDescription, AppGrant, HostScopes, NamedCeiling, Tenant, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
 
 /** The subset of Durable Object SqlStorage auth uses. */
 export interface SqlLike {
@@ -140,6 +140,22 @@ export class AuthState {
   putHostScopes(scopes: HostScopes): HostScopes {
     this.putJson("hostScopes", scopes);
     return scopes;
+  }
+
+  getHostApi(): ApiDescription | undefined {
+    return this.getJson<ApiDescription>("hostApi");
+  }
+
+  putHostApi(api: ApiDescription): ApiDescription {
+    this.putJson("hostApi", api);
+    return api;
+  }
+
+  /** Resolves to whether there was one. */
+  deleteHostApi(): boolean {
+    const had = this.getHostApi() !== undefined;
+    this.run("DELETE FROM kv WHERE k = 'hostApi'");
+    return had;
   }
 
   context(userId: string | undefined, appIds: string[], ceilingNames: string[] = []): TenantContext {
