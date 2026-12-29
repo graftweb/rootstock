@@ -137,6 +137,14 @@ export default defineWorker<Env>({
 
 A resource the host did not grant is absent from `env`; `env.RS.resources[name]` says why. `@graftweb/rootstock` exports the interfaces' types.
 
+**Search in SQL.** Two virtual table modules are available: `fts5` for full-text search and `rtree` (and `rtree_i32`) for ranges and boxes. Both work in migrations and at run time. `fts3`, `fts4` and `geopoly` are refused with `E_SQL` ("not authorized"), and `@graftweb/rootstock/testing` refuses them too. Table-valued JSON functions (`json_each`, `json_tree`) work. For Chinese, Japanese or any text without spaces between words, use `tokenize = 'trigram'`: it matches any substring of three characters or more. The default `unicode61` splits on spaces and punctuation only, so it does not find a word inside such text. An external-content table kept in step by triggers on its base table works. A trigger on the virtual table itself does not (SQLite's rule).
+
+```sql
+CREATE VIRTUAL TABLE notes_fts USING fts5(text, content = 'notes', content_rowid = 'rowid', tokenize = 'trigram');
+CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN INSERT INTO notes_fts (rowid, text) VALUES (new.rowid, new.text); END;
+-- SELECT … FROM notes_fts WHERE notes_fts MATCH ?
+```
+
 The bindings follow Cloudflare's closely but are not identical, so code written for both should stay inside what they share. KV `list` answers `{ keys, list_complete, cursor? }`, as on Cloudflare. A blob's custom metadata is `meta` (R2: `customMetadata`) and its `uploaded` time is epoch milliseconds (R2: a `Date`).
 
 ## 5. Migrations

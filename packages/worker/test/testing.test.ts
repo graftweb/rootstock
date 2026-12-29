@@ -103,6 +103,11 @@ describe("createTestEnv", () => {
     await expect(db.batch([db.prepare("INSERT INTO kv (k) VALUES ('b')"), db.prepare("INSERT INTO kv (k) VALUES ('a')")])).rejects.toMatchObject({ code: "E_SQL" });
     expect(await db.prepare("SELECT count(*) AS n FROM kv").first("n")).toBe(1);
     expect(await db.exec("INSERT INTO kv (k) VALUES ('c'); INSERT INTO kv (k) VALUES ('d');")).toMatchObject({ count: 2 });
+    // The virtual table modules of the platform: fts5 and rtree; others are not authorized there, nor here.
+    await db.exec("CREATE VIRTUAL TABLE docs USING fts5(body, tokenize = 'trigram'); CREATE VIRTUAL TABLE boxes USING rtree(id, a, b)");
+    await db.prepare("INSERT INTO docs (body) VALUES (?)").bind("中文全文检索").run();
+    expect(await db.prepare("SELECT count(*) AS n FROM docs WHERE docs MATCH ?").bind("全文检").first("n")).toBe(1);
+    for (const m of ["fts4(body)", "fts3(body)", "geopoly(a)"]) await expect(db.exec("CREATE VIRTUAL TABLE other USING " + m)).rejects.toMatchObject({ code: "E_SQL" });
   });
 
   it("keeps KV and blobs in memory with their options", async () => {
