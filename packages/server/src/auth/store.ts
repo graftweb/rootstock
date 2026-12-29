@@ -37,6 +37,8 @@ export interface TenantContext {
   revokedBefore?: number;
   /** Per app asked for, epoch milliseconds: the user's tokens through or for that app, and its offline consent, from before it are void. */
   appRevokedBefore: Record<string, number>;
+  /** Epoch milliseconds; the host said the user's ceiling changed then: offline consents from before it need renewing. */
+  ceilingChangedAt?: number;
   hostScopes: HostScopes;
   /** The named ceilings asked for that exist: name → entries. */
   ceilings: Record<string, string[]>;
@@ -50,6 +52,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS consents (user_id TEXT NOT NULL, app_id TEXT NOT NULL, v TEXT NOT NULL, PRIMARY KEY (user_id, app_id))",
   "CREATE TABLE IF NOT EXISTS revocations (user_id TEXT PRIMARY KEY, before INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS app_revocations (user_id TEXT NOT NULL, app_id TEXT NOT NULL, before INTEGER NOT NULL, PRIMARY KEY (user_id, app_id))",
+  "CREATE TABLE IF NOT EXISTS ceiling_changes (user_id TEXT PRIMARY KEY, at INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS jti (jti TEXT PRIMARY KEY, exp INTEGER NOT NULL)",
   "CREATE INDEX IF NOT EXISTS jti_exp ON jti (exp)",
   "CREATE TABLE IF NOT EXISTS issuers (issuer TEXT PRIMARY KEY, tenant_id TEXT NOT NULL)",
@@ -118,7 +121,7 @@ export class AuthState {
   /** Remove everything of the tenant. Resolves to its issuer, if it was registered. */
   deleteTenant(): { issuer?: string } {
     const prev = this.getJson<Omit<Tenant, "policy">>("tenant");
-    for (const t of ["kv", "grants", "consents", "revocations", "app_revocations", "jti", "ceilings"]) this.run(`DELETE FROM ${t}`);
+    for (const t of ["kv", "grants", "consents", "revocations", "app_revocations", "ceiling_changes", "jti", "ceilings"]) this.run(`DELETE FROM ${t}`);
     return prev ? { issuer: prev.issuer } : {};
   }
 
@@ -173,6 +176,7 @@ export class AuthState {
       }
     }
     const revokedBefore = userId !== undefined ? this.getRevokedBefore(userId) : undefined;
+    const ceilingChangedAt = userId !== undefined ? this.getCeilingChangedAt(userId) : undefined;
     const ceilings: Record<string, string[]> = {};
     for (const name of new Set(ceilingNames)) {
       const c = this.getCeiling(name);
@@ -185,6 +189,7 @@ export class AuthState {
       consents,
       ...(revokedBefore !== undefined ? { revokedBefore } : {}),
       appRevokedBefore,
+      ...(ceilingChangedAt !== undefined ? { ceilingChangedAt } : {}),
       hostScopes: this.getHostScopes(),
       ceilings,
     };
@@ -303,6 +308,16 @@ export class AuthState {
   getAppRevokedBefore(userId: string, appId: string): number | undefined {
     const v = this.rows("SELECT before FROM app_revocations WHERE user_id = ? AND app_id = ?", userId, appId)[0]?.before;
     return typeof v === "number" ? v : undefined;
+  }
+
+  getCeilingChangedAt(userId: string): number | undefined {
+    const v = this.rows("SELECT at FROM ceiling_changes WHERE user_id = ?", userId)[0]?.at;
+    return typeof v === "number" ? v : undefined;
+  }
+
+  /** The host changed the user's ceiling (a role) at `at`: offline consents recorded before need renewing. */
+  ceilingChanged(userId: string, at: number): void {
+    this.run("INSERT INTO ceiling_changes (user_id, at) VALUES (?, ?) ON CONFLICT (user_id) DO UPDATE SET at = excluded.at", userId, at);
   }
 
   /** Record a jti until `exp` (epoch ms). False when it was already used. */

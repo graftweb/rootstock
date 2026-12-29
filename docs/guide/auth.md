@@ -159,6 +159,11 @@ An app acts for a user who is not there — a nightly sync, a reminder — with 
 
 The consent's permissions are the ceiling. No credential ever leaves Rootstock: there is no refresh token for an app to keep, and deleting the consent ends it.
 
+**When the user's role changes, so must the offline consent.** Online, every request carries the ceiling the host signs now. Offline there is no assertion: the consent recorded earlier is the ceiling. A user moved to another department or demoted would otherwise go on being acted for with the old rights. So when you change a user's roles, do one of these:
+
+- rewrite the consent within the new rights (`PUT /v1/users/{userId}/consents/{appId}`), or delete it;
+- or call `POST /v1/users/{userId}/ceiling-changed` (`admin.markCeilingChanged(userId)`). Every offline consent of the user recorded before then answers `E_CONSENT_REQUIRED` (`reason: "consent"`, `offline: true`) until you record it again, for example after asking the user. The user's online tokens are not affected. It applies within `ROOTSTOCK_AUTH_CACHE_MS`.
+
 ## Public paths and anonymous callers
 
 Webhooks and public APIs have no user and no host token. An app lists path prefixes in `auth.public`; the host grants each one (`{ resource: "public:/webhooks/", access: ["anonymous"] }` in `app`). Requests without credentials under a granted prefix get `kind: "anonymous"` and no scopes; the app checks a webhook's signature itself, with a secret. A prefix ending in `/` matches by string; otherwise by path segment (`/status` matches `/status` and `/status/x`, not `/statusx`).

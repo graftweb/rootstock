@@ -59,6 +59,7 @@ import type { PrincipalKind } from "./principal.js";
  *   PUT    /v1/users/{userId}/consents/{appId}
  *   DELETE /v1/users/{userId}/consents/{appId}
  *   POST   /v1/users/{userId}/revoke                    { before?: epoch ms, apps?: app ids }: the user's tokens and offline consents (of those apps)
+ *   POST   /v1/users/{userId}/ceiling-changed           { at?: epoch ms }: offline consents recorded before need renewing
  *   POST   /v1/users/{userId}/purge                     { apps? } → UserPurgeResult: each app deletes the user's data
  *   PUT    /v1/host-scopes                              scopes the host backend offers to apps
  *   PUT    /v1/host-api                                 ApiDescription of the host backend's API (env.RS.host()), for AI prompts and rootstock types

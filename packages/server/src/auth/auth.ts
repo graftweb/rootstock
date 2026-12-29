@@ -65,7 +65,7 @@ export interface AuthOptions extends AuthDeps {
 }
 
 /** AuthState methods that do not change what context() returns; every other call drops cached contexts. */
-const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getHostApi", "getGrant", "getConsent", "getRevokedBefore", "getAppRevokedBefore", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings"]);
+const READS = new Set<AuthMethod>(["context", "getTenant", "getPolicy", "getHostScopes", "getHostApi", "getGrant", "getConsent", "getRevokedBefore", "getAppRevokedBefore", "getCeilingChangedAt", "useJti", "tenantByIssuer", "signingKeys", "getCeiling", "listCeilings"]);
 
 /** The backend, telling `written` about every write to a tenant's state once it is done. */
 function watchWrites(backend: AuthBackend, written: (tenantId: string) => void): AuthBackend {
@@ -487,6 +487,8 @@ export class AuthImpl implements Auth {
     const expiresAt = consent.expiresAt ?? consent.recordedAt + ctx.policy.offlineConsentMaxDays * 86_400_000;
     if (expiresAt <= this.now()) throw missing("consent", "the user's offline consent has expired");
     if (revoked(ctx, [appId], consent.recordedAt)) throw missing("consent", "the user's consent was revoked");
+    // Offline, the consent is the ceiling: one from before the user's ceiling changed must be renewed.
+    if (ctx.ceilingChangedAt !== undefined && consent.recordedAt < ctx.ceilingChangedAt) throw missing("consent", "the user's ceiling changed after the offline consent was recorded; record it again");
     return consent;
   }
 

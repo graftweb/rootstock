@@ -165,6 +165,10 @@ export declare function createAdminClient(options: AdminClientOptions): {
         before: number;
         apps?: string[];
     }>;
+    markCeilingChanged: (userId: string, at?: number) => Promise<{
+        userId: string;
+        at: number;
+    }>;
     purgeUser: (userId: string, apps?: string[]) => Promise<UserPurgeResult>;
     getHostScopes: () => Promise<HostScopes>;
     putHostScopes: (scopes: HostScopes) => Promise<HostScopes>;

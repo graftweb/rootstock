@@ -696,6 +696,31 @@ describe("revocation per app", () => {
   });
 });
 
+describe("ceiling changes", () => {
+  it("make offline consents recorded before them need renewing, and leave online tokens alone", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["*"] }], offline: true });
+    const cron = s.auth.appPrincipal("acme", "com.acme.crm", "r1");
+    const crm = { tenantId: "acme", appId: "com.acme.crm" };
+    const mail = { appId: "com.acme.mail", manifest: manifests["com.acme.mail"]! };
+    const tok = await s.token({ sub: "u2", azp: "com.acme.crm", via: "graft" }, "com.acme.crm");
+    s.clock.advance(1000);
+    const res = await s.admin("POST", "/v1/users/u2/ceiling-changed", {});
+    expect(await res.json()).toEqual({ userId: "u2", at: s.clock.now() });
+    let refused: { code?: string; detail?: unknown } = {};
+    await s.auth.delegate(cron, crm, mail, { userId: "u2" }).catch((e: RootstockError) => (refused = { code: e.code, detail: e.detail }));
+    expect(refused).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { appId: "com.acme.crm", userId: "u2", reason: "consent", offline: true } });
+    expect(await errorCode(s.auth.hostToken(cron, crm, { userId: "u2" }))).toBe("E_CONSENT_REQUIRED");
+    // The user's own token is not affected: its ceiling is what the host signed.
+    expect((await s.authenticate(tok, "com.acme.crm")).userId).toBe("u2");
+    s.clock.advance(1000);
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["send"] }], offline: true });
+    expect((await s.auth.delegate(cron, crm, mail, { userId: "u2" })).scopes).toEqual(["send"]);
+    expect((await s.admin("POST", "/v1/users/u2/ceiling-changed", { at: "now" })).status).toBe(400);
+  });
+});
+
 describe("signing keys", () => {
   it("rotate after 30 days and keep the previous key published", async () => {
     const s = await setup();
