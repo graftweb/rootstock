@@ -65,6 +65,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 - 平台 Worker 之间用 `WorkerEntrypoint` RPC；对外只有 HTTP（网关）。
 - App Worker 拿到的绑定全部是平台入口的 RPC stub，`props` 固定身份；共享物理资源的隔离在入口内强制（键规范化、前缀），不在 App 代码中。
+- principal 的 `target` 由运行时在调用 App Worker（请求与事件）时设为该 App 的 id。
 - principal 经 `Rootstock-Principal` 头（principal UTF-8 JSON 的 base64url，`encodePrincipal`）传给 App Worker（网关先剥离所有入站 `Rootstock-*` 头）。需要按调用者判定的操作（`env.RS.app/host/asUser`）不信任 App 传回的任何对象：运行时每个请求创建一个 `PlatformEntrypoint` stub，其 `props` 固定该请求已验证的 principal，作为 RPC 参数交给 App Worker 的包装模块（§8.3）。
 - 错误一律 `RootstockError` → `{ error: { code, message, hint, detail, requestId } }`。新错误码先加进 `packages/protocol/src/errors.ts`。
 - 时间一律 epoch 毫秒，选项时长以 `Ms`/`Seconds` 结尾。
@@ -150,10 +151,12 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 **令牌交换**（`POST /v1/token`，表单或 JSON）：
 1. issuer → 租户；租户 JWKS 验签；aud 为 `"rootstock"` 或网关 URL；iat 不晚于现在 + 60 s、未过期、exp − iat ≤ 300 s；jti 在 exp 之前只能用一次；`target` 若有须等于 audience。
 2. 主体类型：无 `via`、无 `azp`、有 `sub` → Host 后端代用户（令牌带 `act: { sub: "host" }`，principal `user-delegated`，不受 client 策略约束）；否则是 client，`via` 缺省为 `"direct"`，按 policy 检查匿名（无 sub）、无来源 App、direct。
-3. 上限 = 断言 scope 规范化（裸名 → `app:<target>:<name>`，其他类型的条目丢弃）∩ 交换请求的 scope。令牌的 `scope` 存**上限全名**（供以后委托求交集），响应的 `scope` 是此刻在目标上的有效本地名。有效为空时拒绝（`E_SCOPE_NOT_GRANTED` 表示是来源 App 的 Grant 缺，其余 `E_FORBIDDEN`）。
+3. 上限 = 断言 scope 规范化（裸名 → `app:<target>:<name>`，其他类型的条目丢弃）∩ 交换请求的 scope。令牌的 `scope` 存**上限全名**（供以后委托求交集），响应的 `scope` 是此刻在目标上的有效本地名。有效为空时拒绝，错误见下文“授权错误”。
 4. TTL = policy.accessTokenTtlSeconds，限制在 [30, 3600] s。
 
 **有效权力**（`scopes.ts`，纯函数）：目标声明的 scope 先按 `principals` 过滤（用户 = `user`，匿名 client = `anonymous`，应用身份 = `app`，缺省 `["user","app"]`），再依次 ∩ 上限（应用身份不看上限）、∩ 经由 App 的 Grant（代用户看 `delegate`，应用身份看 `app`；经由 App 就是目标自己时不需要 Grant）、∩ Consent（仅离线，或 `requireConsentForClient` 且来源 App 不是目标时）。通配：Grant 的 `access: ["*"]`、资源 `app:*` / `host:*` / `*`；上限的 `*`、`app:<id>:*`、`app:*:<scope>`、`host:*`。请求在每次到达网关时重新求交集。**没有声明任何 scope 的 App 不能被带令牌访问**（只能被 Host 管理凭据与公开路径访问）。
+
+**授权错误**：有效权力的每一步记下它去掉了哪些声明的 scope（`Effective.denied`：本地名 → `ceiling` | `grant` | `consent`，记在第一个去掉它的步骤上；不向该类 principal 声明的 scope 不算）。有多个原因时只报一个，顺序固定为 consent、grant、ceiling（`AUTHORIZATION_REASON_ORDER`：用户当场就能补 Consent，Host 询问并重试之后，下一次再报 grant 或 ceiling）。有效为空时按此报告：错误码随原因——`ceiling` → `E_FORBIDDEN`，`grant` → `E_SCOPE_NOT_GRANTED`（另带 `notGranted`，本地名），`consent` → `E_CONSENT_REQUIRED`——`detail` 统一为 `AuthorizationDenied { permissions, appId?, userId?, reason, offline? }`：`permissions` 是该原因去掉的 scope 的全名（`app:<目标>:<scope>`），`appId` 是请求经由的 App（client 的来源 App、App→App 的调用方），`userId` 是用户。没有任何 scope 被去掉（目标不向该类 principal 声明 scope）时是不带 `detail` 的 `E_FORBIDDEN`。离线调用缺 Grant `offline` 或缺有效 Consent 时仍是 `E_CONSENT_REQUIRED`（为兼容保留，是错误码不随原因的唯一例外），`reason` 分别为 `grant` 与 `consent`，`offline: true`，`permissions` 为调用方 Grant 中 `delegate` 的全名。放行的请求也带上被去掉的部分：principal 的 `denied`（非空时），Host 令牌的 `denied` 声明（Host 本地名，`createHostVerifier` 作为 `HostCall.denied` 给出），供 `requireScope` 与 Host 说明缺什么。App→App 调用在网关被拒时，调用方拿到的就是这个错误响应；被调方的 `requireScope` 抛出的错误同样带全名，调用方原样可读。错误码只取决于原因，所以同一缺失在网关和 Worker 里得到同一个码。
 
 **公开路径**：无凭据且路径落在 `auth.public` 的某个前缀下，且 Grant 的 `app` 有 `{ resource: "public:<prefix>", access: ["anonymous"] }` 时得到 `kind: "anonymous"`、`scopes: []`。前缀以 `/` 结尾按字符串前缀，否则按路径段（`/status` 匹配 `/status` 与 `/status/x`，不匹配 `/statusx`）。带了凭据的请求总是按凭据认证。
 
@@ -216,7 +219,7 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 ### 8.5 Worker SDK
 
-`defineWorker<Env>({ fetch, scheduled, queue, health, purgeUser })`（`health(event, env, ctx)` 返回空或 `Response`，抛出的 `RootstockError` 变为其错误响应，即检查失败）：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部，缺则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。
+`defineWorker<Env>({ fetch, scheduled, queue, health, purgeUser })`（`health(event, env, ctx)` 返回空或 `Response`，抛出的 `RootstockError` 变为其错误响应，即检查失败）：handler 的 `ctx` 为 `{ principal, waitUntil }`，`env` 为 `Env & { RS }`；ctx 上没有 principal 时（测试环境）从请求头读取；handler 抛出的 `RootstockError` 变为其 JSON 错误响应。`requireScope(ctx | principal, ...scopes)`（`"*"` 视为全部；缺少时 `detail.missing` 为本地名，`detail.permissions` 为 `app:<principal.target>:<scope>` 全名。缺少的 scope 在 principal 的 `denied` 中有原因时，按与网关相同的顺序（consent、grant、ceiling）取第一个出现的原因，错误码与 `detail` 同 §7 授权错误，`permissions` 只列该原因的 scope；否则 `E_FORBIDDEN`）、`requireUser`、`hasScope`、`principalOf(request)`。
 
 ### 8.6 观测（`src/observe`）
 

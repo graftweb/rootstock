@@ -52,6 +52,28 @@ describe("defineWorker", () => {
     expect(seen).toEqual(["u9", "app"]);
   });
 
+  it("names the missing scopes in full, with the reason the gateway gave", () => {
+    const thrown = (p: Principal, ...scopes: string[]) => {
+      try {
+        requireScope(p, ...scopes);
+      } catch (e) {
+        return { code: (e as RootstockError).code, detail: (e as RootstockError).detail };
+      }
+      return undefined;
+    };
+    const p: Principal = { ...principal, appId: "com.acme.crm", target: "com.acme.notes", denied: { "notes.write": "consent", "notes.admin": "ceiling", "notes.share": "grant" } };
+    expect(thrown(p, "notes.read")).toBeUndefined();
+    expect(thrown(p, "notes.write")).toEqual({
+      code: "E_CONSENT_REQUIRED",
+      detail: { missing: ["notes.write"], permissions: ["app:com.acme.notes:notes.write"], appId: "com.acme.crm", userId: "u1", reason: "consent" },
+    });
+    // In the gateway's order: consent, then grant, then ceiling.
+    expect(thrown(p, "notes.share", "notes.write")).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { missing: ["notes.share", "notes.write"], permissions: ["app:com.acme.notes:notes.write"], reason: "consent" } });
+    expect(thrown(p, "notes.admin", "notes.share")).toMatchObject({ code: "E_SCOPE_NOT_GRANTED", detail: { permissions: ["app:com.acme.notes:notes.share"], reason: "grant" } });
+    expect(thrown(p, "notes.admin")).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:com.acme.notes:notes.admin"], reason: "ceiling" } });
+    expect(thrown(p, "notes.other")).toEqual({ code: "E_FORBIDDEN", detail: { missing: ["notes.other"], permissions: ["app:com.acme.notes:notes.other"] } });
+  });
+
   it("checks scopes and users", () => {
     expect(hasScope({ ...principal, scopes: ["*"] }, "anything")).toBe(true);
     expect(() => requireScope(principal, "notes.read")).not.toThrow();

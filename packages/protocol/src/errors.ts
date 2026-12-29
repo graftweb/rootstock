@@ -1,3 +1,5 @@
+import type { AuthorizationReason } from "./principal.js";
+
 /** Error codes the gateway, the admin API and the bindings use. Each has an HTTP status and a hint. */
 export const ERRORS = {
   E_UNAUTHENTICATED: { status: 401, hint: "Send a Rootstock access token as a Bearer token; get one from POST /v1/token with a host-signed assertion." },
@@ -5,7 +7,7 @@ export const ERRORS = {
   E_ASSERTION_INVALID: { status: 400, hint: "The user assertion must be signed with a key in the tenant's JWKS, aud \"rootstock\", exp - iat ≤ 300 s, and a fresh jti." },
   E_FORBIDDEN: { status: 403, hint: "The caller has none of the target's scopes this request needs." },
   E_SCOPE_NOT_GRANTED: { status: 403, hint: "The app asked for this permission but the host has not granted it yet; see GET /v1/apps/{id}/auth-requests." },
-  E_CONSENT_REQUIRED: { status: 403, hint: "Acting for a user offline needs the app's offline grant and the user's offline consent." },
+  E_CONSENT_REQUIRED: { status: 403, hint: "The user has not consented to detail.permissions for detail.appId: ask the user, then record the consent with PUT /v1/users/{userId}/consents/{appId}. Acting for a user offline also needs the app's offline grant and an offline consent." },
   E_CHAIN_TOO_LONG: { status: 508, hint: "App-to-app calls are limited to 4 hops." },
   E_NOT_FOUND: { status: 404, hint: "No such tenant, app or path." },
   E_NO_DEPLOYMENT: { status: 503, hint: "The app has no active deployment; deploy a package first." },
@@ -37,6 +39,41 @@ export type ErrorCode = keyof typeof ERRORS;
 /** The JSON body of every error response. */
 export interface ErrorBody {
   error: { code: ErrorCode; message: string; hint?: string; detail?: Record<string, unknown>; requestId?: string };
+}
+
+/**
+ * The detail of an authorization error (E_FORBIDDEN, E_SCOPE_NOT_GRANTED, E_CONSENT_REQUIRED) when a
+ * permission is missing: which permissions, for which app and user, and why. A host reads it to ask
+ * the right party: the user for a consent, an administrator for a grant or a wider ceiling.
+ */
+export interface AuthorizationDenied {
+  /** Full permission names: "app:<appId>:<scope>", "host:<scope>". */
+  permissions: string[];
+  /** The app the request comes through (the source app of a client, the calling app of a backend call), if any. */
+  appId?: string;
+  userId?: string;
+  reason: AuthorizationReason;
+  /** The call acts for the user offline (env.RS.asUser): the consent it needs is an offline one. */
+  offline?: boolean;
+}
+
+/**
+ * The order in which reasons are reported when missing permissions have several: the consent first
+ * (the user can give it on the spot; after the host asks and retries, the next refusal names a grant
+ * or the ceiling), then the grant, then the ceiling.
+ */
+export const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[] = ["consent", "grant", "ceiling"];
+
+/** The error code of each reason a permission is missing. */
+export const AUTHORIZATION_CODES = {
+  ceiling: "E_FORBIDDEN",
+  grant: "E_SCOPE_NOT_GRANTED",
+  consent: "E_CONSENT_REQUIRED",
+} as const satisfies Record<AuthorizationReason, ErrorCode>;
+
+/** The error for missing permissions: its code follows the reason, its detail is an AuthorizationDenied (plus `extra`). */
+export function authorizationError(message: string, denied: AuthorizationDenied, extra?: Record<string, unknown>): RootstockError {
+  return new RootstockError(AUTHORIZATION_CODES[denied.reason], message, { ...extra, ...denied });
 }
 
 export class RootstockError extends Error {

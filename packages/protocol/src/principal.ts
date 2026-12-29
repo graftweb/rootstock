@@ -37,8 +37,23 @@ export interface Principal {
    * `scopes`, never this.
    */
   ceiling?: string[];
+  /** The app whose worker receives this principal: the gateway sets it on every request and event. */
+  target?: string;
+  /**
+   * Scopes of the target (local names) that the target declares for this kind of principal but that
+   * the gateway took away, and why: the user's ceiling, the grant of the app the request comes
+   * through, or the user's consent. requireScope reports them; an app never needs to read this.
+   */
+  denied?: Record<string, AuthorizationReason>;
   requestId: string;
 }
+
+/**
+ * Why a permission is missing: the host's ceiling for the user does not include it ("ceiling"), the
+ * host has not granted it to the app the request comes through ("grant"), or the user has not
+ * consented to it for that app ("consent").
+ */
+export type AuthorizationReason = "ceiling" | "grant" | "consent";
 
 /** Who a scope may be granted to, as an app declares it. */
 export type ScopePrincipal = "user" | "app" | "host" | "anonymous";

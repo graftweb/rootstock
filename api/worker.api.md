@@ -11,6 +11,8 @@ export type AddRoute<Env> = {
 };
 
 export { AppFetcher } from "@graftweb/rootstock-protocol";
+export { AuthorizationDenied } from "@graftweb/rootstock-protocol";
+export { AuthorizationReason } from "@graftweb/rootstock-protocol";
 export { BlobMeta } from "@graftweb/rootstock-protocol";
 export { BlobObject } from "@graftweb/rootstock-protocol";
 export { BlobStore } from "@graftweb/rootstock-protocol";

@@ -13,6 +13,14 @@ export declare const APP_ORIGIN_KEY_LENGTH = 26;
 
 export declare const APP_VERSION_HEADER = "Graft-App-Version";
 
+export declare const AUTHORIZATION_CODES: {
+    readonly ceiling: "E_FORBIDDEN";
+    readonly grant: "E_SCOPE_NOT_GRANTED";
+    readonly consent: "E_CONSENT_REQUIRED";
+};
+
+export declare const AUTHORIZATION_REASON_ORDER: readonly AuthorizationReason[];
+
 export interface AccessTokenClaims {
     iss: string;
     aud: string;
@@ -25,6 +33,7 @@ export interface AccessTokenClaims {
         act?: unknown;
     };
     scope: string;
+    denied?: Record<string, AuthorizationReason>;
     claims?: Record<string, unknown>;
     iat: number;
     exp: number;
@@ -190,6 +199,16 @@ export interface AuthRequests {
     };
     grant?: AppGrant;
 }
+
+export interface AuthorizationDenied {
+    permissions: string[];
+    appId?: string;
+    userId?: string;
+    reason: AuthorizationReason;
+    offline?: boolean;
+}
+
+export type AuthorizationReason = "ceiling" | "grant" | "consent";
 
 export interface BlobConditional {
     etagMatches?: string;
@@ -383,7 +402,7 @@ export declare const ERRORS: {
     };
     readonly E_CONSENT_REQUIRED: {
         readonly status: 403;
-        readonly hint: "Acting for a user offline needs the app's offline grant and the user's offline consent.";
+        readonly hint: "The user has not consented to detail.permissions for detail.appId: ask the user, then record the consent with PUT /v1/users/{userId}/consents/{appId}. Acting for a user offline also needs the app's offline grant and an offline consent.";
     };
     readonly E_CHAIN_TOO_LONG: {
         readonly status: 508;
@@ -667,6 +686,8 @@ export interface Principal {
     chain?: string[];
     claims?: Record<string, unknown>;
     ceiling?: string[];
+    target?: string;
+    denied?: Record<string, AuthorizationReason>;
     requestId: string;
 }
 
@@ -1140,6 +1161,8 @@ export declare function appOriginKey(tenantId: string, appId: string): Promise<s
 export declare function appOriginKeyOf(template: AppOriginTemplate, host: string): string | undefined;
 
 export declare function appUrl(gateway: string, tenant: string, appId: string, path?: string): string;
+
+export declare function authorizationError(message: string, denied: AuthorizationDenied, extra?: Record<string, unknown>): RootstockError;
 
 export declare function base64urlDecode(text: string): Uint8Array<ArrayBuffer>;
 

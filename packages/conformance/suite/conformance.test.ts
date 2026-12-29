@@ -78,6 +78,24 @@ describe("handler and principal", () => {
     expect(p.scopes).toEqual(["items.read"]);
   });
 
+  it("names the app the principal is for, and the scopes it lost and why", async () => {
+    const p = (await (await t.call(MAIN, "/whoami", { as: { userId: "bob", scope: "items.read" } })).json()) as Principal;
+    expect(p.target).toBe(MAIN);
+    expect(p.denied).toEqual({ "items.write": "ceiling", "items.public": "ceiling" });
+  });
+
+  it("refuses a token for nothing of the app, naming the permissions in full and the reason", async () => {
+    const e = await t.tokens.exchange({ app: MAIN, userId: "bob", scope: "app:" + PEER + ":peer.read" }).then(
+      () => undefined,
+      (err: { code?: string; httpStatus?: number; detail?: unknown }) => err,
+    );
+    expect(e).toMatchObject({
+      code: "E_FORBIDDEN",
+      httpStatus: 403,
+      detail: { permissions: expect.arrayContaining(["app:" + MAIN + ":items.read", "app:" + MAIN + ":items.write"]), userId: "bob", reason: "ceiling" },
+    });
+  });
+
   it("rejects requests without credentials outside public paths", async () => {
     const r = await t.call(MAIN, "/whoami", { as: "none" });
     expect(r.status).toBe(401);
@@ -338,6 +356,14 @@ describe("app to app", () => {
     expect(p).toMatchObject({ tenantId: t.tenantId, userId: "alice", appId: MAIN });
     expect(p.chain).toEqual([MAIN]);
     expect(p.scopes).toEqual(["peer.read"]);
+  });
+
+  it("tells the calling app which permission of the target is missing, for whom and why", async () => {
+    const r = (await (await t.call(MAIN, "/peer/raw", { as: { userId: "bob", scope: "app:" + MAIN + ":*" } })).json()) as { status: number; body: { error: { code: string; detail: Record<string, unknown> } } };
+    expect(r.status).toBe(403);
+    expect(r.body.error).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:" + PEER + ":peer.read"], appId: MAIN, userId: "bob", reason: "ceiling" } });
+    const p = await value<Principal>(t.call(MAIN, "/peer/whoami", { as: { userId: "alice" } }));
+    expect(p.target).toBe(PEER);
   });
 
   it("calls with the app's own identity when asked, needing an app grant", async () => {

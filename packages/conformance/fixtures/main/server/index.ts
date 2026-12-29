@@ -211,6 +211,11 @@ export default {
       if (!r.ok) throw r;
       return r.json();
     });
+    // The peer's answer as it is, error or not: what an app sees of a refused call.
+    if (path === "/peer/raw") {
+      const r = await env.RS.app("conformance.peer").fetch(url.searchParams.get("path") ?? "/whoami");
+      return json({ status: r.status, body: await r.json() });
+    }
     if (path === "/peer/as-app") return attempt(async () => {
       const r = await env.RS.app("conformance.peer", { as: "app" }).fetch("/whoami");
       if (!r.ok) throw r;
