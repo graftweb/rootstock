@@ -210,6 +210,17 @@ describe("sql", () => {
     expect(r.left).toBe(0);
   });
 
+  it("rolls a batch back when a statement does not change the rows it was expected to", async () => {
+    expect(await (await t.call(MAIN, "/sql/batch-expect?take=2")).json()).toEqual({ ok: true, qty: 0, moves: 1 });
+    expect(await (await t.call(MAIN, "/sql/batch-expect?take=3")).json()).toEqual({
+      ok: false,
+      code: "E_SQL",
+      qty: 2,
+      moves: 0,
+      detail: { cause: "expectation not met", failedExpectation: { index: 0, changes: { min: 1 }, actual: 0 }, index: 0 },
+    });
+  });
+
   it("reports changes and raw rows", async () => {
     expect(await value(t.call(MAIN, "/sql/meta"))).toBe(1);
     expect(await value(t.call(MAIN, "/sql/raw"))).toEqual([["one", "two"], [1, "x"]]);

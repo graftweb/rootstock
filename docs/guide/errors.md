@@ -52,8 +52,8 @@ The three refusals for a missing permission (`E_FORBIDDEN`, `E_SCOPE_NOT_GRANTED
 
 | Code | HTTP | When | What to do |
 |---|---|---|---|
-| `E_SQL` | 400 | A SQL statement failed; `detail.cause` has SQLite's message. | Fix the statement. |
-| `E_SQL_TX_UNSUPPORTED` | 400 | `BEGIN`, `COMMIT` or `SAVEPOINT` in a statement. | Put the statements in one `db.batch([...])`, which is atomic; use conditional updates for optimistic concurrency. |
+| `E_SQL` | 400 | A SQL statement failed; `detail.cause` has SQLite's message. In a batch, `detail.index` is the statement; a batch rolled back because an expectation did not hold has `detail.failedExpectation` (`{ index, changes or rows, actual }`). | Fix the statement; for an expectation, the condition it checks did not hold: nothing was written. |
+| `E_SQL_TX_UNSUPPORTED` | 400 | `BEGIN`, `COMMIT` or `SAVEPOINT` in a statement. | Put the statements in one `db.batch([...])`, which is atomic; use conditional updates for optimistic concurrency, and `expect` to roll the batch back when one of them changes no row. |
 | `E_QUOTA_EXCEEDED` | 507 | A write would take a resource over its quota; a SQL write is rolled back. | Delete data (deleting works over the quota), or the host raises the quota in its resource decision. |
 | `E_EGRESS_DENIED` | 403 | `fetch()` to an origin the host did not grant. | List it in `egress` in `rootstock.json`; the host grants `net:<origin>`. |
 | `E_RATE_LIMITED` | 429 | Too many requests: `detail.limit` names the bucket (`app`, `anonymous`, `caller`, `anonymousCaller`, `token`, `admin`, `failure`; for `env.RS.audit`, `audit` and `auditCaller`). | Retry after `Retry-After` (also `detail.retryAfter`, seconds). |

@@ -89,6 +89,30 @@ export default {
       const left = await env.DB.prepare("SELECT count(*) AS n FROM items WHERE id = 'batch-1'").first<number>("n");
       return json({ outcome: await outcome.json(), left });
     }
+    // Take ?take= from a stock of 2 and record the move, only if there is enough: an expectation on the UPDATE.
+    if (path === "/sql/batch-expect") {
+      await env.DB.exec("CREATE TABLE IF NOT EXISTS stock (id TEXT PRIMARY KEY, qty INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS moves (qty INTEGER NOT NULL)");
+      await env.DB.batch([env.DB.prepare("INSERT OR REPLACE INTO stock VALUES ('a', 2)"), env.DB.prepare("DELETE FROM moves")]);
+      const take = Number(url.searchParams.get("take") ?? 1);
+      const outcome = await attempt(() =>
+        env.DB.batch(
+          [env.DB.prepare("UPDATE stock SET qty = qty - ? WHERE id = 'a' AND qty >= ?").bind(take, take), env.DB.prepare("INSERT INTO moves (qty) VALUES (?)").bind(take)],
+          { expect: [{ index: 0, changes: 1 }] },
+        ),
+      );
+      const body = (await outcome.json()) as Record<string, unknown>;
+      const qty = await env.DB.prepare("SELECT qty FROM stock WHERE id = 'a'").first<number>("qty");
+      const moves = await env.DB.prepare("SELECT count(*) AS n FROM moves").first<number>("n");
+      let detail: unknown;
+      if (!body.ok) {
+        try {
+          await env.DB.batch([env.DB.prepare("UPDATE stock SET qty = qty WHERE id = 'none'")], { expect: [{ index: 0, changes: { min: 1 } }] });
+        } catch (e) {
+          detail = (e as { detail?: unknown }).detail;
+        }
+      }
+      return json({ ok: body.ok, code: body.code, qty, moves, detail });
+    }
     if (path === "/sql/meta") return attempt(async () => (await env.DB.prepare("UPDATE items SET name = name WHERE 1").run()).meta.changes);
     if (path === "/sql/raw") return attempt(() => env.DB.prepare("SELECT 1 AS one, 'x' AS two").raw({ columnNames: true }));
     if (path === "/sql/bad") return attempt(() => env.DB.prepare("SELEC nothing").all());

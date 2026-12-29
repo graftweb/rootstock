@@ -526,7 +526,7 @@ export declare const ERRORS: {
     };
     readonly E_SQL_TX_UNSUPPORTED: {
         readonly status: 400;
-        readonly hint: "Interactive transactions are not supported; put the statements in one db.batch([...]) and use conditional updates (UPDATE … WHERE version = ?).";
+        readonly hint: "Interactive transactions are not supported; put the statements in one db.batch([...]), with conditional updates (UPDATE … WHERE qty >= ?) and expectations on them (db.batch(statements, { expect: [{ index: 0, changes: 1 }] })) to roll back when a condition does not hold.";
     };
     readonly E_SQL: {
         readonly status: 400;
@@ -1037,13 +1037,28 @@ export interface SharedResourceUpdate {
     quota: number | null;
 }
 
+export interface SqlBatchOptions {
+    expect?: SqlExpectation[];
+}
+
 export interface SqlDatabase {
     prepare(sql: string): SqlStatement;
-    batch<T = Record<string, SqlValue>>(statements: SqlStatement[]): Promise<SqlResult<T>[]>;
+    batch<T = Record<string, SqlValue>>(statements: SqlStatement[], options?: SqlBatchOptions): Promise<SqlResult<T>[]>;
     exec(sql: string): Promise<{
         count: number;
         durationMs: number;
     }>;
+}
+
+export interface SqlExpectation {
+    index: number;
+    changes?: number | SqlRange;
+    rows?: number | SqlRange;
+}
+
+export interface SqlRange {
+    min?: number;
+    max?: number;
 }
 
 export interface SqlResult<T> {
@@ -1259,6 +1274,13 @@ export declare function authorizationError(message: string, denied: Authorizatio
 export declare function base64urlDecode(text: string): Uint8Array<ArrayBuffer>;
 
 export declare function base64urlEncode(bytes: Uint8Array): string;
+
+export declare function batchExpectations(expect: unknown, count: number): SqlExpectation[];
+
+export declare function checkExpectation(expect: readonly SqlExpectation[], index: number, outcome: {
+    changes: number;
+    rows: number;
+}): void;
 
 export declare function checkSchema(schema: Schema, value: unknown, path?: string): ManifestIssue[];
 

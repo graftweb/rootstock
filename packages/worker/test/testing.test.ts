@@ -103,6 +103,15 @@ describe("createTestEnv", () => {
     await expect(db.batch([db.prepare("INSERT INTO kv (k) VALUES ('b')"), db.prepare("INSERT INTO kv (k) VALUES ('a')")])).rejects.toMatchObject({ code: "E_SQL" });
     expect(await db.prepare("SELECT count(*) AS n FROM kv").first("n")).toBe(1);
     expect(await db.exec("INSERT INTO kv (k) VALUES ('c'); INSERT INTO kv (k) VALUES ('d');")).toMatchObject({ count: 2 });
+    // A batch whose expectation is not met rolls back, as on the platform.
+    await db.exec("CREATE TABLE stock (id TEXT PRIMARY KEY, qty INTEGER NOT NULL); INSERT INTO stock VALUES ('a', 2)");
+    const take = (n: number) => db.batch([db.prepare("UPDATE stock SET qty = qty - ? WHERE id = 'a' AND qty >= ?").bind(n, n), db.prepare("INSERT INTO kv (k) VALUES (?)").bind("took-" + n)], { expect: [{ index: 0, changes: 1 }] });
+    await expect(take(3)).rejects.toMatchObject({ code: "E_SQL", detail: { failedExpectation: { index: 0, changes: 1, actual: 0 }, index: 0 } });
+    expect(await db.prepare("SELECT count(*) AS n FROM kv WHERE k = 'took-3'").first("n")).toBe(0);
+    await take(2);
+    expect(await db.prepare("SELECT qty FROM stock").first("qty")).toBe(0);
+    await expect(db.batch([db.prepare("SELECT 1")], { expect: [{ index: 1, rows: 1 }] })).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
+    expect((await db.batch([db.prepare("SELECT 1 AS one UNION SELECT 2")], { expect: [{ index: 0, rows: { min: 2, max: 2 } }] }))[0]!.results).toHaveLength(2);
     // The virtual table modules of the platform: fts5 and rtree; others are not authorized there, nor here.
     await db.exec("CREATE VIRTUAL TABLE docs USING fts5(body, tokenize = 'trigram'); CREATE VIRTUAL TABLE boxes USING rtree(id, a, b)");
     await db.prepare("INSERT INTO docs (body) VALUES (?)").bind("中文全文检索").run();

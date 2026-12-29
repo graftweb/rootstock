@@ -21,7 +21,7 @@ export const ERRORS = {
   E_CANARY_FAILED: { status: 422, hint: "The canary served too many failed requests, or was aborted; the active deployment stayed. See the deployment's canary counts and the app's log." },
   E_SCHEMA_MISMATCH: { status: 409, hint: "The target package expects an older schema than the database has; pass allowSchemaMismatch to roll back anyway." },
   E_SECRET_MISSING: { status: 422, hint: "A required secret is not set; set it with PUT /v1/apps/{id}/secrets/{name} before deploying." },
-  E_SQL_TX_UNSUPPORTED: { status: 400, hint: "Interactive transactions are not supported; put the statements in one db.batch([...]) and use conditional updates (UPDATE … WHERE version = ?)." },
+  E_SQL_TX_UNSUPPORTED: { status: 400, hint: "Interactive transactions are not supported; put the statements in one db.batch([...]), with conditional updates (UPDATE … WHERE qty >= ?) and expectations on them (db.batch(statements, { expect: [{ index: 0, changes: 1 }] })) to roll back when a condition does not hold." },
   E_SQL: { status: 400, hint: "The SQL statement failed; detail.cause has SQLite's message." },
   E_QUOTA_EXCEEDED: { status: 507, hint: "The resource is over its quota; delete data or ask the host for a larger quota." },
   E_RATE_LIMITED: { status: 429, hint: "Too many requests for this app or tenant; retry after the Retry-After header." },

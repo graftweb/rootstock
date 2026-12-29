@@ -8,6 +8,8 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  batchExpectations,
+  checkExpectation,
   MIGRATION_PATTERN,
   RootstockError,
   parseAppAuditEntry,
@@ -25,6 +27,7 @@ import {
   type RootstockManifest,
   type RootstockPlatform,
   type ScheduledEvent,
+  type SqlBatchOptions,
   type SqlDatabase,
   type SqlResult,
   type SqlStatement,
@@ -233,19 +236,26 @@ function sqlDatabase(db: NodeDatabase): SqlDatabase {
   };
   return {
     prepare: (sql) => statement(sql, []),
-    async batch<T>(list: SqlStatement[]) {
+    async batch<T>(list: SqlStatement[], options?: SqlBatchOptions) {
+      const expect = batchExpectations(options?.expect, list.length);
       db.exec("BEGIN");
+      let index = 0;
       try {
-        const out = list.map((s) => {
+        const out = list.map((s, i) => {
+          index = i;
           const run = runners.get(s);
           if (!run) throw new RootstockError("E_REQUEST_INVALID", "batch() takes statements of this database");
-          return run() as SqlResult<T>;
+          const r = run() as SqlResult<T>;
+          checkExpectation(expect, i, { changes: r.meta.changes, rows: r.results.length });
+          return r;
         });
         db.exec("COMMIT");
         return out;
       } catch (e) {
         db.exec("ROLLBACK");
-        throw sqlError(e);
+        // As on the platform: the error says which statement of the batch failed.
+        const error = sqlError(e);
+        throw new RootstockError(error.code, error.message, { ...error.detail, index });
       }
     },
     async exec(sql) {

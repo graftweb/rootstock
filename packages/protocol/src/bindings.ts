@@ -10,8 +10,13 @@ export type SqlValue = null | number | string | ArrayBuffer | Uint8Array;
 
 export interface SqlDatabase {
   prepare(sql: string): SqlStatement;
-  /** Atomic: every statement succeeds or none does. The only transaction there is. */
-  batch<T = Record<string, SqlValue>>(statements: SqlStatement[]): Promise<SqlResult<T>[]>;
+  /**
+   * Atomic: every statement succeeds or none does. The only transaction there is. With
+   * options.expect, the batch also rolls back when a statement changes or returns another number
+   * of rows than expected (E_SQL with detail.failedExpectation): "take 3 from stock only if there
+   * are 3", "post both entries only if the account exists".
+   */
+  batch<T = Record<string, SqlValue>>(statements: SqlStatement[], options?: SqlBatchOptions): Promise<SqlResult<T>[]>;
   /** Several statements without parameters, for maintenance. Not atomic. */
   exec(sql: string): Promise<{ count: number; durationMs: number }>;
 }
@@ -23,6 +28,26 @@ export interface SqlStatement {
   first<T = SqlValue>(column: string): Promise<T | null>;
   run(): Promise<SqlResult<never>>;
   raw<T = SqlValue[]>(options?: { columnNames?: boolean }): Promise<T[]>;
+}
+
+export interface SqlBatchOptions {
+  /** Conditions on the batch's statements; the first that does not hold rolls the whole batch back. At most one per statement. */
+  expect?: SqlExpectation[];
+}
+
+/** A condition on one statement of a batch, checked right after it runs. */
+export interface SqlExpectation {
+  /** The statement, by its position in the batch (0 is the first). */
+  index: number;
+  /** Rows it changed (meta.changes): exactly this many, or within min and max. */
+  changes?: number | SqlRange;
+  /** Rows it returned. */
+  rows?: number | SqlRange;
+}
+
+export interface SqlRange {
+  min?: number;
+  max?: number;
 }
 
 export interface SqlResult<T> {

@@ -16,3 +16,4 @@ export { checkSchema, validateManifest } from "./validate.js";
 export type { ManifestIssue, Schema, ValidateResult } from "./validate.js";
 export * from "./jose.js";
 export * from "./sql-split.js";
+export { batchExpectations, checkExpectation } from "./sql-expect.js";

@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { RootstockError, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
+import { RootstockError, batchExpectations, checkExpectation, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { bookmark, restore } from "./pitr.js";
 import { capture, type Result } from "./result.js";
@@ -87,9 +87,10 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     });
   }
 
-  batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
+  batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null, expect?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
     return capture(() => {
       const statements = queries.map((q) => checkSingle(q.sql));
+      const expectations = batchExpectations(expect, queries.length);
       let index = 0;
       try {
         return this.ctx.storage.transactionSync(() => {
@@ -97,6 +98,8 @@ export class SqlObject extends DurableObject<PlatformEnv> {
           const results = queries.map((q, i) => {
             index = i;
             const { results, meta } = this.run(q.sql, q.params ?? [], statements[i]!);
+            // Thrown inside the transaction: an expectation not met rolls the whole batch back.
+            checkExpectation(expectations, i, { changes: meta.changes, rows: results.length });
             return { results, meta, success: true };
           });
           index = -1;

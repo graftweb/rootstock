@@ -55,7 +55,10 @@ export interface Router<Env> {
 }
 
 export { ScheduledEvent } from "@graftweb/rootstock-protocol";
+export { SqlBatchOptions } from "@graftweb/rootstock-protocol";
 export { SqlDatabase } from "@graftweb/rootstock-protocol";
+export { SqlExpectation } from "@graftweb/rootstock-protocol";
+export { SqlRange } from "@graftweb/rootstock-protocol";
 export { SqlResult } from "@graftweb/rootstock-protocol";
 export { SqlStatement } from "@graftweb/rootstock-protocol";
 export { SqlValue } from "@graftweb/rootstock-protocol";

@@ -85,12 +85,13 @@ class SqlDatabase {
     if (typeof sql !== "string") throw invalid("prepare() takes a SQL string");
     return new SqlStatement(this.stub, sql, []);
   }
-  async batch(statements) {
+  async batch(statements, options) {
     const list = Array.from(statements, (s) => {
       if (!(s instanceof SqlStatement)) throw invalid("batch() takes statements from prepare()");
       return { sql: s.sql, params: s.params };
     });
-    return unwrap(await this.stub.batch(list));
+    const expect = options && options.expect;
+    return unwrap(await (expect === undefined ? this.stub.batch(list) : this.stub.batch(list, expect)));
   }
   async exec(sql) {
     return unwrap(await this.stub.exec(sql));
