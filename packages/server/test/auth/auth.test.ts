@@ -474,6 +474,76 @@ describe("authorization errors", () => {
   });
 });
 
+describe("requireConsentForDelegation", () => {
+  const mail = { appId: "com.acme.mail", manifest: manifests["com.acme.mail"]! };
+  const crmSelf = { appId: "com.acme.crm", manifest: manifests["com.acme.crm"]! };
+  const crm = { tenantId: "acme", appId: "com.acme.crm" };
+  async function withPolicy() {
+    const s = await setup({ policy: { requireConsentForDelegation: true } });
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    await s.admin("PUT", "/v1/host-scopes", { "profile.read": {} });
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "app:com.acme.crm:* app:com.acme.mail:* host:profile.read" }, "com.acme.crm");
+    // The app's own front end on its own backend needs no consent.
+    const from = await s.authenticate(tok, "com.acme.crm");
+    return { s, from };
+  }
+  const consent = (s: Awaited<ReturnType<typeof setup>>, scopes: { resource: string; access: string[] }[], extra: Record<string, unknown> = {}) =>
+    s.admin("PUT", "/v1/users/u1/consents/com.acme.crm", { scopes, offline: false, ...extra });
+
+  it("is off by default", async () => {
+    const s = await setup();
+    expect(((await (await s.admin("GET", "/v1/policy")).json()) as { requireConsentForDelegation: boolean }).requireConsentForDelegation).toBe(false);
+  });
+
+  it("intersects an app's call to another app for the user with the user's consent for the calling app", async () => {
+    const { s, from } = await withPolicy();
+    expect(from.scopes).toEqual(["contacts.read", "contacts.write", "status.read"]);
+    let refused: { code?: string; detail?: unknown } = {};
+    await s.auth.delegate(from, crm, mail, {}).catch((e: RootstockError) => (refused = { code: e.code, detail: e.detail }));
+    expect(refused).toEqual({ code: "E_CONSENT_REQUIRED", detail: { permissions: ["app:com.acme.mail:send", "app:com.acme.mail:outbox.read"], appId: "com.acme.crm", userId: "u1", reason: "consent" } });
+    await consent(s, [{ resource: "app:com.acme.mail", access: ["send"] }]);
+    const p = await s.auth.delegate(from, crm, mail, {});
+    expect(p).toMatchObject({ kind: "user-delegated", scopes: ["send"], denied: { "outbox.read": "consent" } });
+    expect(p.consentId).toBeDefined();
+    // Withdrawing the consent applies to the live token.
+    await s.admin("DELETE", "/v1/users/u1/consents/com.acme.crm");
+    expect(await errorCode(s.auth.delegate(from, crm, mail, {}))).toBe("E_CONSENT_REQUIRED");
+    // An expired consent counts as none.
+    await consent(s, [{ resource: "app:com.acme.mail", access: ["*"] }], { expiresAt: s.clock.now() + 60_000 });
+    expect((await s.auth.delegate(from, crm, mail, {})).scopes).toEqual(["send", "outbox.read"]);
+    s.clock.advance(61_000);
+    expect(await errorCode(s.auth.delegate(from, crm, mail, {}))).toBe("E_CONSENT_REQUIRED");
+  });
+
+  it("leaves the app's own scopes, its own identity and offline calls as they were", async () => {
+    const { s, from } = await withPolicy();
+    expect((await s.auth.delegate(from, crm, crmSelf, {})).scopes).toEqual(["contacts.read", "contacts.write", "status.read"]);
+    expect((await s.auth.delegate(from, crm, mail, { as: "app" })).scopes).toEqual(["send"]);
+    await s.admin("PUT", "/v1/users/u2/consents/com.acme.crm", { scopes: [{ resource: "app:com.acme.mail", access: ["outbox.read"] }], offline: true });
+    expect((await s.auth.delegate(s.auth.appPrincipal("acme", "com.acme.crm", "r1"), crm, mail, { userId: "u2" })).scopes).toEqual(["outbox.read"]);
+  });
+
+  it("intersects every host call for the user with the consent", async () => {
+    const { s, from } = await withPolicy();
+    let refused: { code?: string; detail?: unknown } = {};
+    await s.auth.hostToken(from, crm, {}).catch((e: RootstockError) => (refused = { code: e.code, detail: e.detail }));
+    expect(refused).toEqual({ code: "E_CONSENT_REQUIRED", detail: { permissions: ["host:profile.read"], appId: "com.acme.crm", userId: "u1", reason: "consent" } });
+    await consent(s, [{ resource: "host:profile.read", access: ["call"] }]);
+    expect(decodeJwt((await s.auth.hostToken(from, crm, {})).token).payload.scope).toBe("profile.read");
+    // The app's own identity needs no consent.
+    await s.admin("DELETE", "/v1/users/u1/consents/com.acme.crm");
+    expect(decodeJwt((await s.auth.hostToken(from, crm, { as: "app" })).token).payload.scope).toBe("profile.read");
+  });
+
+  it("requires the consent for clients of another app, as requireConsentForClient does", async () => {
+    const { s } = await withPolicy();
+    const refused = await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail");
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("E_CONSENT_REQUIRED");
+    await consent(s, [{ resource: "app:com.acme.mail", access: ["outbox.read"] }]);
+    expect((await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail"), "com.acme.mail")).scopes).toEqual(["outbox.read"]);
+  });
+});
+
 describe("signing keys", () => {
   it("rotate after 30 days and keep the previous key published", async () => {
     const s = await setup();

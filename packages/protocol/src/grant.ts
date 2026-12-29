@@ -56,6 +56,13 @@ export interface TenantAuthPolicy {
   allowAnonymousClients: boolean;
   /** Intersect online client requests with the user's consent too. */
   requireConsentForClient: boolean;
+  /**
+   * Intersect every online delegation across resources with the user's consent for the app it goes
+   * through: a client of another app (as requireConsentForClient), an app backend calling another
+   * app for the user, and every call to the host (env.RS.host()) for the user. An app reaching its
+   * own scopes needs no consent. Default false.
+   */
+  requireConsentForDelegation: boolean;
   /** Default lifetime of offline consents without expiresAt, in days. Default 90. */
   offlineConsentMaxDays: number;
 }
@@ -66,5 +73,6 @@ export const DEFAULT_TENANT_AUTH_POLICY: TenantAuthPolicy = {
   allowClientsWithoutApp: true,
   allowAnonymousClients: false,
   requireConsentForClient: false,
+  requireConsentForDelegation: false,
   offlineConsentMaxDays: 90,
 };
