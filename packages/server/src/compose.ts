@@ -26,6 +26,7 @@ export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
   const auth = createAuth(env, {
     manifest: async (tenantId, appId) => (await control.active(tenantId, appId))?.manifest,
     tenantDeleted: (tenantId) => control.deleteTenant(tenantId),
+    tenantPlaced: (tenantId, location) => control.placeTenant(tenantId, location),
     packageManifest: (tenantId, appId, digest) => control.packageManifest(tenantId, appId, digest),
   });
   const infra = createInfra(env, { auth });

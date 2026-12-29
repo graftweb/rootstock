@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { AppGrant, AppGrantInput, AuditActor, AuthRequests, Deployment, DeploymentCheck, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
+import type { AppGrant, AppGrantInput, AuditActor, AuthRequests, Deployment, DeploymentCheck, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension, TenantLocation } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv, WorkerCode } from "./env.js";
 import type { StoredAppRateLimits } from "./ratelimit.js";
 
@@ -77,6 +77,8 @@ export interface AuthDeps {
   manifest?(tenantId: string, appId: string): Promise<RootstockManifest | undefined>;
   /** After DELETE /v1/tenants/{id}: delete the tenant's apps and data. */
   tenantDeleted?(tenantId: string): Promise<void>;
+  /** After PUT /v1/tenants/{id}: where the tenant's objects are created from now on. */
+  tenantPlaced?(tenantId: string, location: TenantLocation | undefined): Promise<void>;
   /** The manifest of a stored package of the app (or of one of its drafts); undefined when there is none. */
   packageManifest?(tenantId: string, appId: string, digest: string): Promise<RootstockManifest | undefined>;
 }

@@ -30,6 +30,8 @@ export interface BindingProps {
   type: ResourceType;
   /** A shared resource: its name and the access the manifest asked for. */
   shared?: { name: string; access: "r" | "rw" };
+  /** The tenant's location hint when the app was loaded, for objects its calls create. */
+  location?: string;
 }
 
 export interface Allowance {

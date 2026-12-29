@@ -171,6 +171,8 @@ async function dispatch(
       // auth.admin verifies a request once; the handlers below get the same answer.
       const { tenantId } = await m.auth.admin(request);
       await limiter.admin(tenantId);
+      // An admin request may create the tenant's first objects (an app's state, its database): they go where the tenant's location says.
+      await m.control.knowLocation(tenantId);
     }
     const own = await m.auth.handle(request, url);
     if (own) {

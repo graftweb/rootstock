@@ -147,6 +147,8 @@ Rootstock 的平台部分（网关、控制面、基础设施服务、调度器�
 
 **租户登记**：运营端点 `PUT /v1/tenants/{id}`（`ROOTSTOCK_OPERATOR_KEY`）。issuer 全局唯一，先在平台实例占用新 issuer、再写租户、最后释放旧 issuer。JWKS 内联或 `jwksUri`（https；http 仅限 localhost），后者在 isolate 内缓存 5 分钟，遇到未知 kid 至多每 30 秒重取一次。只接受 Ed25519（EdDSA）与 P-256（ES256）。`DELETE /v1/tenants/{id}` 删除 auth 的租户状态并释放 issuer，然后经 `AuthDeps.tenantDeleted` 交给控制面级联删除该租户的 App 与数据（§10.9）。
 
+**租户位置**：登记可带 `location: { hint }`（`LOCATION_HINTS`：Cloudflare 的 `wnam`、`enam`、`sam`、`weur`、`eeur`、`apac`、`oc`、`afr`、`me`），只由运营方设置；GET 原样返回。DO 只在第一次创建时采用 location hint，之后不再移动，所以它只影响此后新建的对象，已有对象留在原处（迁移已有数据以后另做；jurisdiction 不做，它改变 id 空间，须在租户有任何数据之前决定）。实现（`src/objects.ts`）：`objectStub` 从对象名得出所属租户（注册表与 auth 状态以租户 id 命名，其余为 `<类>:<租户>:…`；`__platform`、`_catalog` 与限流对象不属于任何租户），按 isolate 所知的该租户 hint 调用 `ns.get(id, { locationHint })`。isolate 从这些地方得知 hint：登记本身（先记下再写 auth 状态，再经 `AuthDeps.tenantPlaced` 让控制面以同一 hint 创建注册表、并把 hint 存进注册表的 `meta`）；注册表的活动指针（随指针带回，约 1 s 刷新一次，App 请求与事件都先读它）；管理请求（网关在认证之后调用 `control.knowLocation`：一分钟内没听说过该租户就读一次注册表）；绑定的 props（加载 App 时带上 hint，绑定入口所在的 isolate 未读过指针也知道）。workerd 忽略该选项；conformance 的 `tenant location` 一项登记带 hint 的租户并部署、调用，两端都跑。
+
 **管理认证**：`Authorization: Bearer` 后是 JWT 则按 private_key_jwt 验证（iss = sub = tenantId，aud = 网关 URL，exp − iat ≤ 300 s，jti 一次性，租户 JWKS 验签）；否则与 `ROOTSTOCK_ADMIN_KEYS` 逐个常数时间比较（`tenant:key` 或 `tenant:key:到期时间`，到期时间为 ISO 8601 日期或带时区的日期时间，过期即拒绝；到期时间无法解析的条目永不接受）。静态 Key 不要求租户已登记（开发期先拿 Key 再登记），且只用于 `/v1`。管理 JWT 出现在 App 路径上时得到 `kind: "host"` 的 principal（只限本租户）；静态 Key 出现在 App 路径上得到 `E_UNAUTHENTICATED`。
 
 **签名密钥**：Ed25519，由第一个需要它的 isolate 生成，私钥（PKCS#8）用 `ROOTSTOCK_KEK` 做 AES-GCM（AAD = kid）封存后写入平台实例；平台实例只存不解，且只在“最新密钥早于 30 天”时接受新密钥（多个 isolate 同时轮换时只有一个生效）。保留并公布最新两把，令牌 TTL ≤ 1 h，故轮换不会使在途令牌失效。kid 为公钥指纹。

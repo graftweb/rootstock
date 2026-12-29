@@ -24,6 +24,18 @@ describe("tenant registration", () => {
     expect(priv.status).toBe(400);
     expect((await s.call("PUT", "/v1/tenants/Bad_Id", { token: "op-key", body: { issuer: "y", jwksUri: "https://y/jwks" } })).status).toBe(400);
   });
+
+  it("keeps a location hint the operator gives, and tells control", async () => {
+    const s = await setup();
+    const placed: unknown[] = [];
+    (s.auth as unknown as { tenantPlaced: (t: string, l: unknown) => Promise<void> }).tenantPlaced = async (t, l) => void placed.push([t, l]);
+    const body = (location: unknown) => ({ issuer: ISSUER, jwks: { keys: [s.host.publicJwk] }, location });
+    for (const bad of [{ hint: "mars" }, { hint: "weur", jurisdiction: "eu" }, "weur"]) expect((await s.call("PUT", "/v1/tenants/acme", { token: "op-key", body: body(bad) })).status).toBe(400);
+    const put = await s.call("PUT", "/v1/tenants/acme", { token: "op-key", body: body({ hint: "weur" }) });
+    expect(await put.json()).toMatchObject({ location: { hint: "weur" } });
+    expect(await (await s.call("GET", "/v1/tenants/acme", { token: "op-key" })).json()).toMatchObject({ location: { hint: "weur" } });
+    expect(placed).toEqual([["acme", { hint: "weur" }]]);
+  });
   it("re-registering with a new issuer frees the old one; delete frees it too", async () => {
     const s = await setup();
     await s.call("PUT", "/v1/tenants/acme", { token: "op-key", body: { issuer: "https://new.acme.test", jwks: { keys: [s.host.publicJwk] } } });

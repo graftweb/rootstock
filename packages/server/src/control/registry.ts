@@ -156,6 +156,8 @@ export interface Pointer {
   rateLimits?: StoredAppRateLimits;
   suspended?: Suspension;
   canary?: CanaryRoute;
+  /** The tenant's location hint (TenantLocation), for the objects the app's requests create. */
+  location?: string;
 }
 
 /** A canary that ended: promoted ones still need infra's activation (schedules, queues). */
@@ -389,7 +391,19 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
       const deployment = toDeployment(canary);
       out.canary = { deployment, manifest: JSON.parse(canary.manifest as string) as RootstockManifest, percent: deployment.canary!.percent };
     }
+    const location = this.meta("location");
+    if (location !== undefined) out.location = location;
     return out;
+  }
+
+  /** The tenant's location hint, as the registration set it; null when it has none. */
+  location(): string | null {
+    return this.meta("location") ?? null;
+  }
+
+  setLocation(hint: string | null): void {
+    if (hint === null) this.sql.exec("DELETE FROM meta WHERE key = 'location'");
+    else this.setMeta("location", hint);
   }
 
   /** An app's own rate limits and ceiling; null when the app was never deployed. */

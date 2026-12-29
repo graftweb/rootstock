@@ -43,6 +43,7 @@ await createOperatorClient({ url: "https://rs.example.com", operatorKey }).putTe
   issuer: "https://erp.acme.com",              // the iss of your assertions; unique on the deployment
   jwks: { keys: [publicJwk] },                 // or jwksUri: "https://erp.acme.com/.well-known/rootstock-jwks.json"
   hostUrl: "https://erp.acme.com/api/apps",    // where apps' env.RS.host() calls go
+  location: { hint: "weur" },                  // optional, Cloudflare: where the tenant's data is created
 });
 ```
 
