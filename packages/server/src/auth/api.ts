@@ -1,8 +1,8 @@
 /*
  * The HTTP part of auth: token exchange, JWKS, the operator API and auth's part of the admin API.
  */
-import { RootstockError, isAppId, jwkAlg, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
-import type { AppGrant, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import { RootstockError, isAppId, jwkAlg, DIGEST_PATTERN, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
+import type { AppGrant, AppGrantInput, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
 import type { AuthImpl } from "./auth.js";
 import { MAX_NAMED_CEILINGS, MAX_SCOPE_BYTES, requestIdOf } from "./auth.js";
 import { CEILING_NAME, SCOPE_NAME, authRequests, parseNamedCeiling } from "./scopes.js";
@@ -116,6 +116,20 @@ export function parseScopeDeclarations(v: unknown): HostScopes {
   return out;
 }
 
+/** A grant as PUT /grant takes it: E_REQUEST_INVALID for anything else. */
+export function parseGrantInput(body: unknown): AppGrantInput {
+  if (!isObject(body)) throw invalid("the grant must be an object");
+  if (body.offline !== undefined && typeof body.offline !== "boolean") throw invalid("offline must be a boolean");
+  // Before 0.2.0 the fields were appPermissions and delegable: refuse them rather than read an empty grant.
+  if ("appPermissions" in body || "delegable" in body) throw invalid("appPermissions and delegable are now app and delegate");
+  const grant: AppGrantInput = { app: parsePermissions(body.app, "app"), delegate: parsePermissions(body.delegate, "delegate"), offline: body.offline === true };
+  for (const k of ["basedOnManifest", "note", "decidedBy"] as const) {
+    const v = optionalString(body[k], k);
+    if (v !== undefined) grant[k] = v;
+  }
+  return grant;
+}
+
 /** The If-Match revision: a number, optionally quoted or weak. */
 export function ifMatchRevision(request: Request): number | undefined {
   const h = request.headers.get("if-match");
@@ -189,6 +203,8 @@ function match(method: string, path: string): Handler | undefined {
   if (path === "/v1/token") return method === "POST" ? tokenRoute : notAllowed;
   let m = /^\/v1\/tenants\/([^/]+)$/.exec(path);
   if (m) return tenantRoute(method, segment(m[1]!));
+  m = /^\/v1\/apps\/([^/]+)\/packages\/([^/]+)\/auth-requests$/.exec(path);
+  if (m) return method === "GET" ? packageAuthRequestsRoute(m[1]!, m[2]!) : notAllowed;
   m = /^\/v1\/apps\/([^/]+)\/(grant|auth-requests)$/.exec(path);
   if (m) return m[2] === "grant" ? grantRoute(method, m[1]!) : method === "GET" ? authRequestsRoute(m[1]!) : notAllowed;
   m = /^\/v1\/users\/([^/]+)\/consents\/([^/]+)$/.exec(path);
@@ -254,25 +270,8 @@ function grantRoute(method: string, rawAppId: string): Handler {
       return json(g, { headers: { etag: `"${g.revision}"` } });
     }
     if (method === "PUT") {
-      const body = await jsonBody(request);
-      if (!isObject(body)) throw invalid("the body must be an object");
-      if (body.offline !== undefined && typeof body.offline !== "boolean") throw invalid("offline must be a boolean");
-      // Before 0.2.0 the fields were appPermissions and delegable: refuse them rather than read an empty grant.
-      if ("appPermissions" in body || "delegable" in body) throw invalid("appPermissions and delegable are now app and delegate");
-      const grant: Omit<AppGrant, "grantId" | "revision"> = {
-        tenantId,
-        appId,
-        app: parsePermissions(body.app, "app"),
-        delegate: parsePermissions(body.delegate, "delegate"),
-        offline: body.offline === true,
-      };
-      for (const k of ["basedOnManifest", "note", "decidedBy"] as const) {
-        const v = optionalString(body[k], k);
-        if (v !== undefined) grant[k] = v;
-      }
-      const w = await state.putGrant(grant, ifMatchRevision(request), crypto.randomUUID());
-      if (!w.ok) throw new RootstockError("E_CONFLICT", "the grant changed; send If-Match with its current revision", w.revision !== undefined ? { revision: w.revision } : {});
-      return json(w.grant, { headers: { etag: `"${w.grant.revision}"` } });
+      const g = await auth.grants.put(tenantId, appId, parseGrantInput(await jsonBody(request)), ifMatchRevision(request));
+      return json(g, { headers: { etag: `"${g.revision}"` } });
     }
     if (method === "DELETE") {
       if (!(await state.deleteGrant(appId))) throw new RootstockError("E_NOT_FOUND", `no grant for ${appId}`);
@@ -289,6 +288,19 @@ function authRequestsRoute(rawAppId: string): Handler {
     const manifest = await auth.manifestOf(tenantId, appId);
     if (!manifest) throw new RootstockError("E_NO_DEPLOYMENT", `${appId} has no active deployment`);
     return json(await authRequests(manifest, await auth.backend.tenant(tenantId).getGrant(appId)));
+  };
+}
+
+function packageAuthRequestsRoute(rawAppId: string, rawDigest: string): Handler {
+  return async (auth, request) => {
+    const { tenantId } = await auth.admin(request);
+    const appId = appIdOf(rawAppId);
+    const digest = segment(rawDigest);
+    if (!DIGEST_PATTERN.test(digest)) throw invalid("a package is named by its digest (64 lowercase hex digits)");
+    const manifest = await auth.packageManifestOf(tenantId, appId, digest);
+    if (!manifest) throw new RootstockError("E_NOT_FOUND", "no package with this digest for this app", { digest });
+    // The package's own id: the grant of the app it is for (a draft's package is checked against the app's grant).
+    return json(await authRequests({ ...manifest, id: appId }, await auth.backend.tenant(tenantId).getGrant(appId)));
   };
 }
 

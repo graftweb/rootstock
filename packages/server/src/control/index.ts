@@ -30,6 +30,8 @@ import {
   type DataExport,
   type Deployment,
   type DeploymentCheck,
+  type AppGrant,
+  type AppGrantInput,
   type DeployRequest,
   type RestoreRequest,
   type RollbackRequest,
@@ -378,7 +380,16 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     tenantId: string,
     appId: string,
     digest: string,
-    options: { expectedActive?: string | null; migrate: boolean; dryRunFirst?: boolean; check: boolean; canary?: Required<CanaryOptions>; restore?: { before: string; time: number; points: RestorePoint[] } },
+    options: {
+      expectedActive?: string | null;
+      migrate: boolean;
+      dryRunFirst?: boolean;
+      check: boolean;
+      canary?: Required<CanaryOptions>;
+      restore?: { before: string; time: number; points: RestorePoint[] };
+      grant?: { input: AppGrantInput; ifMatch: number | undefined };
+      requireGrant?: boolean;
+    },
   ): Promise<Deployment> {
     const reg = registry(tenantId);
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
@@ -389,6 +400,8 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const migrations = options.migrate ? all : [];
 
     await deps.infra.preflight(tenantId, appId, pkg.manifest);
+    // A grant decided with the deployment: refused now, before any migration, when it cannot be written or would not be enough.
+    const decided = options.grant || options.requireGrant ? await grantCheck(tenantId, appId, pkg.manifest, options.grant, options.requireGrant === true) : undefined;
     if (options.dryRunFirst) {
       for (const m of migrations) await deps.infra.migrate(tenantId, appId, m.binding, m.files, { dryRun: true });
     }
@@ -422,11 +435,68 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         throw error;
       }
     }
-    if (options.canary) return unwrap((await reg.startCanary(tenantId, appId, deployment.id, options.canary, check!)) as Result<Deployment>);
-    const activated = unwrap((await reg.activate(appId, deployment.id, check)) as Result<Deployment>);
+    // Then again, right before the switch: write the grant, or find that the grant still lacks something.
+    let written: AppGrant | undefined;
+    if (decided) {
+      try {
+        written = await grantSwitch(tenantId, appId, pkg.manifest, options.grant, options.requireGrant === true);
+      } catch (e) {
+        const error = e instanceof RootstockError ? e : new RootstockError("E_INTERNAL", (e as Error).message);
+        await reg.fail(appId, deployment.id, { code: error.code, message: error.message, ...(error.detail ? { detail: error.detail } : {}) }, check);
+        throw error;
+      }
+    }
+    const withGrant = (d: Deployment): Deployment => (written ? { ...d, grantRevision: written.revision } : d);
+    const switched = options.canary
+      ? ((await reg.startCanary(tenantId, appId, deployment.id, options.canary, check!)) as Result<Deployment>)
+      : ((await reg.activate(appId, deployment.id, check)) as Result<Deployment>);
+    if (!switched.ok && written) await deps.grants!.restore(tenantId, appId, decided!.previous, written);
+    if (options.canary) return withGrant(unwrap(switched));
+    const activated = unwrap(switched);
     pointers.delete(tenantId + "/" + appId);
     await activateInfra(tenantId, appId, deployment.id, pkg.manifest);
-    return activated;
+    return withGrant(activated);
+  }
+
+  /**
+   * Before a deployment's migrations: the grant it is to write can be written (its ifMatch is the
+   * current revision), and with requireGrant, the grant it will have covers what the package asks for.
+   */
+  async function grantCheck(tenantId: string, appId: string, manifest: RootstockManifest, grant: { input: AppGrantInput; ifMatch: number | undefined } | undefined, require: boolean): Promise<{ previous: AppGrant | undefined }> {
+    const grants = deps.grants;
+    if (!grants) throw new RootstockError("E_UNSUPPORTED", "this platform cannot decide grants with a deployment");
+    const previous = await grants.get(tenantId, appId);
+    if (grant && (previous ? grant.ifMatch !== previous.revision : grant.ifMatch !== undefined && grant.ifMatch !== 0)) {
+      throw new RootstockError("E_CONFLICT", "the grant changed; send grant.ifMatch with its current revision", previous ? { revision: previous.revision } : {});
+    }
+    if (require) await requireCovered(grants, appId, manifest, grant ? { ...grant.input, tenantId, appId, grantId: "", revision: 0 } : previous);
+    return { previous };
+  }
+
+  /** Right before the switch: write the grant (and give other isolates time to see it), or check it once more. */
+  async function grantSwitch(tenantId: string, appId: string, manifest: RootstockManifest, grant: { input: AppGrantInput; ifMatch: number | undefined } | undefined, require: boolean): Promise<AppGrant | undefined> {
+    const grants = deps.grants!;
+    if (!grant) {
+      await requireCovered(grants, appId, manifest, await grants.get(tenantId, appId));
+      return undefined;
+    }
+    if (require) await requireCovered(grants, appId, manifest, { ...grant.input, tenantId, appId, grantId: "", revision: 0 });
+    const written = await grants.put(tenantId, appId, grant.input, grant.ifMatch);
+    // Isolates keep reading grants for up to their cache window: the new deployment takes traffic after that.
+    if (grants.propagationMs > 0) await new Promise((r) => setTimeout(r, grants.propagationMs));
+    return written;
+  }
+
+  async function requireCovered(grants: NonNullable<ControlDeps["grants"]>, appId: string, manifest: RootstockManifest, grant: AppGrant | undefined): Promise<void> {
+    const { missing } = await grants.requests({ ...manifest, id: appId }, grant);
+    const lacks = missing.app.length + missing.delegate.length + missing.egress.length + missing.public.length > 0 || missing.offline;
+    if (lacks) throw new RootstockError("E_SCOPE_NOT_GRANTED", "the grant lacks what the package asks for; grant it first, or deploy with grant", { missing });
+  }
+
+  /** The manifest of a stored package of the app or of one of its drafts. */
+  async function packageManifest(tenantId: string, appId: string, digest: string): Promise<RootstockManifest | undefined> {
+    const pkg = (await registry(tenantId).hasPackage(digest)) as StoredPackage | null;
+    return pkg && (pkg.manifest.id === appId || draftBase(pkg.manifest.id) === appId) ? pkg.manifest : undefined;
   }
 
   async function rollback(tenantId: string, appId: string, body: RollbackRequest): Promise<Deployment> {
@@ -569,7 +639,12 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       const body = await json<DeployRequest>(request);
       if (typeof body.digest !== "string") throw new RootstockError("E_REQUEST_INVALID", "a deployment needs { digest }");
       const canary = body.canary === undefined ? undefined : canaryOptions(body.canary);
-      return Response.json(await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true, check: true, ...(canary ? { canary } : {}) }), { status: 201 });
+      if (body.requireGrant !== undefined && typeof body.requireGrant !== "boolean") throw new RootstockError("E_REQUEST_INVALID", "requireGrant must be a boolean");
+      const grant = body.grant === undefined ? undefined : deployGrant(body.grant);
+      return Response.json(
+        await deploy(tenantId, appId, body.digest, { expectedActive: body.expectedActive, migrate: true, check: true, ...(canary ? { canary } : {}), ...(grant ? { grant } : {}), ...(body.requireGrant ? { requireGrant: true } : {}) }),
+        { status: 201 },
+      );
     }
     if (route("/canary", "POST")) return Response.json(await decideCanary(tenantId, appId, await json<CanaryRequest>(request)));
     if (route("/deployments", "GET")) {
@@ -696,7 +771,15 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     for (const key of pointers.keys()) if (key.startsWith(tenantId + "/")) pointers.delete(key);
   }
 
-  return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant };
+  /** DeployRequest.grant: a grant as PUT /grant takes it, with its ifMatch. */
+  function deployGrant(body: unknown): { input: AppGrantInput; ifMatch: number | undefined } {
+    if (!deps.grants) throw new RootstockError("E_UNSUPPORTED", "this platform cannot decide grants with a deployment");
+    const { ifMatch, ...rest } = (body ?? {}) as { ifMatch?: unknown };
+    if (ifMatch !== undefined && !(typeof ifMatch === "number" && Number.isInteger(ifMatch) && ifMatch >= 0)) throw new RootstockError("E_REQUEST_INVALID", "grant.ifMatch must be the grant's revision");
+    return { input: deps.grants.parse(rest), ifMatch: ifMatch as number | undefined };
+  }
+
+  return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant, packageManifest };
 }
 
 /** DeployRequest.canary with its defaults; E_REQUEST_INVALID when out of bounds. */

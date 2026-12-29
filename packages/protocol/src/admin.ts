@@ -10,7 +10,8 @@ import type { PrincipalKind } from "./principal.js";
  *
  *   PUT    /v1/apps/{appId}/packages/{digest}           upload a .rootstock (idempotent)
  *   GET    /v1/apps/{appId}/packages/{digest|active}    download a stored package (Rootstock-Package-Digest)
- *   POST   /v1/apps/{appId}/deployments                 deploy a digest: migrate, then switch
+ *   GET    /v1/apps/{appId}/packages/{digest}/auth-requests   AuthRequests of a stored package against the current grant
+ *   POST   /v1/apps/{appId}/deployments                 DeployRequest: deploy a digest (and its grant): migrate, then switch
  *   GET    /v1/apps/{appId}/deployments                 DeploymentHistory = Page<Deployment> & { active }, newest first (?limit, ≤ 200)
  *   POST   /v1/apps/{appId}/rollback                    { to, allowSchemaMismatch? }
  *   POST   /v1/apps/{appId}/restore                     { before, expectedActive? }: data and code as they were before a deployment (Cloudflare)
@@ -140,6 +141,8 @@ export interface Deployment {
   canary?: CanaryState;
   /** A restore: the deployment whose state from before it this one brought back. */
   restoredBefore?: string;
+  /** In the answer to a POST /deployments with `grant`: the revision of the grant it wrote. */
+  grantRevision?: number;
 }
 
 /**
@@ -195,6 +198,19 @@ export interface DeployRequest {
   expectedActive?: string | null;
   /** Start as a canary next to the active deployment instead of switching at once. */
   canary?: CanaryOptions;
+  /**
+   * Write the app's grant as part of the deployment: checked before the migrations (E_REQUEST_INVALID,
+   * E_CONFLICT), written right before the switch (or the canary's start), so the new deployment never
+   * takes traffic without it; put back as it was when the switch fails. ifMatch: the revision read
+   * (omit or 0 when the app has no grant yet), as If-Match of PUT /grant.
+   */
+  grant?: AppGrantInput & { ifMatch?: number };
+  /**
+   * Refuse the deployment while the grant (after `grant`, if given) lacks anything the package asks
+   * for: E_SCOPE_NOT_GRANTED with detail.missing (AuthRequests.missing), before the migrations and
+   * again right before the switch. Nothing is switched.
+   */
+  requireGrant?: boolean;
 }
 
 export interface RollbackRequest {

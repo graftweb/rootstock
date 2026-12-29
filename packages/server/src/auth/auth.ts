@@ -18,13 +18,13 @@ import {
 import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { objectStub } from "../objects.js";
-import type { AdminIdentity, Auth, AuthDeps, InfraGrant, Target } from "../internal.js";
+import type { AdminIdentity, Auth, AuthDeps, DeployGrants, InfraGrant, Target } from "../internal.js";
 import { createLimiter } from "../ratelimit.js";
-import { handleApi } from "./api.js";
+import { handleApi, parseGrantInput } from "./api.js";
 import { cacheWindow, ContextCache } from "./cache.js";
 import { TenantKeys } from "./jwks.js";
 import { KeyRing } from "./keys.js";
-import { ceilingRoles, denialOf, effectiveAppScopes, effectiveHostScopes, expandCeiling, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
+import { authRequests, ceilingRoles, denialOf, effectiveAppScopes, effectiveHostScopes, expandCeiling, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
 import type { Effective } from "./scopes.js";
 import type { AuthMethod, RemoteAuthState, StoredConsent, TenantContext } from "./store.js";
 
@@ -175,6 +175,8 @@ export class AuthImpl implements Auth {
   readonly tenantKeys: TenantKeys;
   readonly contexts: ContextCache;
   readonly manifestOf: (tenantId: string, appId: string) => Promise<RootstockManifest | undefined>;
+  readonly packageManifestOf: (tenantId: string, appId: string, digest: string) => Promise<RootstockManifest | undefined>;
+  readonly grants: DeployGrants;
   readonly tenantDeleted: (tenantId: string) => Promise<void>;
 
   constructor(
@@ -184,6 +186,7 @@ export class AuthImpl implements Auth {
     this.url = env.ROOTSTOCK_URL.replace(/\/+$/, "");
     this.now = options.now ?? Date.now;
     this.manifestOf = options.manifest ?? (async () => undefined);
+    this.packageManifestOf = options.packageManifest ?? (async () => undefined);
     const window = options.cacheMs ?? cacheWindow(env.ROOTSTOCK_AUTH_CACHE_MS);
     this.tenantDeleted = options.tenantDeleted ?? (async () => {});
     if (options.backend || options.now || options.fetch || options.cacheMs !== undefined) {
@@ -199,6 +202,30 @@ export class AuthImpl implements Auth {
       contextCaches.set(this.url, this.contexts);
     }
     this.backend = watchWrites(options.backend ?? durableBackend(env), (tenantId) => this.contexts.invalidate(tenantId));
+    this.grants = {
+      propagationMs: window,
+      get: (tenantId, appId) => this.backend.tenant(tenantId).getGrant(appId),
+      parse: parseGrantInput,
+      put: async (tenantId, appId, grant, ifMatch) => {
+        const w = await this.backend.tenant(tenantId).putGrant({ ...grant, tenantId, appId }, ifMatch, crypto.randomUUID());
+        if (!w.ok) throw new RootstockError("E_CONFLICT", "the grant changed; send If-Match with its current revision", w.revision !== undefined ? { revision: w.revision } : {});
+        return w.grant;
+      },
+      restore: async (tenantId, appId, previous, written) => {
+        const state = this.backend.tenant(tenantId);
+        try {
+          if (!previous) {
+            if ((await state.getGrant(appId))?.revision === written.revision) await state.deleteGrant(appId);
+            return;
+          }
+          const { grantId: _g, revision: _r, ...input } = previous;
+          await state.putGrant(input, written.revision, previous.grantId);
+        } catch (e) {
+          console.error(JSON.stringify({ rootstock: "error", tenantId, appId, message: "could not put the grant back after a failed deployment", cause: String(e) }));
+        }
+      },
+      requests: authRequests,
+    };
   }
 
   /** What a request needs from the tenant: from the isolate's cache, at most the cache window old. `ceilings`: named ceilings to read. */

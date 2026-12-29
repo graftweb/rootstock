@@ -530,6 +530,49 @@ describe("deployments", () => {
   });
 });
 
+describe("grants decided with a deployment", () => {
+  const APP = "conformance.granted";
+  const peerRead = { resource: "app:" + PEER, access: ["peer.read"] };
+  const asking = (version: string, app: string[]) => ({
+    id: APP,
+    manifest: { version, auth: { scopes: { "peer.read": { principals: ["user", "app"] } }, requests: { app } } },
+  });
+  const refused = (p: Promise<unknown>) => p.then(() => undefined, (e: { code?: string; detail?: Record<string, unknown> }) => e);
+
+  it("tells what a stored package asks for before it was ever deployed", async () => {
+    const { digest } = await t.upload("peer", asking("1.0.0", ["app:" + PEER + ":peer.read"]));
+    const ar = await t.admin.getPackageAuthRequests(APP, digest);
+    expect(ar).toMatchObject({ appId: APP, version: "1.0.0", requested: { app: [peerRead] }, missing: { app: [peerRead] } });
+    await expect(t.admin.getPackageAuthRequests(APP, "0".repeat(64))).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+  });
+
+  it("refuses with requireGrant until the grant covers the package, and writes the grant with the deployment", async () => {
+    const v1 = asking("1.0.0", ["app:" + PEER + ":peer.read"]);
+    expect(await refused(t.deploy("peer", { ...v1, requireGrant: true }))).toMatchObject({ code: "E_SCOPE_NOT_GRANTED" });
+    expect(await t.admin.getGrant(APP)).toBeUndefined();
+    const d = await t.deploy("peer", { ...v1, requireGrant: true, grant: { app: [peerRead], delegate: [], offline: false } });
+    expect(d).toMatchObject({ status: "active", grantRevision: 1 });
+    expect(await t.admin.getGrant(APP)).toMatchObject({ revision: 1, app: [peerRead] });
+  }, 60_000);
+
+  it("keeps the active deployment when the grant changed meanwhile, or an upgrade asks for more", async () => {
+    const active = (await t.admin.listDeployments(APP)).active;
+    const v2 = asking("2.0.0", ["app:" + PEER + ":peer.read", "host:notify.send"]);
+    expect(await refused(t.deploy("peer", { ...v2, grant: { app: [peerRead], delegate: [], offline: false, ifMatch: 0 } }))).toMatchObject({ code: "E_CONFLICT", detail: { revision: 1 } });
+    expect(await refused(t.deploy("peer", { ...v2, requireGrant: true }))).toMatchObject({ code: "E_SCOPE_NOT_GRANTED", detail: { missing: { app: [{ resource: "host:notify.send", access: ["call"] }] } } });
+    expect((await t.admin.listDeployments(APP)).active).toBe(active);
+    const d = await t.deploy("peer", { ...v2, requireGrant: true, grant: { app: [peerRead, { resource: "host:notify.send", access: ["call"] }], delegate: [], offline: false, ifMatch: 1 } });
+    expect(d).toMatchObject({ status: "active", version: "2.0.0", grantRevision: 2 });
+  }, 60_000);
+
+  it("puts the grant back when the switch fails after it was written", async () => {
+    // A first deployment cannot be a canary: that is found only at the switch, after the grant was written.
+    const other = { ...asking("1.0.0", ["app:" + PEER + ":peer.read"]), id: "conformance.granted-back" };
+    expect(await refused(t.deploy("peer", { ...other, canary: { percent: 50 }, grant: { app: [peerRead], delegate: [], offline: false } }))).toMatchObject({ code: "E_CONFLICT" });
+    expect(await t.admin.getGrant("conformance.granted-back")).toBeUndefined();
+  }, 60_000);
+});
+
 describe("deployment safety", () => {
   const SAFE = "conformance.safety";
   const version = async () => ((await (await t.call(SAFE, "/")).json()) as { version: string }).version;
