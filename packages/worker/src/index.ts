@@ -8,6 +8,7 @@ import {
   PRINCIPAL_HEADER,
   REQUEST_ID_HEADER,
   RootstockError,
+  authorizationError,
   decodePrincipal,
   type HealthEvent,
   type MessageBatch,
@@ -19,6 +20,8 @@ import {
 
 export type {
   AppFetcher,
+  AuthorizationDenied,
+  AuthorizationReason,
   BlobMeta,
   BlobObject,
   BlobStore,
@@ -80,11 +83,33 @@ export function hasScope(principal: Principal, scope: string): boolean {
   return principal.scopes.includes("*") || principal.scopes.includes(scope);
 }
 
-/** Throws E_FORBIDDEN unless the principal (or ctx.principal) has every one of the scopes. */
+/**
+ * Throws unless the principal (or ctx.principal) has every one of the scopes. detail.missing lists
+ * the missing scopes; detail.permissions has their full names, with appId, userId and reason when
+ * the gateway took them away. The code follows the reason: E_FORBIDDEN (the user's ceiling, or no
+ * reason), E_SCOPE_NOT_GRANTED (the grant of the app the request comes through), E_CONSENT_REQUIRED
+ * (the user's consent). A scope missing for the ceiling is reported before one missing for a grant,
+ * and that before one missing for a consent.
+ */
 export function requireScope(who: Principal | WorkerContext, ...scopes: string[]): void {
   const principal = "principal" in who ? who.principal : who;
   const missing = scopes.filter((s) => !hasScope(principal, s));
-  if (missing.length) throw new RootstockError("E_FORBIDDEN", "needs " + missing.join(", "), { missing });
+  if (!missing.length) return;
+  const full = (s: string) => (principal.target !== undefined ? `app:${principal.target}:${s}` : s);
+  const denied = principal.denied ?? {};
+  const reason = (["ceiling", "grant", "consent"] as const).find((r) => missing.some((s) => denied[s] === r));
+  if (reason === undefined) throw new RootstockError("E_FORBIDDEN", "needs " + missing.join(", "), { missing, permissions: missing.map(full) });
+  const lacking = missing.filter((s) => denied[s] === reason);
+  throw authorizationError(
+    "needs " + missing.join(", "),
+    {
+      permissions: lacking.map(full),
+      ...(principal.appId !== undefined ? { appId: principal.appId } : {}),
+      ...(principal.userId !== undefined ? { userId: principal.userId } : {}),
+      reason,
+    },
+    { missing },
+  );
 }
 
 /** Throws E_UNAUTHENTICATED unless a user is behind the call; returns the user id. */

@@ -5,6 +5,7 @@
 import {
   REQUEST_ID_HEADER,
   RootstockError,
+  authorizationError,
   decodeJwt,
   isAppId,
   isJwt,
@@ -23,7 +24,7 @@ import { handleApi } from "./api.js";
 import { cacheWindow, ContextCache } from "./cache.js";
 import { TenantKeys } from "./jwks.js";
 import { KeyRing } from "./keys.js";
-import { effectiveAppScopes, effectiveHostScopes, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
+import { denialOf, effectiveAppScopes, effectiveHostScopes, intersectCeilings, normalizeCeiling, permissionsToCeiling, publicPrefixFor } from "./scopes.js";
 import type { Effective } from "./scopes.js";
 import type { AuthMethod, RemoteAuthState, StoredConsent, TenantContext } from "./store.js";
 
@@ -137,10 +138,21 @@ function audienceIncludes(aud: unknown, accepted: string[]): boolean {
   return typeof aud === "string" ? accepted.includes(aud) : Array.isArray(aud) && aud.some((a) => typeof a === "string" && accepted.includes(a));
 }
 
-function scopeError(e: Effective, what: string): RootstockError {
-  return e.notGranted.length > 0
-    ? new RootstockError("E_SCOPE_NOT_GRANTED", `${what}: the source app's grant does not include ${e.notGranted.join(", ")}`, { notGranted: e.notGranted })
-    : new RootstockError("E_FORBIDDEN", `${what}: no scope of the target is allowed`);
+/** The error when nothing is left of a target app's scopes; `via`: the app the request comes through, and the user. */
+function scopeError(e: Effective, target: string, via: { appId?: string; userId?: string }): RootstockError {
+  const what = `app:${target}`;
+  const denial = denialOf(e.denied);
+  if (!denial) return new RootstockError("E_FORBIDDEN", `${what}: no scope of the target is allowed`);
+  const permissions = denial.scopes.map((s) => `app:${target}:${s}`);
+  const denied = { permissions, ...(via.appId !== undefined ? { appId: via.appId } : {}), ...(via.userId !== undefined ? { userId: via.userId } : {}), reason: denial.reason };
+  if (denial.reason === "grant") return authorizationError(`${what}: the grant of ${via.appId ?? "the source app"} does not include ${denial.scopes.join(", ")}`, denied, { notGranted: denial.scopes });
+  if (denial.reason === "consent") return authorizationError(`${what}: the user has not consented to ${permissions.join(", ")} for ${via.appId ?? "the source app"}`, denied);
+  return authorizationError(`${what}: no scope of the target is allowed`, denied);
+}
+
+/** The scopes a principal lost and why, for the target's worker (requireScope reports them). */
+function deniedOf(e: Effective): Pick<Principal, "denied"> {
+  return Object.keys(e.denied).length > 0 ? { denied: e.denied } : {};
 }
 
 type Mode = { kind: "app" } | { kind: "propagate"; ceiling: string[]; userId?: string } | { kind: "offline"; userId: string };
@@ -370,7 +382,7 @@ export class AuthImpl implements Auth {
       ...(azp !== undefined ? { azp } : {}),
       consentRequired: !hostDelegated && ctx.policy.requireConsentForClient && sub !== undefined && azp !== undefined && azp !== target.appId,
     });
-    if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
+    if (e.scopes.length === 0) throw scopeError(e, target.appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}) });
     return {
       tenantId: target.tenantId,
       kind: hostDelegated ? "user-delegated" : "client",
@@ -382,6 +394,7 @@ export class AuthImpl implements Auth {
       ...(hostDelegated ? {} : { via }),
       ...(c.claims ? { claims: c.claims } : {}),
       ceiling,
+      ...deniedOf(e),
       requestId,
     };
   }
@@ -394,14 +407,17 @@ export class AuthImpl implements Auth {
   }
 
   /** The offline consent of a user for an app, checked against the grant, expiry, policy and revocation. */
-  offlineConsent(ctx: TenantContext, appId: string): StoredConsent {
+  offlineConsent(ctx: TenantContext, appId: string, userId: string): StoredConsent {
     const grant = ctx.grants[appId];
     const consent = ctx.consents[appId];
-    if (!grant?.offline) throw new RootstockError("E_CONSENT_REQUIRED", `${appId} has no offline grant`);
-    if (!consent?.offline) throw new RootstockError("E_CONSENT_REQUIRED", "the user has no offline consent for this app");
+    // The code stays E_CONSENT_REQUIRED whatever is missing; detail.reason says which it is.
+    const missing = (reason: "grant" | "consent", message: string) =>
+      new RootstockError("E_CONSENT_REQUIRED", message, { permissions: permissionsToCeiling(grant?.delegate ?? []), appId, userId, reason, offline: true });
+    if (!grant?.offline) throw missing("grant", `${appId} has no offline grant`);
+    if (!consent?.offline) throw missing("consent", "the user has no offline consent for this app");
     const expiresAt = consent.expiresAt ?? consent.recordedAt + ctx.policy.offlineConsentMaxDays * 86_400_000;
-    if (expiresAt <= this.now()) throw new RootstockError("E_CONSENT_REQUIRED", "the user's offline consent has expired");
-    if (ctx.revokedBefore !== undefined && consent.recordedAt < ctx.revokedBefore) throw new RootstockError("E_CONSENT_REQUIRED", "the user's consent was revoked");
+    if (expiresAt <= this.now()) throw missing("consent", "the user's offline consent has expired");
+    if (ctx.revokedBefore !== undefined && consent.recordedAt < ctx.revokedBefore) throw missing("consent", "the user's consent was revoked");
     return consent;
   }
 
@@ -422,13 +438,13 @@ export class AuthImpl implements Auth {
     const base = { tenantId: caller.tenantId, requestId: from.requestId, chain };
     if (mode.kind === "app") {
       const e = effectiveAppScopes(target.appId, { declared: target.manifest.auth?.scopes, who: "app", via: { permissions: grant?.app, self } });
-      if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
-      return { ...base, kind: "app", appId: caller.appId, scopes: e.scopes, ...(grant ? { grantId: grant.grantId } : {}) };
+      if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId });
+      return { ...base, kind: "app", appId: caller.appId, scopes: e.scopes, ...(grant ? { grantId: grant.grantId } : {}), ...deniedOf(e) };
     }
     let ceiling: string[];
     let consentId: string | undefined;
     if (mode.kind === "offline") {
-      const consent = this.offlineConsent(ctx, caller.appId);
+      const consent = this.offlineConsent(ctx, caller.appId, mode.userId);
       ceiling = permissionsToCeiling(consent.scopes);
       consentId = consent.consentId;
     } else ceiling = mode.ceiling;
@@ -438,7 +454,7 @@ export class AuthImpl implements Auth {
       ceiling,
       via: { permissions: grant?.delegate, self },
     });
-    if (e.scopes.length === 0) throw scopeError(e, `app:${target.appId}`);
+    if (e.scopes.length === 0) throw scopeError(e, target.appId, { appId: caller.appId, ...(userId !== undefined ? { userId } : {}) });
     return {
       ...base,
       kind: "user-delegated",
@@ -449,6 +465,7 @@ export class AuthImpl implements Auth {
       ...(consentId !== undefined ? { consentId } : {}),
       ...(mode.kind === "propagate" && from.claims ? { claims: from.claims } : {}),
       ceiling,
+      ...deniedOf(e),
     };
   }
 
@@ -460,17 +477,17 @@ export class AuthImpl implements Auth {
     const url = ctx.tenant?.hostUrl;
     if (!url) throw new RootstockError("E_NOT_FOUND", "the tenant registered no hostUrl");
     const grant = ctx.grants[caller.appId];
-    let scopes: string[];
+    let e: Effective;
     if (mode.kind === "app") {
-      scopes = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.app, self: false } }).scopes;
+      e = effectiveHostScopes({ declared: ctx.hostScopes, who: "app", via: { permissions: grant?.app, self: false } });
     } else {
-      const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId).scopes) : mode.ceiling;
-      scopes = effectiveHostScopes({
+      const ceiling = mode.kind === "offline" ? permissionsToCeiling(this.offlineConsent(ctx, caller.appId, mode.userId).scopes) : mode.ceiling;
+      e = effectiveHostScopes({
         declared: ctx.hostScopes,
         who: userId === undefined ? "anonymous" : "user",
         ceiling,
         via: { permissions: grant?.delegate, self: false },
-      }).scopes;
+      });
     }
     const { token } = await this.signAccessToken(
       {
@@ -479,7 +496,8 @@ export class AuthImpl implements Auth {
         ...(userId !== undefined ? { sub: userId } : {}),
         azp: caller.appId,
         act: { sub: `app:${caller.appId}` },
-        scope: scopes.join(" "),
+        scope: e.scopes.join(" "),
+        ...deniedOf(e),
         ...(mode.kind === "propagate" && from.claims ? { claims: from.claims } : {}),
       },
       Math.min(this.tokenTtl(ctx), MAX_ASSERTION_SECONDS),
@@ -557,7 +575,7 @@ export class AuthImpl implements Auth {
       ...(azp !== undefined ? { azp } : {}),
       consentRequired: !hostDelegated && ctx.policy.requireConsentForClient && sub !== undefined && azp !== undefined && azp !== appId,
     });
-    if (e.scopes.length === 0) throw scopeError(e, audience);
+    if (e.scopes.length === 0) throw scopeError(e, appId, { ...(azp !== undefined ? { appId: azp } : {}), ...(sub !== undefined ? { userId: sub } : {}) });
     const claims = p.claims !== null && typeof p.claims === "object" && !Array.isArray(p.claims) ? (p.claims as Record<string, unknown>) : undefined;
     const ttl = this.tokenTtl(ctx);
     const { token } = await this.signAccessToken(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppGrant, RootstockManifest } from "@graftweb/rootstock-protocol";
 import {
+  denialOf,
   authRequests,
   ceilingAllowsApp,
   ceilingAllowsHost,
@@ -92,7 +93,7 @@ describe("effective app scopes", () => {
   });
   it("another app: ∩ its delegable grant, reporting what the grant lacks", () => {
     const e = effectiveAppScopes("t", { declared: decl, who: "user", ceiling: ["*"], via: { permissions: [{ resource: "app:t", access: ["read"] }], self: false } });
-    expect(e).toEqual({ scopes: ["read"], notGranted: ["write", "status"] });
+    expect(e).toEqual({ scopes: ["read"], notGranted: ["write", "status"], denied: { write: "grant", status: "grant" } });
     expect(effectiveAppScopes("t", { declared: decl, who: "user", ceiling: ["*"], via: { permissions: undefined, self: false } }).scopes).toEqual([]);
   });
   it("no source app: declared ∩ ceiling", () => {
@@ -109,6 +110,23 @@ describe("effective app scopes", () => {
     const base = { declared: decl, who: "user" as const, ceiling: ["*"], via: { permissions: [{ resource: "app:t", access: ["*"] }], self: false } };
     expect(effectiveAppScopes("t", { ...base, consent: [{ resource: "app:t", access: ["read"] }] }).scopes).toEqual(["read"]);
     expect(effectiveAppScopes("t", { ...base, consent: null }).scopes).toEqual([]);
+  });
+  it("records why each declared scope was taken away, at the first step that took it", () => {
+    const e = effectiveAppScopes("t", {
+      declared: decl,
+      who: "user",
+      ceiling: ["app:t:read", "app:t:write"],
+      via: { permissions: [{ resource: "app:t", access: ["read", "write"] }], self: false },
+      consent: [{ resource: "app:t", access: ["read"] }],
+    });
+    expect(e.scopes).toEqual(["read"]);
+    expect(e.denied).toEqual({ status: "ceiling", write: "consent" });
+    expect(denialOf(e.denied)).toEqual({ reason: "consent", scopes: ["write"] });
+    expect(denialOf({ a: "ceiling", b: "grant", c: "ceiling" })).toEqual({ reason: "grant", scopes: ["b"] });
+    expect(denialOf({ a: "ceiling" })).toEqual({ reason: "ceiling", scopes: ["a"] });
+    expect(denialOf({})).toBeUndefined();
+    // Scopes declared for other kinds of principal were never on offer: not denied.
+    expect(effectiveAppScopes("t", { declared: decl, who: "anonymous", ceiling: [] }).denied).toEqual({ status: "ceiling" });
   });
   it("no declared scopes, nothing effective", () => {
     expect(effectiveAppScopes("t", { declared: undefined, who: "user", ceiling: ["*"] }).scopes).toEqual([]);

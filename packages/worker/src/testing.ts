@@ -468,8 +468,10 @@ export async function createTestEnv<Env = Record<string, unknown>>(options: Test
   env.RS = rs;
 
   const principal = (p: Partial<Principal> | "anonymous" = {}): Principal =>
-    p === "anonymous" ? { tenantId, kind: "anonymous", scopes: [], requestId: nextId("r") } : { tenantId, kind: "user-delegated", userId: "test-user", scopes: ["*"], requestId: nextId("r"), ...p };
-  const asApp = (): Principal => ({ tenantId, kind: "app", appId: manifest.id, scopes: ["*"], requestId: nextId("r") });
+    p === "anonymous"
+      ? { tenantId, kind: "anonymous", scopes: [], target: manifest.id, requestId: nextId("r") }
+      : { tenantId, kind: "user-delegated", userId: "test-user", scopes: ["*"], target: manifest.id, requestId: nextId("r"), ...p };
+  const asApp = (): Principal => ({ tenantId, kind: "app", appId: manifest.id, scopes: ["*"], target: manifest.id, requestId: nextId("r") });
   const run = async <T>(fn: (ctx: WorkerContext) => T | Promise<T>, who: Principal): Promise<T> => {
     const waiting: Promise<unknown>[] = [];
     const ctx: WorkerContext = { principal: who, waitUntil: (p) => void waiting.push(p) };

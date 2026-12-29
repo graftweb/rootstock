@@ -1,3 +1,5 @@
+import type { AuthorizationReason } from "./principal.js";
+
 /**
  * The one thing a host must sign: who the user is, what the user may do at most, and through
  * which app the request comes. EdDSA (Ed25519) or ES256, with a kid in the tenant's JWKS.
@@ -71,6 +73,8 @@ export interface AccessTokenClaims {
    * request). aud "host": the effective host scopes, local names.
    */
   scope: string;
+  /** aud "host": host scopes (local names) the host declares but the call lost, and why; see Principal.denied. */
+  denied?: Record<string, AuthorizationReason>;
   claims?: Record<string, unknown>;
   iat: number;
   exp: number;

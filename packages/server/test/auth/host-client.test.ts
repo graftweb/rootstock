@@ -22,7 +22,7 @@ describe("host library against the auth module", () => {
     const g2 = await admin.putGrant("com.acme.crm", { app: req.requested.app, delegate: req.requested.delegate, offline: true, note: "approved" }, { ifMatch: g1.revision });
     expect(g2.revision).toBe(2);
     expect((await admin.getAuthRequests("com.acme.crm")).missing).toMatchObject({ app: [], delegate: [], offline: false });
-    await admin.putHostScopes({ "profile.read": {} });
+    await admin.putHostScopes({ "profile.read": {}, "orders.write": {} });
 
     const tokens = createTokenClient({ url: URL_BASE, issuer, key, fetch: fetcher });
     const t = await tokens.exchange({ app: "com.acme.mail", userId: "u1", azp: "com.acme.crm", via: "graft" });
@@ -36,7 +36,7 @@ describe("host library against the auth module", () => {
     const { token, url } = await auth.hostToken(from, { tenantId: "acme", appId: "com.acme.crm" }, {});
     const verifier = createHostVerifier({ url: URL_BASE, tenantId: "acme", fetch: fetcher });
     const call = await verifier.verifyRequest(new Request(url, { headers: { authorization: "Bearer " + token } }));
-    expect(call).toMatchObject({ tenantId: "acme", appId: "com.acme.crm", userId: "u1", scopes: ["profile.read"] });
+    expect(call).toMatchObject({ tenantId: "acme", appId: "com.acme.crm", userId: "u1", scopes: ["profile.read"], denied: { "orders.write": "grant" } });
     await expect(verifier.verify(t.access_token)).rejects.toMatchObject({ code: "E_TOKEN_INVALID" });
     await expect(createHostVerifier({ url: URL_BASE, tenantId: "other", fetch: fetcher }).verify(token)).rejects.toMatchObject({ code: "E_TOKEN_INVALID" });
 

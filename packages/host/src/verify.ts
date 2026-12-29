@@ -1,5 +1,5 @@
 import { decodeJwt, importJwk, verifyJwtSignature } from "@graftweb/rootstock-protocol";
-import type { AccessTokenClaims, PublicJwk } from "@graftweb/rootstock-protocol";
+import type { AccessTokenClaims, AuthorizationReason, PublicJwk } from "@graftweb/rootstock-protocol";
 import { RootstockApiError, trimUrl } from "./http.js";
 
 export interface HostVerifierOptions {
@@ -20,6 +20,11 @@ export interface HostCall {
   userId?: string;
   /** Effective host scopes, local names. */
   scopes: string[];
+  /**
+   * Host scopes the call lost, and why (ceiling, grant or consent): a host that refuses a call for
+   * one of them can tell the app which permission is missing and who can give it.
+   */
+  denied?: Record<string, AuthorizationReason>;
   claims?: Record<string, unknown>;
   token: AccessTokenClaims;
 }
@@ -85,6 +90,7 @@ export function createHostVerifier(options: HostVerifierOptions) {
         appId: c.azp,
         ...(c.sub !== undefined ? { userId: c.sub } : {}),
         scopes: typeof c.scope === "string" ? c.scope.split(" ").filter((s) => s !== "") : [],
+        ...(c.denied !== null && typeof c.denied === "object" ? { denied: c.denied } : {}),
         ...(c.claims ? { claims: c.claims } : {}),
         token: c,
       };

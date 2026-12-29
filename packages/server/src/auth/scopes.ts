@@ -7,7 +7,7 @@
  *   "app:<appId>:<scope>"  one scope of one app; <appId> or <scope> may be "*"
  *   "host:<scope>"         one host scope; <scope> may be "*"
  */
-import type { AppGrant, AuthRequests, Permission, RootstockManifest, ScopeDeclaration, ScopePrincipal } from "@graftweb/rootstock-protocol";
+import type { AppGrant, AuthorizationReason, AuthRequests, Permission, RootstockManifest, ScopeDeclaration, ScopePrincipal } from "@graftweb/rootstock-protocol";
 
 export const DEFAULT_SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app"];
 export const SCOPE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -155,22 +155,43 @@ export interface Effective {
   scopes: string[];
   /** Scopes the ceiling allowed but the app's grant did not: E_SCOPE_NOT_GRANTED rather than E_FORBIDDEN. */
   notGranted: string[];
+  /** Declared scopes that were taken away, each with the first step that took it: ceiling, grant, consent. */
+  denied: Record<string, AuthorizationReason>;
 }
 
 function effective(input: EffectiveInput, allowCeiling: (c: readonly string[], s: string) => boolean, allowPerms: (p: readonly Permission[] | undefined, s: string) => boolean): Effective {
+  const denied: Record<string, AuthorizationReason> = {};
+  const keep = (scopes: string[], reason: AuthorizationReason, allowed: (s: string) => boolean) =>
+    scopes.filter((s) => {
+      if (allowed(s)) return true;
+      denied[s] = reason;
+      return false;
+    });
   let scopes = declaredScopes(input.declared, input.who);
-  if (input.who !== "app") scopes = scopes.filter((s) => allowCeiling(input.ceiling ?? [], s));
-  let notGranted: string[] = [];
+  if (input.who !== "app") scopes = keep(scopes, "ceiling", (s) => allowCeiling(input.ceiling ?? [], s));
   if (input.via && !input.via.self) {
     const perms = input.via.permissions;
-    notGranted = scopes.filter((s) => !allowPerms(perms, s));
-    scopes = scopes.filter((s) => allowPerms(perms, s));
+    scopes = keep(scopes, "grant", (s) => allowPerms(perms, s));
   }
   if (input.consent !== undefined) {
     const consent = input.consent;
-    scopes = consent === null ? [] : scopes.filter((s) => allowPerms(consent, s));
+    scopes = keep(scopes, "consent", (s) => consent !== null && allowPerms(consent, s));
   }
-  return { scopes, notGranted };
+  return { scopes, notGranted: Object.keys(denied).filter((s) => denied[s] === "grant"), denied };
+}
+
+/**
+ * When nothing is left, the reason to report and the scopes it took: the last step that took any,
+ * since those scopes got furthest (a consent would let them through, where the ceiling's scopes need
+ * more than one decision).
+ */
+export function denialOf(denied: Record<string, AuthorizationReason>): { reason: AuthorizationReason; scopes: string[] } | undefined {
+  const names = Object.keys(denied);
+  for (const reason of ["consent", "grant", "ceiling"] as const) {
+    const scopes = names.filter((s) => denied[s] === reason);
+    if (scopes.length > 0) return { reason, scopes };
+  }
+  return undefined;
 }
 
 /** Effective scopes on an app: declared(target, who) ∩ ceiling ∩ the via app's grant ∩ consent. */

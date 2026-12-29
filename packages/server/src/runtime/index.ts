@@ -231,7 +231,8 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     }
   }
 
-  async function invoke(app: ActiveApp, request: Request, principal: Principal, wallMs = REQUEST_WALL_MS): Promise<Response> {
+  async function invoke(app: ActiveApp, request: Request, from: Principal, wallMs = REQUEST_WALL_MS): Promise<Response> {
+    const principal: Principal = { ...from, target: app.deployment.appId };
     const started = await start(app, principal, wallMs);
     const headers = new Headers(request.headers);
     headers.set(PRINCIPAL_HEADER, encodePrincipal(principal));
@@ -239,7 +240,8 @@ export function createRuntime(env: PlatformEnv, ctx: { exports: Record<string, u
     return run(app, principal, "request", started, (budgetMs) => started.entry.handle(new Request(request, { headers }), started.rs, budgetMs), wallMs);
   }
 
-  async function deliver(app: ActiveApp, event: PlatformEvent, principal: Principal): Promise<Response> {
+  async function deliver(app: ActiveApp, event: PlatformEvent, from: Principal): Promise<Response> {
+    const principal: Principal = { ...from, target: app.deployment.appId };
     const wallMs = event.type === "health" ? HEALTH_WALL_MS : EVENT_WALL_MS;
     // Loading counts towards the smoke check's time: a module that hangs at its top level fails it.
     return withTimeout(

@@ -397,6 +397,83 @@ describe("delegation", () => {
   });
 });
 
+describe("authorization errors", () => {
+  const mail = { appId: "com.acme.mail", manifest: manifests["com.acme.mail"]! };
+  const crm = { tenantId: "acme", appId: "com.acme.crm" };
+  async function rejection(p: Promise<unknown>): Promise<{ code: string; detail?: Record<string, unknown> }> {
+    try {
+      await p;
+    } catch (e) {
+      return { code: (e as RootstockError).code, ...((e as RootstockError).detail ? { detail: (e as RootstockError).detail } : {}) };
+    }
+    throw new Error("resolved");
+  }
+  const body = async (res: Response) => ((await res.json()) as { error: { code: string; detail?: Record<string, unknown> } }).error;
+
+  it("name the missing permissions in full, the source app, the user and the reason", async () => {
+    const s = await setup({ policy: { requireConsentForClient: true } });
+    // grant: the source app's grant lacks every scope the ceiling allows
+    expect(await body(await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.mail"))).toMatchObject({
+      code: "E_SCOPE_NOT_GRANTED",
+      detail: { permissions: ["app:com.acme.mail:send", "app:com.acme.mail:outbox.read"], appId: "com.acme.crm", userId: "u1", reason: "grant", notGranted: ["send", "outbox.read"] },
+    });
+    // consent: granted, but the user has not consented
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    expect(await body(await s.exchange({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "app:com.acme.mail:send" }, "com.acme.mail"))).toMatchObject({
+      code: "E_CONSENT_REQUIRED",
+      detail: { permissions: ["app:com.acme.mail:send"], appId: "com.acme.crm", userId: "u1", reason: "consent" },
+    });
+    // ceiling: the host allows the user nothing of the target
+    expect(await body(await s.exchange({ sub: "u1", scope: "app:com.acme.mail:send" }, "com.acme.crm"))).toMatchObject({
+      code: "E_FORBIDDEN",
+      detail: { permissions: ["app:com.acme.crm:contacts.read", "app:com.acme.crm:contacts.write", "app:com.acme.crm:status.read"], userId: "u1", reason: "ceiling" },
+    });
+  });
+
+  it("put what the gateway took away on the principal", async () => {
+    const s = await setup();
+    const tok = await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "contacts.read" }, "com.acme.crm");
+    const p = await s.authenticate(tok, "com.acme.crm");
+    expect(p.scopes).toEqual(["contacts.read"]);
+    expect(p.denied).toEqual({ "contacts.write": "ceiling", "status.read": "ceiling" });
+    const all = await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft" }, "com.acme.crm"), "com.acme.crm");
+    expect(all.denied).toBeUndefined();
+  });
+
+  it("reach the calling app from app-to-app calls and offline calls", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, delegate: [{ resource: "app:com.acme.mail", access: ["send"] }] });
+    const from = await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "app:com.acme.crm:* app:com.acme.mail:outbox.read" }, "com.acme.crm"), "com.acme.crm");
+    expect(await rejection(s.auth.delegate(from, crm, mail, {}))).toEqual({
+      code: "E_SCOPE_NOT_GRANTED",
+      detail: { permissions: ["app:com.acme.mail:outbox.read"], appId: "com.acme.crm", userId: "u1", reason: "grant", notGranted: ["outbox.read"] },
+    });
+    const narrow = await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "app:com.acme.crm:*" }, "com.acme.crm"), "com.acme.crm");
+    expect(await rejection(s.auth.delegate(narrow, crm, mail, {}))).toMatchObject({ code: "E_FORBIDDEN", detail: { permissions: ["app:com.acme.mail:send", "app:com.acme.mail:outbox.read"], appId: "com.acme.crm", userId: "u1", reason: "ceiling" } });
+    const wide = await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "*" }, "com.acme.crm"), "com.acme.crm");
+    expect((await s.auth.delegate(wide, crm, mail, {})).denied).toEqual({ "outbox.read": "grant" });
+    const cron = s.auth.appPrincipal("acme", "com.acme.crm", "r1");
+    expect(await rejection(s.auth.delegate(cron, crm, mail, { userId: "u2" }))).toEqual({
+      code: "E_CONSENT_REQUIRED",
+      detail: { permissions: ["app:com.acme.mail:send"], appId: "com.acme.crm", userId: "u2", reason: "consent", offline: true },
+    });
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", { ...crmGrant, offline: false }, { "if-match": "1" });
+    expect(await rejection(s.auth.hostToken(cron, crm, { userId: "u2" }))).toMatchObject({ code: "E_CONSENT_REQUIRED", detail: { appId: "com.acme.crm", userId: "u2", reason: "grant", offline: true } });
+  });
+
+  it("tell the host which host scopes a call lost", async () => {
+    const s = await setup();
+    await s.admin("PUT", "/v1/apps/com.acme.crm/grant", crmGrant);
+    await s.admin("PUT", "/v1/host-scopes", { "profile.read": {}, "orders.write": {} });
+    const from = await s.authenticate(await s.token({ sub: "u1", azp: "com.acme.crm", via: "graft", scope: "app:com.acme.crm:* host:profile.read" }, "com.acme.crm"), "com.acme.crm");
+    const c = decodeJwt((await s.auth.hostToken(from, crm, {})).token).payload as unknown as AccessTokenClaims;
+    expect(c.scope).toBe("profile.read");
+    expect(c.denied).toEqual({ "orders.write": "ceiling" });
+    const asApp = decodeJwt((await s.auth.hostToken(from, crm, { as: "app" })).token).payload as unknown as AccessTokenClaims;
+    expect(asApp.denied).toEqual({ "orders.write": "grant" });
+  });
+});
+
 describe("signing keys", () => {
   it("rotate after 30 days and keep the previous key published", async () => {
     const s = await setup();

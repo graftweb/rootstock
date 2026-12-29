@@ -58,6 +58,7 @@ export interface HostCall {
     appId: string;
     userId?: string;
     scopes: string[];
+    denied?: Record<string, AuthorizationReason>;
     claims?: Record<string, unknown>;
     token: AccessTokenClaims;
 }

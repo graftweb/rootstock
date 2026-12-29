@@ -42,7 +42,7 @@ The gateway computes, in this order:
 3. ∩ the source or acting app's grant: `delegate` when it acts for a user, `app` when it acts as itself. An app reaching its own backend needs no grant for its own scopes;
 4. ∩ the user's consent, when one is required: always for offline use; for clients too when the tenant's policy sets `requireConsentForClient` and the source app is not the target.
 
-Steps 3 and 4 read the grant and the consent at the time of the request, not when the token was issued: changing or deleting them applies to live tokens at once. When nothing is left the request fails: `E_SCOPE_NOT_GRANTED` if the user's ceiling allowed something that the app's grant did not, `E_FORBIDDEN` otherwise.
+Steps 3 and 4 read the grant and the consent at the time of the request, not when the token was issued: changing or deleting them applies to live tokens at once. When nothing is left the request fails with an [authorization error](#when-a-permission-is-missing).
 
 | Request | Effective scopes on target `t` |
 |---|---|
@@ -54,6 +54,27 @@ Steps 3 and 4 read the grant and the consent at the time of the request, not whe
 | app `a` as itself | declared(t, app) ∩ grant(a).app |
 | app `a` for user `u`, propagating | declared(t, user) ∩ ceiling(u) ∩ grant(a).delegate |
 | app `a` for user `u`, offline | declared(t, user) ∩ consent(u, a) ∩ grant(a).delegate |
+
+## When a permission is missing
+
+Every refusal for a missing permission says which permissions, for whom, and why, so that a host can ask the right party. The code follows the reason, and `detail` has the same shape (`AuthorizationDenied` of `@graftweb/rootstock-protocol`) whoever refuses: the gateway, `env.RS.app()` or the target's `requireScope`.
+
+| `detail.reason` | Code | Missing | Who can fix it |
+|---|---|---|---|
+| `ceiling` | `E_FORBIDDEN` | the host's ceiling for the user does not include it | the host (the user's role) |
+| `grant` | `E_SCOPE_NOT_GRANTED` | the grant of the app the request comes through does not include it | an administrator (`PUT /v1/apps/{id}/grant`) |
+| `consent` | `E_CONSENT_REQUIRED` | the user has not consented to it for that app | the user (`PUT /v1/users/{userId}/consents/{appId}`) |
+
+```json
+{ "error": { "code": "E_CONSENT_REQUIRED", "detail": { "permissions": ["app:com.acme.mail:send"], "appId": "com.acme.crm", "userId": "u1", "reason": "consent" } } }
+```
+
+- `permissions` are full names (`app:<appId>:<scope>`), so an app that called another app can tell whose scope is missing; `appId` is the app the request comes through (the source app of a client, the calling app of an App → App call); `userId` the user, when there is one.
+- When the gateway refuses because nothing is left, it reports the scopes that got furthest: those the consent took away, otherwise those the grant took away, otherwise those the ceiling did. `E_SCOPE_NOT_GRANTED` also has `notGranted` (local names).
+- `requireScope(ctx, ...scopes)` in the worker knows why the gateway took a scope away (`principal.denied`): it throws the same code and `detail` (plus `missing`, local names), reporting a scope the ceiling took before one a grant took, and that before one a consent took. A scope that was never on offer for this principal gives `E_FORBIDDEN` with `missing` and `permissions` only.
+- An offline call (`env.RS.asUser`) without the app's offline grant or the user's valid offline consent is `E_CONSENT_REQUIRED` with `reason` `grant` or `consent`, `offline: true`, and `permissions` the app's delegable grant.
+- A host token (`env.RS.host()`) is issued even when no host scope is left; its `denied` claim, `HostCall.denied` of `createHostVerifier`, gives the host scopes the call lost and why, so the host can answer with the same kind of error.
+- An error from an App → App call reaches the calling app as the response of `env.RS.app(id).fetch()`; an app that wants its user to resolve it passes the body on to its front end.
 
 ## Tokens
 
