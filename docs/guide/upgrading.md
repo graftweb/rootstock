@@ -4,6 +4,16 @@ Rootstock keeps its data across versions: a newer server reads what an older one
 
 Rehearse an upgrade with the drill in `packages/conformance/upgrade`: it writes data with a released version and checks it after upgrading to the checkout (see [the conformance README](../../packages/conformance/README.md#upgrade-drill)).
 
+## From 0.4.0
+
+Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. There are no new Durable Object classes; the operator's package catalog is a registry object of its own, created when first used.
+
+What behaves differently ([release notes](../release-notes/0.5.0.md#upgrading-from-04)):
+
+- App answers carry the platform's `Server-Timing` entries after the app's own, and app paths where CORS applies carry `Timing-Allow-Origin: *`.
+- `SqlDatabase` has `withBudget`, and `E_SQL_BUDGET_EXCEEDED` is a new error code. A test double that implements `SqlDatabase` needs the method.
+- A package built with `--source` (`source/` and `provenance`) deploys only to a 0.5 platform.
+
 ## From 0.3.0
 
 Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. Auth's object gets tables for per-app revocations and ceiling changes and keeps the host's API description, created when first used; the audit log gets a `source` column, filled in once for existing entries. There are no new Durable Object classes, so a Cloudflare deploy adds no migration, but do redeploy with `rootstock deploy-cloudflare`: the shipped `wrangler.jsonc` sets `global_fetch_strictly_public` ([Operations](operations.md#topology)).
