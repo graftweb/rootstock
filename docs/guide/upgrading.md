@@ -4,6 +4,17 @@ Rootstock keeps its data across versions: a newer server reads what an older one
 
 Rehearse an upgrade with the drill in `packages/conformance/upgrade`: it writes data with a released version and checks it after upgrading to the checkout (see [the conformance README](../../packages/conformance/README.md#upgrade-drill)).
 
+## From 0.3.0
+
+Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. Auth's object gets tables for per-app revocations and ceiling changes and keeps the host's API description, created when first used; the audit log gets a `source` column, filled in once for existing entries. There are no new Durable Object classes, so a Cloudflare deploy adds no migration, but do redeploy with `rootstock deploy-cloudflare`: the shipped `wrangler.jsonc` sets `global_fetch_strictly_public` ([Operations](operations.md#topology)).
+
+What behaves differently ([release notes](../release-notes/0.4.0.md#upgrading-from-03)):
+
+- `env.RS.app()` and `env.RS.host()` after the invocation's wall clock answer `503 E_CONTEXT_EXPIRED`; they answered `403 E_FORBIDDEN`.
+- Audit entries have `source` (`admin`, `platform`, `app`), and apps write entries with actions of their own: filter by `source` as well as by `action`.
+- On Cloudflare, the platform's requests to a hostname on a zone of the same account pass that zone's Worker routes, Access and WAF rules.
+- `@graftweb/rootstock/testing` refuses `fts3`, `fts4` and `geopoly` tables, as the platform does.
+
 ## From 0.2.0
 
 Upgrade as from 0.1.0 below: the same packages, the same command or deploy, the same data directory, worker and bucket. Nothing moves. Auth's object gets a table for named ceilings and the registry a table for deployment groups, created when first used. There are no new Durable Object classes, so a Cloudflare deploy adds no migration.
