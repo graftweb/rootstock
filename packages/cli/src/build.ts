@@ -88,7 +88,7 @@ export async function readManifest(dir: string): Promise<{ manifest: RootstockMa
 /** Migration directories of the manifest's sql resources, each ending in "/". */
 export function migrationDirs(manifest: RootstockManifest): string[] {
   const dirs = new Set<string>();
-  for (const r of Object.values(manifest.resources ?? {})) if (r.type === "sql") dirs.add(("migrations" in r && r.migrations) || DEFAULT_MIGRATIONS);
+  for (const r of Object.values(manifest.resources ?? {})) if (r.type === "sql" && r.readFrom === undefined) dirs.add(r.migrations || DEFAULT_MIGRATIONS);
   return [...dirs];
 }
 

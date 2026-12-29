@@ -25,7 +25,12 @@ export function generateTypes(manifest: RootstockManifest): string {
   for (const [name, r] of Object.entries(manifest.resources ?? {})) {
     const type = TYPE[r.type];
     used.add(type);
-    const what = "shared" in r && r.shared !== undefined ? "shared " + r.type + " " + JSON.stringify(r.shared) + " (" + r.access + ")" : r.type;
+    const what =
+      "shared" in r && r.shared !== undefined
+        ? "shared " + r.type + " " + JSON.stringify(r.shared) + " (" + r.access + ")"
+        : r.type === "sql" && r.readFrom !== undefined
+          ? "sql, read-only: " + r.readFrom.binding + " of " + r.readFrom.app
+          : r.type;
     members.push(comment(what), "  " + key(name) + ": " + type + ";");
   }
   for (const s of manifest.secrets ?? []) {

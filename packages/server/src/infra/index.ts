@@ -22,7 +22,20 @@ import { fingerprint, openSecret, sealSecret } from "./crypto.js";
 import { exportApp } from "./export.js";
 import { BINDING_PATTERN, checkBinding, checkSharedName, parseQuota, resourceObjectName, SHARED_NAME_PATTERN, sharedObjectName, type ResourceType } from "./names.js";
 import { ownSql, queueObject } from "./objects.js";
-import { appState, cached, decisionFor, invalidate, invalidateShared, permissions, quotaFor, sharedAccess, sharedQuota, type BindingProps } from "./policy.js";
+import {
+  appState,
+  cached,
+  decisionFor,
+  invalidate,
+  invalidateShared,
+  permissions,
+  quotaFor,
+  readFromGranted,
+  readFromResource,
+  sharedAccess,
+  sharedQuota,
+  type BindingProps,
+} from "./policy.js";
 import { Namespace, SHARDS } from "./shards.js";
 import { importBlob, importKv, importSql } from "./import.js";
 import { unwrap } from "./result.js";
@@ -47,6 +60,7 @@ interface ResolvedResource {
   binding: string;
   type: ResourceType;
   shared?: { name: string; access: "r" | "rw" };
+  readFrom?: { appId: string; binding: string };
   request: ResourceRequest;
 }
 
@@ -58,7 +72,11 @@ function resources(manifest: RootstockManifest): ResolvedResource[] {
       checkSharedName(shared.name);
       if (shared.access !== "r" && shared.access !== "rw") throw new RootstockError("E_MANIFEST_INVALID", `${binding}: access must be "r" or "rw"`);
     }
-    return { binding, type: request.type, request, ...(shared ? { shared } : {}) };
+    const from = request.type === "sql" && request.readFrom !== undefined ? { appId: request.readFrom.app, binding: request.readFrom.binding } : undefined;
+    if (from && (!isAppId(from.appId) || !BINDING_PATTERN.test(from.binding) || from.appId === manifest.id)) {
+      throw new RootstockError("E_MANIFEST_INVALID", binding + ": readFrom must name another app and one of its bindings", { binding });
+    }
+    return { binding, type: request.type, request, ...(shared ? { shared } : {}), ...(from ? { readFrom: from } : {}) };
   });
 }
 
@@ -105,7 +123,15 @@ function activeConfig(manifest: RootstockManifest): ActiveConfig {
   return {
     resources: list.map((r) => {
       const asked = "quota" in r.request && r.request.quota !== undefined ? parseQuota(r.request.quota) : undefined;
-      return { binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared.name, access: r.shared.access } : {}), ...(asked !== undefined ? { quota: asked } : {}) };
+      const exports = r.request.type === "sql" && r.request.exports?.length ? [...r.request.exports] : undefined;
+      return {
+        binding: r.binding,
+        type: r.type,
+        ...(r.shared ? { shared: r.shared.name, access: r.shared.access } : {}),
+        ...(r.readFrom ? { readFrom: r.readFrom } : {}),
+        ...(exports ? { exports } : {}),
+        ...(asked !== undefined ? { quota: asked } : {}),
+      };
     }),
     queues: list
       .filter((r) => r.request.type === "queue")
@@ -143,7 +169,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       const stub = appState(env, tenantId, appId);
       const state = unwrap(await stub.snapshot());
       const list = resources(manifest);
-      const granted = list.some((r) => r.shared) ? await permissions(env, deps, tenantId, appId) : [];
+      const granted = list.some((r) => r.shared || r.readFrom) ? await permissions(env, deps, tenantId, appId) : [];
       const out: Record<string, unknown> = {};
       const kinds: Record<string, ResourceType> = {};
       const decisions: Record<string, { granted: boolean; reason?: string }> = {};
@@ -156,11 +182,25 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
           ok = false;
           reason ??= `infra:${r.type}:${r.shared.name} is not granted`;
         }
+        if (ok && r.readFrom && !readFromGranted(granted, r.readFrom.appId, r.readFrom.binding)) {
+          ok = false;
+          reason ??= readFromResource(r.readFrom.appId, r.readFrom.binding) + " is not granted";
+        }
         decisions[r.binding] = { granted: ok, ...(reason !== undefined ? { reason } : {}) };
         if (!ok) continue;
         const factory = ctx.exports[ENTRYPOINTS[r.type]] as ((options: { props: BindingProps }) => unknown) | undefined;
         if (typeof factory !== "function") throw new RootstockError("E_INTERNAL", `the platform worker does not export ${ENTRYPOINTS[r.type]}`);
-        out[r.binding] = factory({ props: { tenantId, appId, binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared } : {}), ...(location !== undefined ? { location } : {}) } });
+        out[r.binding] = factory({
+          props: {
+            tenantId,
+            appId,
+            binding: r.binding,
+            type: r.type,
+            ...(r.shared ? { shared: r.shared } : {}),
+            ...(r.readFrom ? { readFrom: r.readFrom } : {}),
+            ...(location !== undefined ? { location } : {}),
+          },
+        });
         kinds[r.binding] = r.type;
       }
       const sealed = new Map(unwrap(await stub.secretsSealed()).map((s) => [s.name, s.sealed]));
@@ -180,7 +220,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
     envRevision(tenantId, appId) {
       return cached(`revision:${tenantId}:${appId}`, async () => {
         const state = unwrap(await appState(env, tenantId, appId).snapshot());
-        const shared = state.active?.resources.some((r) => r.shared) ? await grantDigest(tenantId, appId) : "";
+        const shared = state.active?.resources.some((r) => r.shared || r.readFrom) ? await grantDigest(tenantId, appId) : "";
         if (!shared) return String(state.revision);
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(shared)));
         return `${state.revision}-${[...digest.slice(0, 4)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -300,10 +340,15 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         if (method === "GET") return Response.json({ items: await resourceStates(tenantId, appId) });
         if (method === "PUT") {
           const decisions = parseDecisions(await readJson(request));
-          const shared = new Set((unwrap(await stub.snapshot()).active?.resources ?? []).filter((r) => r.shared).map((r) => r.binding));
+          const active = unwrap(await stub.snapshot()).active?.resources ?? [];
+          const shared = new Set(active.filter((r) => r.shared).map((r) => r.binding));
+          const readers = new Set(active.filter((r) => r.readFrom).map((r) => r.binding));
           for (const d of decisions) {
             if (d.quota !== undefined && shared.has(d.binding)) {
               throw new RootstockError("E_REQUEST_INVALID", `${d.binding} is a shared resource: its quota is the resource's own (PUT /v1/shared/{type}/{name})`, { binding: d.binding });
+            }
+            if (d.quota !== undefined && readers.has(d.binding)) {
+              throw new RootstockError("E_REQUEST_INVALID", `${d.binding} reads another app's database, whose quota is that app's`, { binding: d.binding });
             }
           }
           unwrap(await stub.setDecisions({ tenantId, appId }, decisions));
@@ -380,9 +425,21 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
   async function resourceStates(tenantId: string, appId: string): Promise<ResourceState[]> {
     const state = unwrap(await appState(env, tenantId, appId).snapshot());
     const listed = state.active?.resources ?? [];
-    const granted = listed.some((r) => r.shared) ? await permissions(env, deps, tenantId, appId) : [];
+    const granted = listed.some((r) => r.shared || r.readFrom) ? await permissions(env, deps, tenantId, appId) : [];
     const states: ResourceState[] = await Promise.all(listed.map(async (r) => {
       const decision = decisionFor(state, r.binding);
+      if (r.readFrom) {
+        const ok = (decision?.granted ?? true) && readFromGranted(granted, r.readFrom.appId, r.readFrom.binding);
+        return {
+          binding: r.binding,
+          type: r.type,
+          readFrom: readFromResource(r.readFrom.appId, r.readFrom.binding),
+          access: "r",
+          granted: ok,
+          ...(decision?.reason !== undefined ? { reason: decision.reason } : {}),
+          decided: decision !== undefined,
+        };
+      }
       const sharedOk = r.shared ? sharedAccess(granted, r.type as "kv" | "blob", r.shared, r.access ?? "r") : undefined;
       const ok = (decision?.granted ?? true) && (!r.shared || sharedOk !== undefined);
       const quota = r.shared ? (await sharedQuota(env, tenantId, r.type as "kv" | "blob", r.shared)).quota : r.type !== "queue" ? quotaFor(state, r.binding) : undefined;
@@ -390,6 +447,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         binding: r.binding,
         type: r.type,
         ...(r.shared ? { shared: `infra:${r.type}:${r.shared}`, access: decision?.access === "r" ? "r" : (sharedOk ?? r.access) } : {}),
+        ...(r.exports ? { exports: r.exports } : {}),
         granted: ok,
         ...(quota !== undefined ? { quota } : {}),
         ...(decision?.reason !== undefined ? { reason: decision.reason } : {}),
@@ -418,7 +476,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
     const out: AppUsage = { appId, resources: {} };
     await Promise.all(
       (state.active?.resources ?? [])
-        .filter((r) => !r.shared)
+        .filter((r) => !r.shared && !r.readFrom)
         .map(async (r) => {
           const quota = quotaFor(state, r.binding);
           if (r.type === "sql") {

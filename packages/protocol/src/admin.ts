@@ -340,6 +340,10 @@ export interface ResourceState {
   type: "sql" | "kv" | "blob" | "queue";
   /** For shared resources: the name in grants ("infra:<type>:<name>"). */
   shared?: string;
+  /** For a SQL binding that reads another app's database: the name in grants ("infra:sql:<app>/<binding>"). */
+  readFrom?: string;
+  /** For a SQL binding other apps may read: the tables and views the manifest lists. */
+  exports?: string[];
   granted: boolean;
   /** Bytes. Absent for queues. */
   quota?: number;
@@ -514,6 +518,8 @@ export interface AppDescription {
   api?: ApiDescription;
   /** The manifest's provenance: where the active package's source is (GET /packages/active/source when it ships it). */
   provenance?: Provenance;
+  /** SQL bindings other apps may read (readFrom), with the tables and views each lists as its contract. */
+  exports?: Record<string, string[]>;
 }
 
 /** What a log entry is about: a request to the app, a platform event, or a line the app logged. */

@@ -20,7 +20,7 @@ function requests(over: Partial<AuthRequests> = {}): AuthRequests {
     version: "0.2.0",
     manifestHash: "h",
     requested: {
-      app: [{ resource: "infra:kv:com.example.cache", access: ["r"] }],
+      app: [{ resource: "infra:kv:com.example.cache", access: ["r"] }, { resource: "infra:sql:com.example.orders/DB", access: ["r"] }],
       delegate: [{ resource: "app:com.example.notes", access: ["notes.read", "notes.write"] }, { resource: "app:com.example.contacts", access: ["contacts.read"] }],
       offline: true,
       egress: ["https://api.example.com"],
@@ -47,6 +47,7 @@ describe("describeInstall", () => {
     expect(by("Shared files com.example.photos: read")?.granted).toBe(true);
     expect(by("Content Security Policy connect-src https://api.example.com")?.granted).toBe(false);
     expect(by("Shared kv com.example.cache: read")).toMatchObject({ source: "rootstock", kind: "app", granted: true });
+    expect(by("Read the SQL database DB of com.example.orders")).toMatchObject({ source: "rootstock", kind: "app", granted: true });
     expect(by("Act for the user on its own backend: notes.read, notes.write")?.granted).toBe(true);
     expect(by("Act for the user on the backend of com.example.contacts: contacts.read")).toMatchObject({ granted: false, detail: "contacts.read: Read your contacts" });
     expect(by("Act for the user while the user is away (offline consents)")?.granted).toBe(true);

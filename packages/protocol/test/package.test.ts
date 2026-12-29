@@ -80,6 +80,38 @@ describe("manifest validation", () => {
     expect(paths({ ...good, main: "source/worker.js", resources: { DB: { type: "sql", migrations: "source/migrations/" } } })).toEqual(["/main", "/resources/DB/migrations"]);
   });
 
+  it("checks reading another app's SQL database", () => {
+    const reader = {
+      ...good,
+      resources: { DB: { type: "sql", exports: ["api_orders"] }, ORDERS: { type: "sql", readFrom: { app: "com.acme.erp.orders", binding: "DB" }, reason: "show orders" } },
+      auth: { requests: { app: ["infra:sql:com.acme.erp.orders/DB#r"] } },
+    };
+    expect(validateManifest(reader).issues).toEqual([]);
+    const issues = (m: unknown) => validateManifest(m).issues.map((i) => i.path + " " + i.severity).sort();
+    expect(issues({ ...reader, auth: {} })).toEqual(["/resources/ORDERS/readFrom warning"]);
+    expect(
+      issues({
+        ...reader,
+        resources: {
+          A: { type: "sql", readFrom: { app: good.id, binding: "DB" } },
+          B: { type: "sql", readFrom: { app: "Bad", binding: "db" } },
+          C: { type: "sql", readFrom: { app: "com.acme.x", binding: "DB" }, migrations: "m/" },
+          D: { type: "sql", exports: [] },
+          E: { type: "sql", migrations: "e/", exports: ["1x"] },
+        },
+      }),
+    ).toEqual([
+      "/resources/A/readFrom/app error",
+      "/resources/B/readFrom/app error",
+      "/resources/B/readFrom/binding error",
+      "/resources/C/migrations error",
+      "/resources/C/readFrom warning",
+      "/resources/D/exports error",
+      "/resources/E/exports/0 error",
+    ]);
+    expect(validateManifest({ ...good, auth: { requests: { app: ["infra:sql:com.acme.x/DB#rw"] } } }).ok).toBe(false);
+  });
+
   it("requires the core fields", () => {
     const r = validateManifest({});
     expect(r.issues.map((i) => i.path).sort()).toEqual(["/compatibilityDate", "/id", "/rootstock", "/version"]);

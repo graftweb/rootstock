@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { RootstockError, batchExpectations, checkBudget, checkExpectation, sqlBudget, type SqlBudget, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
+import { RootstockError, batchExpectations, checkBudget, checkExpectation, readerBudget, sqlBudget, type SqlBudget, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { bookmark, restore } from "./pitr.js";
 import { capture, type Result } from "./result.js";
@@ -51,6 +51,15 @@ interface Counters {
   queries: number;
 }
 
+/** What a statement of a reader through readFrom may start with. */
+const READ_ONLY_KEYWORDS = new Set(["SELECT", "WITH", "VALUES", "EXPLAIN", "PRAGMA"]);
+
+function checkReadable(statement: Statement): void {
+  if (!READ_ONLY_KEYWORDS.has(statement.keyword) || (statement.keyword === "PRAGMA" && statement.writes)) {
+    throw new RootstockError("E_FORBIDDEN", "the database is read-only for this app: " + statement.keyword + " is not allowed", { keyword: statement.keyword });
+  }
+}
+
 const MIGRATIONS_KEY = "rootstock:migrations";
 const USAGE_KEY = "rootstock:usage";
 
@@ -63,6 +72,8 @@ export class SqlObject extends DurableObject<PlatformEnv> {
   private readonly sql: SqlStorage;
   private pending: Counters = { read: 0, written: 0, queries: 0 };
   private flushedAt = Date.now();
+  /** Rows written since the object started, for the read-only check. */
+  private written = 0;
 
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
@@ -81,24 +92,38 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     return this.records.get<AppliedMigration[]>(MIGRATIONS_KEY) ?? [];
   }
 
-  query(query: SqlQuery, quota: number | null): Promise<Result<unknown>> {
+  /**
+   * readOnly: another app reading through readFrom. Any write fails with E_FORBIDDEN and is rolled back, and every
+   * statement has a budget (readerBudget).
+   */
+  query(query: SqlQuery, quota: number | null, readOnly = false): Promise<Result<unknown>> {
     return capture(() => {
       const statement = checkSingle(query.sql);
-      const budget = sqlBudget(query.budget);
-      const result = this.atomic([statement], quota, budget, () => this.run(query.sql, query.params ?? [], statement, budget));
+      const given = sqlBudget(query.budget);
+      const budget = readOnly ? readerBudget(given) : given;
+      const run = () => this.run(query.sql, query.params ?? [], statement, budget);
+      const result = readOnly ? this.readOnly([statement], run) : this.atomic([statement], quota, budget, run);
       return shape(query, result);
     });
   }
 
-  batch(queries: { sql: string; params?: SqlValue[] }[], quota: number | null, expect?: unknown, budget?: unknown): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
+  batch(
+    queries: { sql: string; params?: SqlValue[] }[],
+    quota: number | null,
+    expect?: unknown,
+    budget?: unknown,
+    readOnly = false,
+  ): Promise<Result<SqlResult<Record<string, SqlValue>>[]>> {
     return capture(() => {
       const statements = queries.map((q) => checkSingle(q.sql));
+      if (readOnly) statements.forEach(checkReadable);
       const expectations = batchExpectations(expect, queries.length);
-      const limit = sqlBudget(budget);
+      const limit = readOnly ? readerBudget(sqlBudget(budget)) : sqlBudget(budget);
       let index = 0;
       try {
         return this.ctx.storage.transactionSync(() => {
           const before = this.sql.databaseSize;
+          const written = this.written;
           const results = queries.map((q, i) => {
             index = i;
             const { results, meta } = this.run(q.sql, q.params ?? [], statements[i]!, limit);
@@ -107,6 +132,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
             return { results, meta, success: true };
           });
           index = -1;
+          if (readOnly) this.checkNoWrites(written);
           this.checkGrowth(before, quota);
           return results;
         });
@@ -119,13 +145,15 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     });
   }
 
-  exec(text: string, quota: number | null): Promise<Result<{ count: number; durationMs: number }>> {
+  /** Not for a reader through readFrom: SQLite reports the rows written by a script's last statement only. */
+  exec(text: string, quota: number | null, readOnly = false): Promise<Result<{ count: number; durationMs: number }>> {
     return capture(() => {
+      if (readOnly) throw new RootstockError("E_FORBIDDEN", "exec() is not available on a read-only database; use prepare() or batch()");
       const statements = checkSql(text);
       const started = Date.now();
       const sql = executable(text);
       if (sql) {
-        this.atomic(statements, quota, undefined, () => {
+        const run = () => {
           try {
             const cursor = this.sql.exec(sql);
             cursor.toArray();
@@ -133,7 +161,8 @@ export class SqlObject extends DurableObject<PlatformEnv> {
           } catch (error) {
             throw sqlError(error);
           }
-        });
+        };
+        this.atomic(statements, quota, undefined, run);
       }
       return { count: statements.length, durationMs: Date.now() - started };
     });
@@ -277,6 +306,29 @@ export class SqlObject extends DurableObject<PlatformEnv> {
     });
   }
 
+  /**
+   * For a reader through readFrom: statements that start as writes are refused before they run;
+   * the rest (a SELECT, or a WITH that may end in a write) run in a transaction that is rolled
+   * back when SQLite reports a row written.
+   */
+  private readOnly<T>(statements: Statement[], fn: () => T): T {
+    statements.forEach(checkReadable);
+    return this.ctx.storage.transactionSync(() => {
+      const written = this.written;
+      const result = fn();
+      this.checkNoWrites(written);
+      return result;
+    });
+  }
+
+  private checkNoWrites(before: number): void {
+    if (this.written <= before) return;
+    // Rolled back, so not the owner's usage.
+    this.pending.written = Math.max(0, this.pending.written - (this.written - before));
+    this.written = before;
+    throw new RootstockError("E_FORBIDDEN", "the database is read-only for this app; the write was rolled back");
+  }
+
   private checkGrowth(before: number, quota: number | null): void {
     const after = this.sql.databaseSize;
     if (quota !== null && after > quota && after > before) {
@@ -319,6 +371,7 @@ export class SqlObject extends DurableObject<PlatformEnv> {
 
   /** Counters are kept in memory and written at most every few seconds, so reads stay reads. */
   private count(read: number, written: number): void {
+    this.written += written;
     this.pending.read += read;
     this.pending.written += written;
     this.pending.queries += 1;

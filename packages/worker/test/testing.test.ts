@@ -133,6 +133,18 @@ describe("createTestEnv", () => {
     for (const m of ["fts4(body)", "fts3(body)", "geopoly(a)"]) await expect(db.exec("CREATE VIRTUAL TABLE other USING " + m)).rejects.toMatchObject({ code: "E_SQL" });
   });
 
+  it("builds a readFrom binding from the given SQL, and keeps it read-only", async () => {
+    const reader: RootstockManifest = { ...manifest, secrets: [], resources: { ORDERS: { type: "sql", readFrom: { app: "com.test.orders", binding: "DB" } } } };
+    const r = await createTestEnv<{ ORDERS: SqlDatabase }>({ manifest: reader, migrations: { ORDERS: ["CREATE TABLE api_orders (id INTEGER PRIMARY KEY)", "INSERT INTO api_orders VALUES (1)"] } });
+    t = r as unknown as TestEnv<Env>;
+    const db = r.env.ORDERS;
+    expect(await db.prepare("SELECT id FROM api_orders").raw()).toEqual([[1]]);
+    await expect(db.prepare("INSERT INTO api_orders VALUES (2)").run()).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    await expect(db.batch([db.prepare("SELECT 1"), db.prepare("DELETE FROM api_orders")])).rejects.toMatchObject({ code: "E_FORBIDDEN", detail: { index: 1 } });
+    await expect(db.exec("CREATE TABLE x (y)")).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(await db.prepare("SELECT count(*) AS n FROM api_orders").first("n")).toBe(1);
+  });
+
   it("keeps KV and blobs in memory with their options", async () => {
     let now = 1_000_000;
     t = await createTestEnv<Env>({ manifest, migrations: {}, secrets: { API_KEY: "k" }, now: () => now });

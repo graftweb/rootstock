@@ -66,6 +66,17 @@ export function sqlBudget(budget: unknown): SqlBudget | undefined {
   return { rowsRead: b.rowsRead as number };
 }
 
+/**
+ * The most rows a statement on a readFrom binding reads: it runs on the owner's database, which it must not hold up.
+ * A reader's own smaller budget applies.
+ */
+export const READ_FROM_ROWS_READ = 1_000_000;
+
+/** The budget a statement on a readFrom binding runs with: the reader's, never more than READ_FROM_ROWS_READ. */
+export function readerBudget(budget: SqlBudget | undefined): SqlBudget {
+  return { rowsRead: Math.min(budget?.rowsRead ?? READ_FROM_ROWS_READ, READ_FROM_ROWS_READ) };
+}
+
 /** Throws E_SQL_BUDGET_EXCEEDED when a statement has read more rows than its budget. */
 export function checkBudget(budget: SqlBudget | undefined, rowsRead: number): void {
   if (budget === undefined || rowsRead <= budget.rowsRead) return;

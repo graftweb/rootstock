@@ -31,6 +31,7 @@ abstract class Binding extends WorkerEntrypoint<PlatformEnv, BindingProps> {
     const p = this.props;
     // This isolate may not have read the tenant's pointer: the props carry its location.
     if (p.location !== undefined && !knowsLocation(p.tenantId)) rememberLocation(p.tenantId, p.location);
+    if (p.readFrom) return resourceObjectName(p.tenantId, p.readFrom.appId, "sql", p.readFrom.binding);
     return p.shared ? sharedObjectName(p.tenantId, p.type as "kv" | "blob", p.shared.name) : resourceObjectName(p.tenantId, p.appId, p.type, p.binding);
   }
 
@@ -50,19 +51,19 @@ export class SqlBinding extends Binding {
   async query(query: SqlQuery): Promise<Result<unknown>> {
     const allow = await capture(() => this.allow());
     if (!allow.ok) return allow;
-    return this.object().query(query, allow.value.quota);
+    return this.object().query(query, allow.value.quota, !allow.value.write);
   }
 
   async batch(queries: { sql: string; params?: SqlValue[] }[], expect?: unknown, budget?: unknown): Promise<Result<unknown>> {
     const allow = await capture(() => this.allow());
     if (!allow.ok) return allow;
-    return this.object().batch(queries, allow.value.quota, expect, budget);
+    return this.object().batch(queries, allow.value.quota, expect, budget, !allow.value.write);
   }
 
   async exec(sql: string): Promise<Result<unknown>> {
     const allow = await capture(() => this.allow());
     if (!allow.ok) return allow;
-    return this.object().exec(sql, allow.value.quota);
+    return this.object().exec(sql, allow.value.quota, !allow.value.write);
   }
 }
 

@@ -154,13 +154,19 @@ describe("types", () => {
   it("declares resources, secrets and vars", () => {
     const text = generateTypes({
       ...JSON.parse(manifest()),
-      resources: { DB: { type: "sql" }, CFG: { type: "kv", shared: "acme/cfg", access: "r" }, JOBS: { type: "queue" } },
+      resources: {
+        DB: { type: "sql" },
+        CFG: { type: "kv", shared: "acme/cfg", access: "r" },
+        JOBS: { type: "queue" },
+        ORDERS: { type: "sql", readFrom: { app: "com.acme.orders", binding: "DB" } },
+      },
       secrets: [{ name: "MAIL_KEY", required: true, reason: "a */ b" }, { name: "OPTIONAL" }],
       vars: { MODE: "prod" },
     });
     expect(text).toContain('import type { KvStore, Queue, SqlDatabase } from "@graftweb/rootstock";');
     expect(text).toContain("  DB: SqlDatabase;\n");
     expect(text).toContain('  /** shared kv "acme/cfg" (r) */\n  CFG: KvStore;');
+    expect(text).toContain("  /** sql, read-only: DB of com.acme.orders */\n  ORDERS: SqlDatabase;");
     expect(text).toContain("  /** Required secret: a *\\/ b */\n  MAIL_KEY: string;");
     expect(text).toContain("  OPTIONAL?: string;");
     expect(text).toContain("  MODE: string;");

@@ -14,6 +14,7 @@ import {
   MIGRATION_PATTERN,
   RootstockError,
   parseAppAuditEntry,
+  readerBudget,
   sqlBudget,
   validateManifest,
   type AppAuditEntry,
@@ -56,6 +57,10 @@ export interface TestEnvOptions {
   dir?: string;
   /** Or the manifest itself; with migrations by SQL binding, in order. */
   manifest?: RootstockManifest;
+  /**
+   * SQL to run by SQL binding, in order: by default the binding's migrations. For a readFrom binding, the SQL that
+   * builds the other app's database (its migrations, then rows); the binding is read-only after it.
+   */
   migrations?: Record<string, string[]>;
   /** Secret values; a required secret that is missing fails like E_SECRET_MISSING. */
   secrets?: Record<string, string>;
@@ -165,7 +170,11 @@ function guard(sql: string, single: boolean): void {
   if (single && list.length !== 1) throw new RootstockError("E_SQL", list.length === 0 ? "no SQL statement" : "prepare() takes one statement; use batch() for several", { statements: list.length });
 }
 
-function sqlError(e: unknown): RootstockError {
+function readOnlyError(): RootstockError {
+  return new RootstockError("E_FORBIDDEN", "the database is read-only for this app; the write was rolled back");
+}
+
+function toSqlError(e: unknown): RootstockError {
   if (e instanceof RootstockError) return e;
   const message = e instanceof Error ? e.message : String(e);
   return new RootstockError("E_SQL", message, { cause: message });
@@ -193,7 +202,8 @@ function row(r: Record<string, unknown>): Record<string, SqlValue> {
  * A budget counts the rows a statement returns: node:sqlite does not say how many it read. So in
  * tests a budget stops a query that returns too many rows, not one that reads many to return few.
  */
-function sqlDatabase(db: NodeDatabase, budget?: SqlBudget): SqlDatabase {
+function sqlDatabase(db: NodeDatabase, budget?: SqlBudget, readOnly = false): SqlDatabase {
+  const sqlError = (e: unknown) => (readOnly && /readonly|read-only/i.test(e instanceof Error ? e.message : "") ? readOnlyError() : toSqlError(e));
   const counters = db.prepare("SELECT total_changes() AS changes, last_insert_rowid() AS rowid");
   const execute = (sql: string, values: SqlValue[]) => {
     guard(sql, true);
@@ -275,6 +285,7 @@ function sqlDatabase(db: NodeDatabase, budget?: SqlBudget): SqlDatabase {
       }
     },
     async exec(sql) {
+      if (readOnly) throw new RootstockError("E_FORBIDDEN", "exec() is not available on a read-only database; use prepare() or batch()");
       guard(sql, false);
       const started = Date.now();
       try {
@@ -284,7 +295,7 @@ function sqlDatabase(db: NodeDatabase, budget?: SqlBudget): SqlDatabase {
       }
       return { count: statements(sql).length, durationMs: Date.now() - started };
     },
-    withBudget: (b) => sqlDatabase(db, sqlBudget(b)),
+    withBudget: (b) => sqlDatabase(db, readOnly ? readerBudget(sqlBudget(b)) : sqlBudget(b), readOnly),
   };
 }
 
@@ -440,7 +451,7 @@ function testQueue(now: () => number): TestQueue {
 async function migrationsOf(dir: string, manifest: RootstockManifest): Promise<Record<string, string[]>> {
   const out: Record<string, string[]> = {};
   for (const [binding, r] of Object.entries(manifest.resources ?? {})) {
-    if (r.type !== "sql") continue;
+    if (r.type !== "sql" || r.readFrom) continue;
     const path = join(dir, r.migrations ?? "migrations");
     const files = await readdir(path).catch(() => [] as string[]);
     const names = files.filter((f) => MIGRATION_PATTERN.test(f)).sort();
@@ -480,7 +491,9 @@ export async function createTestEnv<Env = Record<string, unknown>>(options: Test
       const db = openDatabase();
       databases.push(db);
       for (const sql of migrations[binding] ?? []) db.exec(sql);
-      env[binding] = sqlDatabase(db);
+      // As on the platform, a reader of another app's database cannot write to it.
+      if (r.readFrom) db.exec("PRAGMA query_only = ON");
+      env[binding] = r.readFrom ? sqlDatabase(db, readerBudget(undefined), true) : sqlDatabase(db);
     } else if (r.type === "kv") env[binding] = kvStore(now);
     else if (r.type === "blob") env[binding] = blobStore(now);
     else env[binding] = queues[binding] = testQueue(now);
