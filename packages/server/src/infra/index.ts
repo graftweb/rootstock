@@ -13,6 +13,7 @@ import { createAuth } from "../auth/index.js";
 import { safeDecode } from "../http.js";
 import type { PlatformEnv } from "../env.js";
 import type { Infra, InfraDeps, RestorePoint } from "../internal.js";
+import { locationOf } from "../objects.js";
 import { logObject } from "../observe/index.js";
 import type { ActiveConfig } from "./appstate.js";
 import { queueSettings } from "./queue.js";
@@ -146,6 +147,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
       const out: Record<string, unknown> = {};
       const kinds: Record<string, ResourceType> = {};
       const decisions: Record<string, { granted: boolean; reason?: string }> = {};
+      const location = locationOf(tenantId);
       for (const r of list) {
         const decision = decisionFor(state, r.binding);
         let ok = decision?.granted ?? true;
@@ -158,7 +160,7 @@ export function createInfra(env: PlatformEnv, deps: InfraDeps = {}): Infra {
         if (!ok) continue;
         const factory = ctx.exports[ENTRYPOINTS[r.type]] as ((options: { props: BindingProps }) => unknown) | undefined;
         if (typeof factory !== "function") throw new RootstockError("E_INTERNAL", `the platform worker does not export ${ENTRYPOINTS[r.type]}`);
-        out[r.binding] = factory({ props: { tenantId, appId, binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared } : {}) } });
+        out[r.binding] = factory({ props: { tenantId, appId, binding: r.binding, type: r.type, ...(r.shared ? { shared: r.shared } : {}), ...(location !== undefined ? { location } : {}) } });
         kinds[r.binding] = r.type;
       }
       const sealed = new Map(unwrap(await stub.secretsSealed()).map((s) => [s.name, s.sealed]));

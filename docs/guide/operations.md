@@ -79,6 +79,27 @@ after five failed starts in a row of one process, so the service manager covers 
 - **Certificates**: the gateway's name, and `*.<app origins domain>` (a DNS challenge) if you use app origins. Renew
   them automatically and watch their expiry.
 
+## Where a tenant's data lives (Cloudflare)
+
+Each of a tenant's apps keeps its database, KV and blob metadata, queues and logs in Durable Objects, and every call
+from an app goes to them ([round trips](getting-started-app.md#4-bindings)). Cloudflare creates an object near the
+request that first used it and never moves it. Without a hint, that is near whoever registered the tenant or ran its
+first deployment, which may be far from the people who use the apps. Give a tenant whose users are in one region a
+location hint when you register it:
+
+```ts
+await operator.putTenant("acme", { issuer, jwks, hostUrl, location: { hint: "weur" } });
+```
+
+The hint is one of Cloudflare's: `wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, `oc`, `afr`, `me`. Only the operator sets it.
+
+- It applies to the objects created from then on: the tenant's registry and auth state when it is registered, an
+  app's objects at its first deployment or first use. Objects that exist already stay where they are, so set the hint
+  when you register the tenant. Changing it later moves nothing.
+- A registration is replaced as a whole: a `PUT` without `location` clears the hint for objects created after it.
+- It is a hint, not a guarantee of where data is stored (no jurisdiction).
+- Self-hosted, there is one place, and the hint is ignored.
+
 ## Keys and secrets
 
 | Setting | Self-hosted | Cloudflare |

@@ -1,6 +1,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { RootstockError, type BlobConditional, type BlobMeta, type SqlValue } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
+import { knowsLocation, rememberLocation } from "../objects.js";
 import { createObserve } from "../observe/index.js";
 import type { OutgoingMessage } from "./queue.js";
 import { contentStore, MAX_BLOB_BYTES, tooLarge } from "./content.js";
@@ -28,6 +29,8 @@ abstract class Binding extends WorkerEntrypoint<PlatformEnv, BindingProps> {
 
   protected objectName(): string {
     const p = this.props;
+    // This isolate may not have read the tenant's pointer: the props carry its location.
+    if (p.location !== undefined && !knowsLocation(p.tenantId)) rememberLocation(p.tenantId, p.location);
     return p.shared ? sharedObjectName(p.tenantId, p.type as "kv" | "blob", p.shared.name) : resourceObjectName(p.tenantId, p.appId, p.type, p.binding);
   }
 

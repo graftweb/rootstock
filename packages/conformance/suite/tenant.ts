@@ -7,7 +7,7 @@ import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promis
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appOrigin, appUrl, packageDigest, type CanaryOptions, type Deployment, type DeployRequest, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import { appOrigin, appUrl, packageDigest, type CanaryOptions, type Deployment, type DeployRequest, type ErrorBody, type Permission, type ResourceDecision, type TenantLocation } from "@graftweb/rootstock-protocol";
 import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
 import { build } from "../../cli/src/build.js";
 import { writeZip } from "../../cli/src/zip.js";
@@ -55,14 +55,14 @@ export interface DeployFixtureOptions {
 
 const fixtureDir = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
 
-export async function createTenant(target: Target): Promise<Tenant> {
+export async function createTenant(target: Target, options: { location?: TenantLocation } = {}): Promise<Tenant> {
   const tenantId = "conf-" + randomBytes(4).toString("hex");
   const issuer = `https://conformance.invalid/${tenantId}`;
   const { key, publicJwk } = await generateSigningKey("EdDSA");
   const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
   // For a cleanup step that runs even when this process does not get to dispose().
   if (process.env.CONFORMANCE_TENANT_LOG) await appendFile(process.env.CONFORMANCE_TENANT_LOG, tenantId + "\n");
-  await operator.putTenant(tenantId, { issuer, jwks: { keys: [publicJwk] }, policy: { allowAnonymousClients: true } });
+  await operator.putTenant(tenantId, { issuer, jwks: { keys: [publicJwk] }, policy: { allowAnonymousClients: true }, ...(options.location ? { location: options.location } : {}) });
   const admin = createAdminClient({ url: target.url, tenantId, key });
   const tokens = createTokenClient({ url: target.url, issuer, key });
 

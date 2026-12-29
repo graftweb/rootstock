@@ -1,8 +1,9 @@
 /*
  * The HTTP part of auth: token exchange, JWKS, the operator API and auth's part of the admin API.
  */
-import { RootstockError, isAppId, jwkAlg, DIGEST_PATTERN, MAX_HOST_API_BYTES, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
-import type { ApiDescription, AppGrant, AppGrantInput, HostScopes, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import { RootstockError, isAppId, jwkAlg, DIGEST_PATTERN, LOCATION_HINTS, MAX_HOST_API_BYTES, TENANT_ID_PATTERN, DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
+import type { ApiDescription, AppGrant, AppGrantInput, HostScopes, LocationHint, Permission, ScopeDeclaration, ScopePrincipal, TenantAuthPolicy, TenantLocation, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import { rememberLocation } from "../objects.js";
 import type { AuthImpl } from "./auth.js";
 import { MAX_NAMED_CEILINGS, MAX_SCOPE_BYTES, requestIdOf } from "./auth.js";
 import { CEILING_NAME, SCOPE_NAME, authRequests, parseNamedCeiling } from "./scopes.js";
@@ -90,12 +91,20 @@ export function parseRegistration(v: unknown): TenantRegistration {
   }
   if ((jwks === undefined) === (jwksUri === undefined)) throw invalid("give exactly one of jwks and jwksUri");
   const policy = parsePolicy(v.policy);
+  let location: TenantLocation | undefined;
+  if (v.location !== undefined) {
+    const l = v.location;
+    if (!isObject(l) || Object.keys(l).some((k) => k !== "hint")) throw invalid("location must be { hint? }");
+    if (l.hint !== undefined && !(LOCATION_HINTS as readonly unknown[]).includes(l.hint)) throw invalid("location.hint must be one of " + LOCATION_HINTS.join(", "));
+    location = l.hint !== undefined ? { hint: l.hint as LocationHint } : {};
+  }
   return {
     issuer,
     ...(jwks ? { jwks } : {}),
     ...(jwksUri ? { jwksUri } : {}),
     ...(hostUrl ? { hostUrl } : {}),
     ...(Object.keys(policy).length > 0 ? { policy } : {}),
+    ...(location ? { location } : {}),
   };
 }
 
@@ -254,18 +263,21 @@ function tenantRoute(method: string, tenantId: string): Handler {
   return async (auth, request) => {
     auth.operator(request);
     if (!TENANT_ID_PATTERN.test(tenantId)) throw invalid(`${tenantId} is not a tenant id`);
+    if (method === "PUT") {
+      const reg = parseRegistration(await jsonBody(request));
+      // Known before the tenant's objects are first used, so that they are created where it says.
+      rememberLocation(tenantId, reg.location?.hint);
+      if (!(await auth.backend.platform().claimIssuer(reg.issuer, tenantId))) throw new RootstockError("E_CONFLICT", "another tenant registered this issuer");
+      const { tenant, previousIssuer } = await auth.backend.tenant(tenantId).putTenant(tenantId, reg, auth.now());
+      if (previousIssuer !== undefined && previousIssuer !== reg.issuer) await auth.backend.platform().releaseIssuer(previousIssuer, tenantId);
+      await auth.tenantPlaced(tenantId, reg.location);
+      return json(tenant);
+    }
     const state = auth.backend.tenant(tenantId);
     if (method === "GET") {
       const t = await state.getTenant();
       if (!t) throw new RootstockError("E_NOT_FOUND", `no tenant ${tenantId}`);
       return json(t);
-    }
-    if (method === "PUT") {
-      const reg = parseRegistration(await jsonBody(request));
-      if (!(await auth.backend.platform().claimIssuer(reg.issuer, tenantId))) throw new RootstockError("E_CONFLICT", "another tenant registered this issuer");
-      const { tenant, previousIssuer } = await state.putTenant(tenantId, reg, auth.now());
-      if (previousIssuer !== undefined && previousIssuer !== reg.issuer) await auth.backend.platform().releaseIssuer(previousIssuer, tenantId);
-      return json(tenant);
     }
     if (method === "DELETE") {
       const { issuer } = await state.deleteTenant();

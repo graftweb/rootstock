@@ -34,10 +34,44 @@ export function hasObjects(env: Pick<PlatformEnv, "ROOTSTOCK_OBJECTS"> & Partial
   return env[binding] !== undefined || remoteObjects(env)[binding] !== undefined;
 }
 
+/*
+ * Tenants' location hints, as this isolate last heard them (registration, the registry's pointers): an
+ * object is created where the first stub that reaches it says, so objectStub() passes the hint of the
+ * tenant the object belongs to. Cloudflare uses it only when it creates the object; workerd ignores it.
+ */
+const LOCATION_TTL_MS = 60_000;
+const locations = new Map<string, { hint?: string; at: number }>();
+
+export function rememberLocation(tenantId: string, hint: string | undefined): void {
+  locations.set(tenantId, { ...(hint !== undefined ? { hint } : {}), at: Date.now() });
+}
+
+/** The tenant's location hint as this isolate knows it. */
+export function locationOf(tenantId: string): string | undefined {
+  return locations.get(tenantId)?.hint;
+}
+
+/** Whether this isolate heard the tenant's location within the last minute. */
+export function knowsLocation(tenantId: string): boolean {
+  const l = locations.get(tenantId);
+  return l !== undefined && Date.now() - l.at < LOCATION_TTL_MS;
+}
+
+/** The tenant an object belongs to, from its name: the registry and auth state are named by the tenant, the others "<kind>:<tenant>:…". */
+function tenantOf(binding: DurableObjectBinding, name: string): string | undefined {
+  if (binding === "RATELIMIT") return undefined;
+  if (binding === "AUTH" || binding === "REGISTRY") return name;
+  return name.split(":")[1];
+}
+
 /** The stub of the object `name` of a namespace, wherever it lives. */
 export function objectStub<T extends Rpc.DurableObjectBranded | undefined>(env: PlatformEnv, binding: DurableObjectBinding, name: string): DurableObjectStub<T> {
   const ns = env[binding] as DurableObjectNamespace<T> | undefined;
-  if (ns) return ns.get(ns.idFromName(name));
+  if (ns) {
+    const tenantId = tenantOf(binding, name);
+    const hint = tenantId !== undefined ? locations.get(tenantId)?.hint : undefined;
+    return hint !== undefined ? ns.get(ns.idFromName(name), { locationHint: hint as DurableObjectLocationHint }) : ns.get(ns.idFromName(name));
+  }
   const service = remoteObjects(env)[binding];
   const target = service ? ((env as unknown as Record<string, ObjectCalls | undefined>)[service]) : undefined;
   if (!target) throw new RootstockError("E_INTERNAL", "this process has no " + binding + " objects");

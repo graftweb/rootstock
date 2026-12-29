@@ -679,6 +679,23 @@ describe("catalog", () => {
   }, 60_000);
 });
 
+describe("tenant location", () => {
+  it("keeps the operator's location hint, and the tenant's objects are created with it", async () => {
+    await expect(createTenant(target, { location: { hint: "mars" as never } })).rejects.toMatchObject({ code: "E_REQUEST_INVALID" });
+    const placed = await createTenant(target, { location: { hint: "weur" } });
+    try {
+      const operator = createOperatorClient({ url: target.url, operatorKey: target.operatorKey });
+      expect((await operator.getTenant(placed.tenantId)).location).toEqual({ hint: "weur" });
+      await placed.deploy("peer");
+      await placed.grantAll(PEER);
+      const r = await placed.call(PEER, "/kv/missing");
+      expect(await r.json()).toEqual({ ok: true, value: null });
+    } finally {
+      await placed.dispose();
+    }
+  }, 60_000);
+});
+
 describe("grants decided with a deployment", () => {
   const APP = "conformance.granted";
   const peerRead = { resource: "app:" + PEER, access: ["peer.read"] };

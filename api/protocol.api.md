@@ -651,6 +651,20 @@ export interface KvStore {
     }>;
 }
 
+export declare const LOCATION_HINTS: readonly [
+    "wnam",
+    "enam",
+    "sam",
+    "weur",
+    "eeur",
+    "apac",
+    "oc",
+    "afr",
+    "me"
+];
+
+export type LocationHint = (typeof LOCATION_HINTS)[number];
+
 export type LogEntry = RequestLogEntry | EventLogEntry | ConsoleLogEntry | AlertLogEntry;
 
 export type LogEntryType = "request" | "event" | "console" | "exception" | "alert";
@@ -1181,6 +1195,10 @@ export interface TenantAuthPolicy {
     offlineConsentMaxDays: number;
 }
 
+export interface TenantLocation {
+    hint?: LocationHint;
+}
+
 export interface TenantRegistration {
     issuer: string;
     jwks?: {
@@ -1189,6 +1207,7 @@ export interface TenantRegistration {
     jwksUri?: string;
     hostUrl?: string;
     policy?: Partial<TenantAuthPolicy>;
+    location?: TenantLocation;
 }
 
 export interface TokenExchangeRequest {

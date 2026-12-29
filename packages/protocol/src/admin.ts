@@ -117,6 +117,21 @@ export interface TenantRegistration {
   /** Base URL of the host backend's API, for env.RS.host(). */
   hostUrl?: string;
   policy?: Partial<TenantAuthPolicy>;
+  /** Where the platform creates the tenant's objects. */
+  location?: TenantLocation;
+}
+
+/** Cloudflare's location hints for Durable Objects (ignored on workerd). */
+export const LOCATION_HINTS = ["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"] as const;
+export type LocationHint = (typeof LOCATION_HINTS)[number];
+
+/**
+ * Where a tenant's Durable Objects are created: its registry and auth state, and its apps' databases,
+ * KV and blob metadata, queues, state and logs. A hint applies to objects created after it is set;
+ * an object stays where it was created.
+ */
+export interface TenantLocation {
+  hint?: LocationHint;
 }
 
 export interface Tenant extends TenantRegistration {

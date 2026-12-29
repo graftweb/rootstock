@@ -45,10 +45,11 @@ import {
   type RootstockManifest,
   type StrikeKind,
   type StrikeRequest,
+  type TenantLocation,
   type UserPurgeResult,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
-import { objectStub } from "../objects.js";
+import { knowsLocation, objectStub, rememberLocation } from "../objects.js";
 import { retryRead } from "../retry.js";
 import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.js";
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
@@ -117,6 +118,10 @@ export interface PlatformControl extends Control {
   appIds(tenantId: string): Promise<string[]>;
   /** The tenant was deleted: uninstall its apps and delete their data in the background. */
   deleteTenant(tenantId: string): Promise<void>;
+  /** The tenant was registered: its registry is created where the location says, and keeps it for the other isolates. */
+  placeTenant(tenantId: string, location: TenantLocation | undefined): Promise<void>;
+  /** Make sure this isolate knows the tenant's location before an admin request creates any of its objects. */
+  knowLocation(tenantId: string): Promise<void>;
 }
 
 /** When the data of an app uninstalled now is purged; null: kept until DELETE /data. */
@@ -156,7 +161,19 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     if (!fresh && hit && Date.now() - hit.at < POINTER_TTL_MS) return hit.value;
     const value = (await retryRead(() => registry(tenantId).active(appId, breaker()))) as PointerEntry["value"];
     pointers.set(key, { at: Date.now(), value });
+    if (value) rememberLocation(tenantId, value.location);
     return value;
+  }
+
+  async function placeTenant(tenantId: string, location: TenantLocation | undefined): Promise<void> {
+    rememberLocation(tenantId, location?.hint);
+    await registry(tenantId).setLocation(location?.hint ?? null);
+  }
+
+  async function knowLocation(tenantId: string): Promise<void> {
+    if (knowsLocation(tenantId)) return;
+    const hint = (await retryRead(() => registry(tenantId).location())) as string | null;
+    rememberLocation(tenantId, hint ?? undefined);
   }
 
   async function content(tenantId: string, digest: string, manifest: RootstockManifest) {
@@ -1017,7 +1034,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return { input: deps.grants.parse(rest), ifMatch: ifMatch as number | undefined };
   }
 
-  return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant, packageManifest };
+  return { active, strike, probe, probeDone, canaryOutcome, handle, handleOperator, exists, appIds, deleteTenant, placeTenant, knowLocation, packageManifest };
 }
 
 /** DeploymentGroupRequest.items: 1 to MAX_GROUP_APPS apps, each once, each with a digest. */

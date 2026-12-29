@@ -15,7 +15,7 @@ import {
   TENANT_ID_PATTERN,
   TOKEN_EXCHANGE_GRANT,
 } from "@graftweb/rootstock-protocol";
-import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant } from "@graftweb/rootstock-protocol";
+import type { AccessTokenClaims, AppGrant, DecodedJwt, Permission, Principal, RootstockManifest, ScopePrincipal, Tenant, TenantLocation } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
 import { objectStub } from "../objects.js";
 import type { AdminIdentity, Auth, AuthDeps, DeployGrants, InfraGrant, Target } from "../internal.js";
@@ -213,6 +213,7 @@ export class AuthImpl implements Auth {
   readonly packageManifestOf: (tenantId: string, appId: string, digest: string) => Promise<RootstockManifest | undefined>;
   readonly grants: DeployGrants;
   readonly tenantDeleted: (tenantId: string) => Promise<void>;
+  readonly tenantPlaced: (tenantId: string, location: TenantLocation | undefined) => Promise<void>;
 
   constructor(
     readonly env: PlatformEnv,
@@ -224,6 +225,7 @@ export class AuthImpl implements Auth {
     this.packageManifestOf = options.packageManifest ?? (async () => undefined);
     const window = options.cacheMs ?? cacheWindow(env.ROOTSTOCK_AUTH_CACHE_MS);
     this.tenantDeleted = options.tenantDeleted ?? (async () => {});
+    this.tenantPlaced = options.tenantPlaced ?? (async () => {});
     if (options.backend || options.now || options.fetch || options.cacheMs !== undefined) {
       this.keys = new KeyRing(() => this.backend.platform(), env.ROOTSTOCK_KEK, this.now);
       this.tenantKeys = new TenantKeys(options.fetch ?? fetch, this.now);
