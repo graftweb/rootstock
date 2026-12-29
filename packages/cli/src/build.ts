@@ -4,8 +4,11 @@
  *   <dir>/rootstock.json
  *   <dir>/server/index.ts       the worker entry (or --entry); bundled with esbuild into the manifest's main
  *   <dir>/migrations/*.sql      for each sql resource, its migrations directory
+ *
+ * With source, the package also carries what it was built from under source/, and its manifest names it in provenance.
  */
 import { existsSync } from "node:fs";
+import { createRequire } from "node:module";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import {
@@ -14,12 +17,23 @@ import {
   MANIFEST_FILE,
   MIGRATION_PATTERN,
   PACKAGE_EXTENSION,
+  SOURCE_DIR,
   packageDigest,
+  sourceDigest,
   validateManifest,
   type RootstockManifest,
 } from "@graftweb/rootstock-protocol";
 import { CliError, type Issue } from "./report.js";
 import { writeZip, type Files } from "./zip.js";
+
+/** Files of the source directory that go under source/ with source, when they exist. */
+const SOURCE_FILES = [MANIFEST_FILE, "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "tsconfig.json"];
+
+/** provenance.builder of a package built with source. */
+function builderName(): string {
+  const { name, version } = createRequire(import.meta.url)("../package.json") as { name: string; version: string };
+  return name + "@" + version;
+}
 
 /** Where the entry is looked for when --entry is not given, in order. */
 export const ENTRY_CANDIDATES = ["server/index.ts", "server/index.js", "server/index.mjs", "src/worker.ts", "src/worker.js"];
@@ -35,6 +49,13 @@ export interface BuildOptions {
   minify?: boolean;
   /** Append an inline source map to the bundle. Default true: stack traces in logs point at the source. */
   sourcemap?: boolean;
+  /**
+   * Put the app's source under source/ in the package (SOURCE_FILES, the migrations and the app's own files in the
+   * bundle) and record its digest and the builder in the packaged manifest's provenance. Default false.
+   */
+  source?: boolean;
+  /** With source, provenance.source.url: where the source is kept too, such as a repository at a commit. */
+  sourceUrl?: string;
 }
 
 export interface BuildResult {
@@ -138,18 +159,37 @@ export async function readMigrations(dir: string, manifest: RootstockManifest): 
 
 export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   const dir = resolve(opts.dir ?? ".");
+  if (opts.sourceUrl !== undefined && !opts.source) throw new CliError("a source URL needs the source in the package (--source)");
   const { manifest, issues } = await readManifest(dir);
   const entry = findEntry(dir, opts.entry);
   const { code, sources } = await bundleWithSources(dir, entry, manifest, opts);
   const files: Files = new Map();
-  files.set(MANIFEST_FILE, await readFile(join(dir, MANIFEST_FILE)));
+  let manifestFile: Uint8Array = await readFile(join(dir, MANIFEST_FILE));
   files.set(manifest.main ?? DEFAULT_MAIN, new TextEncoder().encode(code));
   const migrations = await readMigrations(dir, manifest);
   issues.push(...migrations.issues);
   for (const [p, c] of migrations.files) files.set(p, c);
+  let packaged = manifest;
+  if (opts.source) {
+    const source: Files = new Map();
+    for (const f of SOURCE_FILES) if (existsSync(join(dir, f))) source.set(SOURCE_DIR + f, await readFile(join(dir, f)));
+    for (const [p, c] of migrations.files) source.set(SOURCE_DIR + p, c);
+    for (const f of sources) {
+      if (f.startsWith("../")) issues.push({ severity: "warning", where: f, message: "is outside " + dir + ", so not in the package's source" });
+      else source.set(SOURCE_DIR + f, await readFile(join(dir, f)));
+    }
+    for (const [p, c] of source) files.set(p, c);
+    const provenance = manifest.provenance ?? {};
+    const url = opts.sourceUrl ?? provenance.source?.url;
+    packaged = { ...manifest, provenance: { ...provenance, source: { digest: (await sourceDigest(source))!, ...(url ? { url } : {}) }, builder: provenance.builder ?? builderName() } };
+    const r = validateManifest(packaged);
+    if (!r.ok) throw new CliError("the provenance is invalid", r.issues.map((i) => ({ severity: i.severity, where: MANIFEST_FILE + "#" + i.path, message: i.message })));
+    manifestFile = new TextEncoder().encode(JSON.stringify(packaged, null, 2) + "\n");
+  }
+  files.set(MANIFEST_FILE, manifestFile);
   const digest = await packageDigest(files);
   const zip = writeZip(files);
-  const result: BuildResult = { manifest, files, digest, zip, issues, sources };
+  const result: BuildResult = { manifest: packaged, files, digest, zip, issues, sources };
   if (opts.write !== false) {
     const out = resolve(opts.out ?? join(dir, ".rootstock", manifest.id + "-" + manifest.version + PACKAGE_EXTENSION));
     await mkdir(join(out, ".."), { recursive: true });

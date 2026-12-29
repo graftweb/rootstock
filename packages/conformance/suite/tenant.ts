@@ -45,6 +45,8 @@ export interface DeployFixtureOptions {
   /** DeployRequest.grant and requireGrant. */
   grant?: DeployRequest["grant"];
   requireGrant?: boolean;
+  /** Build with the source under source/ (BuildOptions.source). */
+  source?: boolean;
 }
 
 const fixtureDir = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -71,7 +73,7 @@ export async function createTenant(target: Target): Promise<Tenant> {
       await writeFile(path, JSON.stringify({ ...(JSON.parse(await readFile(path, "utf8")) as object), ...options.manifest }, null, 2));
       dir = copy;
     }
-    const built = await build({ dir, write: false, sourcemap: false }).finally(() => copy && rm(copy, { recursive: true, force: true }));
+    const built = await build({ dir, write: false, sourcemap: false, ...(options.source ? { source: true } : {}) }).finally(() => copy && rm(copy, { recursive: true, force: true }));
     let { digest, zip } = built;
     if (options.id) {
       const files = new Map(built.files);

@@ -25,6 +25,18 @@ export interface RootstockManifest {
   egress?: string[];
   /** Per-request limits asked for; capped by the tenant's limits. */
   limits?: { cpuMs?: number; subrequests?: number };
+  /** Where the package comes from, for tools that change an app and need its source. Rootstock only checks it. */
+  provenance?: Provenance;
+}
+
+export interface Provenance {
+  /**
+   * The source the package was built from. digest is sourceDigest() of the files under source/ in the package,
+   * which must then match it; a package without source/ files names source kept elsewhere, at url.
+   */
+  source?: { digest: string; url?: string };
+  /** The tool that built the package, such as "@graftweb/rootstock-cli@0.4.0". */
+  builder?: string;
 }
 
 export type ResourceRequest =

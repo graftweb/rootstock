@@ -21,6 +21,9 @@ Commands:
       --out <file>          Output (default: <dir>/.rootstock/<id>-<version>.rootstock)
       --minify              Minify the bundle
       --no-sourcemap        Do not inline a source map
+      --source              Also pack the app's source under source/ (downloadable, never loaded) and
+                            record it in rootstock.json's provenance
+      --source-url <url>    With --source: where the source is kept too (provenance.source.url)
   check [dir]             Validate rootstock.json, build the worker, check its env and scopes, lint migrations
       --entry <file>
       --against <pkg|dir|active>
@@ -181,6 +184,8 @@ async function main(argv: string[]): Promise<number> {
       out: { type: "string" },
       minify: { type: "boolean" },
       "no-sourcemap": { type: "boolean" },
+      source: { type: "boolean" },
+      "source-url": { type: "string" },
       against: { type: "string" },
       strict: { type: "boolean" },
       "host-api": { type: "string" },
@@ -199,7 +204,7 @@ async function main(argv: string[]): Promise<number> {
   const entry = v.entry ? { entry: v.entry } : {};
   switch (cmd) {
     case "build": {
-      const r = await build({ dir, ...entry, ...(v.out ? { out: v.out } : {}), minify: v.minify ?? false, sourcemap: !v["no-sourcemap"] });
+      const r = await build({ dir, ...entry, ...(v.out ? { out: v.out } : {}), minify: v.minify ?? false, sourcemap: !v["no-sourcemap"], source: v.source ?? false, ...(v["source-url"] ? { sourceUrl: v["source-url"] } : {}) });
       printIssues(r.issues, out);
       if (out.json) console.log(JSON.stringify({ id: r.manifest.id, version: r.manifest.version, digest: r.digest, out: r.out, files: [...r.files.keys()], issues: r.issues }));
       else console.log("built " + r.out + "\n  " + r.manifest.id + "@" + r.manifest.version + "  digest " + r.digest + "  " + r.files.size + " files, " + r.zip.byteLength + " bytes");

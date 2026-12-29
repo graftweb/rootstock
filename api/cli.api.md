@@ -46,6 +46,8 @@ export interface BuildOptions {
     write?: boolean;
     minify?: boolean;
     sourcemap?: boolean;
+    source?: boolean;
+    sourceUrl?: string;
 }
 
 export interface BuildResult {
@@ -217,6 +219,7 @@ export interface RootstockPluginOptions {
     out?: string | false;
     minify?: boolean;
     sourcemap?: boolean;
+    source?: boolean;
 }
 
 export default function rootstock(options?: RootstockPluginOptions): Plugin;

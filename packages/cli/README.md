@@ -6,6 +6,7 @@ The `rootstock` command: build and check `.rootstock` packages, run Rootstock lo
 rootstock check                 # rootstock.json, the worker build, env names and scopes, migration lint
 rootstock check --against active  # …and the migrations of the active deployment are unchanged
 rootstock build                 # .rootstock/<id>-<version>.rootstock, prints the digest
+rootstock build --source        # …with the app's source under source/, named in provenance
 rootstock types                 # rootstock-env.d.ts: the worker's Env from rootstock.json
 rootstock types --host-api gateway  # …and rootstock-host.d.ts: HostClient, env.RS.host() typed from the host's OpenAPI
 rootstock dev                   # local Rootstock + local host; redeploys on every change

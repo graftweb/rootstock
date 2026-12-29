@@ -1,7 +1,7 @@
 import type { PlatformEvent } from "./events.js";
 import type { PublicJwk } from "./jose.js";
 import type { AppGrant, Permission, TenantAuthPolicy, UserConsent } from "./grant.js";
-import type { ScopeDeclaration } from "./manifest.js";
+import type { Provenance, ScopeDeclaration } from "./manifest.js";
 import type { PrincipalKind } from "./principal.js";
 
 /*
@@ -478,6 +478,8 @@ export interface AppDescription {
   public?: string[];
   /** An API description the package ships (an OpenAPI document, or Markdown), if any. */
   api?: ApiDescription;
+  /** The manifest's provenance: where the active package's source is (GET /packages/active/source when it ships it). */
+  provenance?: Provenance;
 }
 
 /** What a log entry is about: a request to the app, a platform event, or a line the app logged. */

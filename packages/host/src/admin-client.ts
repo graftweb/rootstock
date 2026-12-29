@@ -141,6 +141,14 @@ export function createAdminClient(options: AdminClientOptions) {
       const res = await call({ method: "GET", path: app(appId) + "/packages/" + seg(digest) });
       return { digest: res.headers.get("rootstock-package-digest") ?? digest, zip: new Uint8Array(await res.arrayBuffer()) };
     },
+    /**
+     * The files under source/ of a stored package, by digest or "active", as a ZIP of paths relative to source/,
+     * with the package's digest and the source's (sourceDigest). E_NOT_FOUND when the package has no source.
+     */
+    async getPackageSource(appId: string, digest: string | "active"): Promise<{ digest: string; sourceDigest: string; zip: Uint8Array }> {
+      const res = await call({ method: "GET", path: app(appId) + "/packages/" + seg(digest) + "/source" });
+      return { digest: res.headers.get("rootstock-package-digest") ?? digest, sourceDigest: res.headers.get("rootstock-source-digest") ?? "", zip: new Uint8Array(await res.arrayBuffer()) };
+    },
     putPackage: (appId: string, digest: string, zip: BodyInit) => none(call({ method: "PUT", path: app(appId) + "/packages/" + seg(digest), body: zip, type: PACKAGE_MEDIA_TYPE })),
     deploy: (appId: string, request: DeployRequest) => json<Deployment>(call({ method: "POST", path: app(appId) + "/deployments", json: request })),
     listDeployments: (appId: string, options: { limit?: number } = {}) => json<DeploymentHistory>(call({ method: "GET", path: app(appId) + "/deployments" + query(options) })),

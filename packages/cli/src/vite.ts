@@ -20,6 +20,8 @@ export interface RootstockPluginOptions {
   minify?: boolean;
   /** Append an inline source map to the worker. Default true. */
   sourcemap?: boolean;
+  /** Pack the backend's source under source/ and record it in provenance, as rootstock build --source. Default false. */
+  source?: boolean;
 }
 
 /** graft.json as Graft's plugin wrote it into outDir, if it did. */
@@ -56,6 +58,7 @@ export default function rootstock(options: RootstockPluginOptions = {}): Plugin 
             write: false,
             minify: options.minify ?? false,
             sourcemap: options.sourcemap ?? true,
+            source: options.source ?? false,
           });
           if (r.issues.length) config.logger.warn(formatIssues(r.issues));
           const front = await builtGraftManifest(outDir);

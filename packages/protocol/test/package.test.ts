@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
-import { listMigrations, manifestSchema, packageDigest, schemaVersion, isPackagePath, validateManifest } from "../src/index.js";
+import { listMigrations, manifestSchema, packageDigest, schemaVersion, isPackagePath, sourceDigest, validateManifest } from "../src/index.js";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -65,6 +65,21 @@ describe("manifest validation", () => {
     expect(r.issues.map((i) => i.path).sort()).toEqual(["/resources/Q/backlogAlert", "/resources/Q/maxBatchSize", "/resources/Q/maxConcurrency", "/resources/Q/maxWaitMs"]);
   });
 
+  it("checks provenance, and keeps the entry and migrations out of source/", () => {
+    const provenance = { source: { digest: "a".repeat(64), url: "https://git.example.com/erp@1a2b" }, builder: "@graftweb/rootstock-cli@0.4.0" };
+    expect(validateManifest({ ...good, provenance }).ok).toBe(true);
+    expect(validateManifest({ ...good, provenance: {} }).ok).toBe(true);
+    const paths = (m: unknown) => validateManifest(m).issues.map((i) => i.path).sort();
+    expect(paths({ ...good, provenance: { source: { digest: "A".repeat(64), url: "git@example.com:erp" }, builder: "", other: 1 } })).toEqual([
+      "/provenance/builder",
+      "/provenance/other",
+      "/provenance/source/digest",
+      "/provenance/source/url",
+    ]);
+    expect(paths({ ...good, provenance: { source: { url: "https://git.example.com/erp" } } })).toEqual(["/provenance/source/digest"]);
+    expect(paths({ ...good, main: "source/worker.js", resources: { DB: { type: "sql", migrations: "source/migrations/" } } })).toEqual(["/main", "/resources/DB/migrations"]);
+  });
+
   it("requires the core fields", () => {
     const r = validateManifest({});
     expect(r.issues.map((i) => i.path).sort()).toEqual(["/compatibilityDate", "/id", "/rootstock", "/version"]);
@@ -85,6 +100,12 @@ describe("package", () => {
     // sha256sum-compatible list: hex + two spaces + path + newline
     const h = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", enc(s)))].map((x) => x.toString(16).padStart(2, "0")).join("");
     expect(a).toBe(await h((await h("{}")) + "  rootstock.json\n" + (await h("export default {}")) + "  worker/index.js\n"));
+  });
+
+  it("computes the source digest from the files under source/, relative to it", async () => {
+    const files = [["rootstock.json", enc("{}")], ["source/server/index.ts", enc("export {}")], ["source/package.json", enc("{}")]] as const;
+    expect(await sourceDigest(files)).toBe(await packageDigest([["server/index.ts", enc("export {}")], ["package.json", enc("{}")]]));
+    expect(await sourceDigest([["rootstock.json", enc("{}")], ["sources/x", enc("")]])).toBeUndefined();
   });
 
   it("rejects bad paths", async () => {

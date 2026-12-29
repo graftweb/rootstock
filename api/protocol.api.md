@@ -94,6 +94,7 @@ export interface AppDescription {
     scopes: Record<string, ScopeDeclaration>;
     public?: string[];
     api?: ApiDescription;
+    provenance?: Provenance;
 }
 
 export interface AppFetcher {
@@ -781,6 +782,14 @@ export interface Principal {
 
 export type PrincipalKind = "host" | "app" | "user-delegated" | "client" | "anonymous";
 
+export interface Provenance {
+    source?: {
+        digest: string;
+        url?: string;
+    };
+    builder?: string;
+}
+
 export interface PublicJwk extends JsonWebKey {
     kid?: string;
     alg?: string;
@@ -948,6 +957,7 @@ export interface RootstockManifest {
         cpuMs?: number;
         subrequests?: number;
     };
+    provenance?: Provenance;
 }
 
 export interface RootstockPlatform {
@@ -971,6 +981,8 @@ export interface RootstockPlatform {
     }>;
     audit(entry: AppAuditEntry): Promise<void>;
 }
+
+export declare const SOURCE_DIR = "source/";
 
 export interface ScheduleInfo {
     name: string;
@@ -1676,6 +1688,39 @@ export declare const manifestSchema: {
                 };
             };
         };
+        readonly provenance: {
+            readonly type: "object";
+            readonly additionalProperties: false;
+            readonly description: "Where the package comes from. Rootstock only checks it.";
+            readonly properties: {
+                readonly source: {
+                    readonly type: "object";
+                    readonly required: readonly [
+                        "digest"
+                    ];
+                    readonly additionalProperties: false;
+                    readonly properties: {
+                        readonly digest: {
+                            readonly type: "string";
+                            readonly pattern: "^[0-9a-f]{64}$";
+                            readonly description: "sourceDigest() of the package's source/ files, or of source kept elsewhere.";
+                        };
+                        readonly url: {
+                            readonly type: "string";
+                            readonly pattern: "^https?://";
+                            readonly maxLength: 2048;
+                            readonly description: "Where the source is kept, such as a repository at a commit.";
+                        };
+                    };
+                };
+                readonly builder: {
+                    readonly type: "string";
+                    readonly pattern: "^\\S";
+                    readonly maxLength: 256;
+                    readonly description: "The tool that built the package.";
+                };
+            };
+        };
     };
 };
 
@@ -1698,6 +1743,16 @@ export declare function schemaVersion(migrations: readonly MigrationFile[]): num
 export declare function sha256Hex(data: Uint8Array | string): Promise<string>;
 
 export declare function signJwt(header: JwtHeader, payload: object, key: CryptoKey): Promise<string>;
+
+export declare function sourceDigest(files: Iterable<readonly [
+    path: string,
+    content: Uint8Array
+]>): Promise<string | undefined>;
+
+export declare function sourceDigestOfHashes(files: Iterable<readonly [
+    path: string,
+    sha256: string
+]>): Promise<string | undefined>;
 
 export declare function tenantOriginKey(tenantId: string): Promise<string>;
 
@@ -2075,6 +2130,39 @@ export declare function verifyJwtSignature(jwt: DecodedJwt, key: CryptoKey): Pro
         "subrequests": {
           "type": "integer",
           "minimum": 0
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the package comes from. Rootstock only checks it.",
+      "properties": {
+        "source": {
+          "type": "object",
+          "required": [
+            "digest"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "digest": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$",
+              "description": "sourceDigest() of the package's source/ files, or of source kept elsewhere."
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https?://",
+              "maxLength": 2048,
+              "description": "Where the source is kept, such as a repository at a commit."
+            }
+          }
+        },
+        "builder": {
+          "type": "string",
+          "pattern": "^\\S",
+          "maxLength": 256,
+          "description": "The tool that built the package."
         }
       }
     }
