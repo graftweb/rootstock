@@ -54,6 +54,10 @@ describe("server wrangler.jsonc", () => {
     expect(config.migrations.map((m) => m.tag)).toEqual(config.migrations.map((_, i) => `v${i + 1}`));
   });
 
+  it("sends the platform's fetch() out as from the Internet, through a same-zone hostname's Worker routes", () => {
+    expect(config.compatibility_flags).toContain("global_fetch_strictly_public");
+  });
+
   it("binds blobs to an R2 bucket", () => {
     expect(config.r2_buckets.map((b) => b.binding)).toEqual(["BLOBS"]);
   });
