@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { deployCloudflare, serverPackageDir } from "../src/cloudflare.js";
+import { deployCloudflare, parseService, serverPackageDir } from "../src/cloudflare.js";
 
 /* deploy-cloudflare against a stand-in for wrangler that records each call and the configuration it got. */
 const FAKE = `
@@ -53,6 +53,15 @@ describe.skipIf(!(await stat(join(serverDir, "dist/worker.js")).catch(() => fals
     expect(deploy.config).toContain('"bucket_name": "my-blobs"');
     expect(deploy.config).toContain('"routes": [{"pattern":"*.rsapps.example/*","zone_name":"rsapps.example"}]');
     expect(deploy.config).not.toContain("$schema");
+  });
+
+  it("binds a service per --service, and tells the platform which origin goes to which", async () => {
+    await run({ dryRun: true, services: [parseService("https://erp.example.com=erp-host"), parseService("https://hr.example.com/=hr-host")] });
+    const deploy = (await calls())[1]!;
+    expect(deploy.config).toContain('"services": [{"binding":"ROOTSTOCK_SERVICE_0","service":"erp-host"},{"binding":"ROOTSTOCK_SERVICE_1","service":"hr-host"}]');
+    expect(deploy.args).toContain("ROOTSTOCK_SERVICE_ORIGINS:" + JSON.stringify({ "https://erp.example.com": "ROOTSTOCK_SERVICE_0", "https://hr.example.com": "ROOTSTOCK_SERVICE_1" }));
+    for (const bad of ["erp-host", "http://erp.example.com=erp-host", "https://erp.example.com/api=erp-host", "https://erp.example.com=Erp_Host"]) expect(() => parseService(bad)).toThrow(/--service/);
+    await expect(run({ dryRun: true, services: [parseService("https://a.example=x"), parseService("https://a.example=y")] })).rejects.toThrow(/twice/);
   });
 
   it("creates the bucket, generates missing secrets once and keeps them", async () => {

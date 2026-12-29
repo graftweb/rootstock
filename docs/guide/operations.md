@@ -46,9 +46,12 @@ after five failed starts in a row of one process, so the service manager covers 
   [App origins](app-origins.md). With Graft, its runtime origin is yet another domain.
 - **The host's URL** (a tenant's `hostUrl`, where `env.RS.host()` calls go). On Cloudflare, Rootstock's Worker
   calls it with `fetch()`, and Cloudflare refuses a Worker's request to a `*.workers.dev` Worker of the same account
-  (error 1042, which reaches the app as a 404). A host that runs on Workers in the same account needs a custom domain
-  (a Custom Domain or a route on your zone) as its `hostUrl`. A host anywhere else, or self-hosted Rootstock, has no
-  such restriction.
+  (error 1042, which reaches the app as a 404). A host that runs on Workers in the same account needs either a custom
+  domain (a Custom Domain or a route on your zone) as its `hostUrl`, or a **service binding**: deploy with
+  `rootstock deploy-cloudflare --service https://erp.example.com=erp-host`, and the platform's requests to that
+  origin (its `hostUrl`, a `jwksUri` there, webhooks and granted egress to it) go to the Worker `erp-host` through a
+  binding instead of `fetch()`, with the same URL and headers. The tenant registers the origin as usual. A host
+  anywhere else, or self-hosted Rootstock, has no such restriction.
 - **Hosts on the same zone.** Rootstock's Worker runs with the compatibility flag `global_fetch_strictly_public`, so
   its `fetch()` (to a `hostUrl`, a `jwksUri`, a webhook, and an app's granted egress) goes out as a request from the
   Internet would. A `hostUrl` on a zone of the same account, even the zone the gateway is on (`rootstock.example.com`
@@ -109,6 +112,7 @@ Worker secrets (kept across deploys).
 | `ROOTSTOCK_BREAKER` | below | JSON overrides of the circuit breaker; an invalid value is logged and the defaults apply |
 | `ROOTSTOCK_AUTH_CACHE_MS` | `2000` | how long an isolate caches grants, consents and revocations: the delay before a revocation applies to tokens already issued |
 | `ROOTSTOCK_RETENTION_DAYS` (`--retention-days`) | `30` | how long an uninstalled app's data is kept; `0` keeps it until it is purged by hand |
+| `ROOTSTOCK_SERVICE_ORIGINS` (`deploy-cloudflare --service`) | none | JSON, `{ "<origin>": "<binding>" }`: origins the platform's own requests reach through a service binding of its Worker instead of `fetch()` (above); an invalid value fails those requests with `E_INTERNAL` |
 
 ## Backups and restore
 
@@ -270,7 +274,7 @@ Uninstalled apps keep their data for `ROOTSTOCK_RETENTION_DAYS`.
 | Many `429 E_RATE_LIMITED` | a busy app, a misbehaving client, or an attack | `detail.limit` names the bucket; raise it, or find the caller in the logs |
 | All of a tenant's tokens fail (`E_UNAUTHENTICATED`) | its JWKS or `jwksUri` changed or is unreachable, or `ROOTSTOCK_URL` changed | check the registration (`getTenant`) and the audit log for `tenant.put`; see [keys](keys.md) |
 | On Cloudflare, `env.RS.host()` (or egress) to a hostname on a zone of the same account fails, though the host answers from outside | a deployment from before 0.3.1, whose `fetch()` goes straight to the zone's origin and skips its Worker routes | redeploy with `rootstock deploy-cloudflare` 0.3.1 or later (`global_fetch_strictly_public`, [above](#topology)) |
-| On Cloudflare, every `env.RS.host()` call answers 404 | the host is a `*.workers.dev` Worker of the same account as Rootstock, which Cloudflare refuses (error 1042) | give the host a custom domain and register it as the tenant's `hostUrl` ([above](#topology)) |
+| On Cloudflare, every `env.RS.host()` call answers 404 | the host is a `*.workers.dev` Worker of the same account as Rootstock, which Cloudflare refuses (error 1042) | give the host a custom domain and register it as the tenant's `hostUrl`, or reach it through a service binding (`deploy-cloudflare --service`, [above](#topology)) |
 | A key leaked | — | [Key rotation and revocation](keys.md) |
 | After a restore or a move, token exchange and `/.well-known/jwks.json` fail, and apps that need secrets do not load | a different KEK: Rootstock's signing keys and the secrets cannot be opened | start with the KEK the data was written with; there is no other way to open them |
 | Data wrong after an upgrade | a regression in a data move | stop; restore the backup from before the upgrade with the previous version; report it with the drill's output |

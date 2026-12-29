@@ -88,6 +88,10 @@ export interface CloudflareDeployOptions {
     domains?: string[];
     appOrigin?: string;
     zone?: string;
+    services?: {
+        origin: string;
+        service: string;
+    }[];
     dryRun?: boolean;
     secretsDir?: string;
     message?: string;
