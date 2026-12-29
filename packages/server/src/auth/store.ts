@@ -5,7 +5,7 @@
  * Every method is synchronous, so each runs atomically inside its Durable Object.
  */
 import { DEFAULT_TENANT_AUTH_POLICY } from "@graftweb/rootstock-protocol";
-import type { AppGrant, HostScopes, Tenant, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
+import type { AppGrant, HostScopes, NamedCeiling, Tenant, TenantAuthPolicy, TenantRegistration, UserConsent } from "@graftweb/rootstock-protocol";
 
 /** The subset of Durable Object SqlStorage auth uses. */
 export interface SqlLike {
@@ -36,6 +36,8 @@ export interface TenantContext {
   /** Epoch milliseconds; tokens and consents of the user from before it are void. */
   revokedBefore?: number;
   hostScopes: HostScopes;
+  /** The named ceilings asked for that exist: name → entries. */
+  ceilings: Record<string, string[]>;
 }
 
 export type GrantWrite = { ok: true; grant: AppGrant } | { ok: false; revision?: number };
@@ -49,6 +51,7 @@ const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS jti_exp ON jti (exp)",
   "CREATE TABLE IF NOT EXISTS issuers (issuer TEXT PRIMARY KEY, tenant_id TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS keys (kid TEXT PRIMARY KEY, created_at INTEGER NOT NULL, v TEXT NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS ceilings (name TEXT PRIMARY KEY, v TEXT NOT NULL)",
 ];
 
 /** Field names records written before 0.2.0 have; reads map them to the current ones. */
@@ -112,7 +115,7 @@ export class AuthState {
   /** Remove everything of the tenant. Resolves to its issuer, if it was registered. */
   deleteTenant(): { issuer?: string } {
     const prev = this.getJson<Omit<Tenant, "policy">>("tenant");
-    for (const t of ["kv", "grants", "consents", "revocations", "jti"]) this.run(`DELETE FROM ${t}`);
+    for (const t of ["kv", "grants", "consents", "revocations", "jti", "ceilings"]) this.run(`DELETE FROM ${t}`);
     return prev ? { issuer: prev.issuer } : {};
   }
 
@@ -136,7 +139,7 @@ export class AuthState {
     return scopes;
   }
 
-  context(userId: string | undefined, appIds: string[]): TenantContext {
+  context(userId: string | undefined, appIds: string[], ceilingNames: string[] = []): TenantContext {
     const grants: Record<string, AppGrant> = {};
     const consents: Record<string, StoredConsent> = {};
     for (const appId of new Set(appIds)) {
@@ -148,6 +151,11 @@ export class AuthState {
       }
     }
     const revokedBefore = userId !== undefined ? this.getRevokedBefore(userId) : undefined;
+    const ceilings: Record<string, string[]> = {};
+    for (const name of new Set(ceilingNames)) {
+      const c = this.getCeiling(name);
+      if (c) ceilings[name] = c.scope.split(" ").filter((e) => e !== "");
+    }
     return {
       tenant: this.getTenant(),
       policy: this.getPolicy(),
@@ -155,7 +163,34 @@ export class AuthState {
       consents,
       ...(revokedBefore !== undefined ? { revokedBefore } : {}),
       hostScopes: this.getHostScopes(),
+      ceilings,
     };
+  }
+
+  // ---- named ceilings ----
+
+  getCeiling(name: string): NamedCeiling | undefined {
+    const v = this.rows("SELECT v FROM ceilings WHERE name = ?", name)[0]?.v;
+    return typeof v === "string" ? (JSON.parse(v) as NamedCeiling) : undefined;
+  }
+
+  listCeilings(): NamedCeiling[] {
+    return this.rows("SELECT v FROM ceilings ORDER BY name").map((r) => JSON.parse(String(r.v)) as NamedCeiling);
+  }
+
+  countCeilings(): number {
+    return Number(this.rows("SELECT count(*) AS n FROM ceilings")[0]?.n ?? 0);
+  }
+
+  putCeiling(ceiling: NamedCeiling): NamedCeiling {
+    this.run("INSERT INTO ceilings (name, v) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET v = excluded.v", ceiling.name, JSON.stringify(ceiling));
+    return ceiling;
+  }
+
+  deleteCeiling(name: string): boolean {
+    const had = this.getCeiling(name) !== undefined;
+    this.run("DELETE FROM ceilings WHERE name = ?", name);
+    return had;
   }
 
   // ---- grants ----

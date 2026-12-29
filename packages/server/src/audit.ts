@@ -65,6 +65,8 @@ const RULES: Rule[] = [
   ["POST", /^\/users\/([^/]+)\/purge$/, "user.purge"],
   ["PUT", /^\/host-scopes$/, "host-scopes.put"],
   ["PUT", /^\/policy$/, "policy.put"],
+  ["PUT", /^\/ceilings\/([^/]+)$/, "ceiling.put"],
+  ["DELETE", /^\/ceilings\/([^/]+)$/, "ceiling.delete"],
   ["PUT", /^\/shared\/((?:kv|blob)\/.+)$/, "shared.put", pick("quota")],
   ["DELETE", /^\/shared\/((?:kv|blob)\/.+)$/, "shared.delete", pick("deleted")],
   ["PUT", /^\/metrics\/alerts$/, "alerts.put"],

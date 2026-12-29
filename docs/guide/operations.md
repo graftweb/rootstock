@@ -58,6 +58,7 @@ after five failed starts in a row of one process, so the service manager covers 
 - **Bodies**: app requests up to 100 MB, package uploads up to 10 MB (`client_max_body_size 100m`). Do not buffer
   requests or streamed responses (`proxy_request_buffering off`, `proxy_buffering off`): app responses and exports
   stream.
+- **Header size**: every app request carries an access token in `Authorization`, about 4/3 of the ceiling the host signed plus 450 bytes, so up to some 22 KB for the largest assertion Rootstock accepts (16 KiB of scope). nginx allows 8 KB per header line by default (`large_client_header_buffers 4 8k`): about 5.5 KB of ceiling, or some 250 entries. Either raise it (`large_client_header_buffers 4 32k`) or have the host sign named ceilings (`role:<name>`, [Identity and authorization](auth.md#named-ceilings-and-token-size)), which keep a token under 1 KB however large the role. A proxy that refuses a header answers 400 or 431 before Rootstock sees the request.
 - **Timeouts**: an app has 30 s to answer with its headers. An export (`GET /v1/apps/{id}/export`) streams for as long
   as the data takes, so the read timeout must allow pauses between chunks, not the whole transfer.
 - **Certificates**: the gateway's name, and `*.<app origins domain>` (a DNS challenge) if you use app origins. Renew
@@ -230,6 +231,7 @@ canary (`rootstock deploy --canary`) that rolls itself back.
 | Wall clock: requests (to the headers); events | 30 s; 15 min | — |
 | Subrequests per invocation | 1000 | the app's `limits.subrequests` |
 | Request body; package upload | 100 MB; 10 MB | — |
+| Assertion scope, exchange narrowing, one named ceiling; named ceilings per assertion; per tenant | 16 KiB; 32; 1000 | — |
 | Log; metrics | 5000 entries, 7 days; 35 days of 5-minute and 400 days of daily buckets | — |
 
 For example, `ROOTSTOCK_RATE_LIMITS='{"app":{"rate":500,"burst":1000}}'` for a deployment with busy apps. For

@@ -162,6 +162,10 @@ export declare function createAdminClient(options: AdminClientOptions): {
     putHostScopes: (scopes: HostScopes) => Promise<HostScopes>;
     getPolicy: () => Promise<TenantAuthPolicy>;
     putPolicy: (policy: Partial<TenantAuthPolicy>) => Promise<TenantAuthPolicy>;
+    listCeilings: () => Promise<Page<NamedCeiling>>;
+    getCeiling: (name: string) => Promise<NamedCeiling>;
+    putCeiling: (name: string, scope: string) => Promise<NamedCeiling>;
+    deleteCeiling: (name: string) => Promise<void>;
     listResources: (appId: string) => Promise<Page<ResourceState>>;
     putResources: (appId: string, decisions: ResourceDecision[]) => Promise<Page<ResourceState>>;
     listSecrets: (appId: string) => Promise<Page<SecretInfo>>;

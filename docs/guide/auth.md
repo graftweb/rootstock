@@ -31,7 +31,7 @@ An app declares what it offers in `rootstock.json`:
 
 `principals` says who a scope may ever go to; the default is `["user", "app"]`. A scope only for `user` can never be used by an app with its own identity, however broad its grant: an administrator's one decision cannot let an app act for users without them. An app that declares no scopes can be reached only with admin credentials and on its public paths.
 
-Names elsewhere are full: `app:<appId>:<scope>`, `app:<appId>:*`, `host:<scope>`, `host:*`, and `*` for everything.
+Names elsewhere are full: `app:<appId>:<scope>`, `app:<appId>:*`, `host:<scope>`, `host:*`, and `*` for everything. A ceiling may also name a set of them defined in advance, `role:<name>` ([Named ceilings](#named-ceilings-and-token-size)).
 
 ## Effective scopes
 
@@ -87,13 +87,32 @@ The host signs a **user assertion** (EdDSA or ES256, a kid of its registered key
 | `sub` | the user id, opaque to Rootstock; absent for an anonymous client |
 | `iat`, `exp` | at most 300 s apart; Rootstock allows 60 s of clock skew |
 | `jti` | used once |
-| `scope` | the user's ceiling, space separated: full names, the target's bare scope names, or `*` |
+| `scope` | the user's ceiling, space separated: full names, the target's bare scope names, `role:<name>` (at most 32), or `*`; at most 16 KiB |
 | `azp` | the source app |
 | `via` | `"graft"` when a Graft host proxy vouches for `azp`, `"direct"` otherwise. Absent, with no `azp` and a `sub`: the host backend itself acts for the user |
 | `target` | optional: binds the assertion to one target app |
 | `claims` | passed to the app as `principal.claims` |
 
 The access token is a JWT (`typ: "at+jwt"`) for one app (`aud: "app:<appId>"`) of one tenant, five minutes by default (`policy.accessTokenTtlSeconds`, 30 s to one hour). Rootstock does not issue refresh tokens: a front end asks the host for a new token, which is one signature and one request.
+
+## Named ceilings and token size
+
+The token carries the ceiling, and every request carries the token. A host that writes a user's ceiling out in full for dozens of apps gets large tokens: about 4/3 of the scope plus 450 bytes, so 300 entries make an 8.8 KB token, over the 8 KB per header that nginx allows by default ([Operations](operations.md#reverse-proxy-and-tls-self-hosted)). Rootstock refuses an assertion whose `scope` is over 16 KiB (`E_ASSERTION_INVALID`, `detail.limit`), and an exchange's narrowing over the same (`E_REQUEST_INVALID`).
+
+Instead, define the role once and sign its name:
+
+```http
+PUT /v1/ceilings/sales
+{ "scope": "app:com.acme.crm:* app:com.acme.mail:send host:profile.read" }
+```
+
+and an assertion with `"scope": "role:sales"` (alongside other entries if needed). The token keeps `role:sales` as it is, and the gateway expands it on every request, with the tenant's other authorization state, so:
+
+- a token stays under 1 KB however many permissions the role has;
+- changing or deleting the role applies to live tokens within `ROOTSTOCK_AUTH_CACHE_MS`, as a grant does. A deleted role allows nothing;
+- `principal.ceiling` shows `role:sales`, not its entries.
+
+A named ceiling lists full names only (no bare scope names, no other `role:`), at most 16 KiB; an assertion may name at most 32; a tenant may define 1000. An assertion that names one that does not exist is refused (`E_ASSERTION_INVALID`, `detail.ceilings`). An exchange that narrows the scope (`narrow` in `createTokenClient`) intersects with the role's entries, and that token carries the result in full. The host library has `listCeilings`, `getCeiling`, `putCeiling` and `deleteCeiling`; each write is audited (`ceiling.put`, `ceiling.delete`).
 
 ## Sources: who vouches for the app
 

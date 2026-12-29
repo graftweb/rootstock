@@ -6,12 +6,15 @@
  *   "*"                    everything
  *   "app:<appId>:<scope>"  one scope of one app; <appId> or <scope> may be "*"
  *   "host:<scope>"         one host scope; <scope> may be "*"
+ *   "role:<name>"          a named ceiling of the tenant, which the gateway expands (expandCeiling)
  */
 import { AUTHORIZATION_REASON_ORDER } from "@graftweb/rootstock-protocol";
 import type { AppGrant, AuthorizationReason, AuthRequests, Permission, RootstockManifest, ScopeDeclaration, ScopePrincipal } from "@graftweb/rootstock-protocol";
 
 export const DEFAULT_SCOPE_PRINCIPALS: readonly ScopePrincipal[] = ["user", "app"];
 export const SCOPE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const CEILING_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const ROLE_PREFIX = "role:";
 
 type Pattern = { kind: "all" } | { kind: "app"; app: string; scope: string } | { kind: "host"; scope: string };
 
@@ -54,8 +57,42 @@ export function normalizeCeiling(scope: string, targetAppId: string): string[] {
   const out = new Set<string>();
   for (const raw of scope.split(/\s+/)) {
     if (raw === "") continue;
+    if (raw.startsWith(ROLE_PREFIX)) {
+      if (CEILING_NAME.test(raw.slice(ROLE_PREFIX.length))) out.add(raw);
+      continue;
+    }
     const p = raw.includes(":") || raw === "*" ? parseEntry(raw) : SCOPE_NAME.test(raw) ? { kind: "app" as const, app: targetAppId, scope: raw } : undefined;
     if (p) out.add(formatEntry(p));
+  }
+  return [...out];
+}
+
+/** The named ceilings a ceiling refers to ("role:<name>" entries), by name. */
+export function ceilingRoles(ceiling: readonly string[]): string[] {
+  return ceiling.filter((e) => e.startsWith(ROLE_PREFIX)).map((e) => e.slice(ROLE_PREFIX.length));
+}
+
+/** A ceiling with its "role:<name>" entries replaced by those named ceilings' entries; an unknown name gives none. */
+export function expandCeiling(ceiling: readonly string[], named: Record<string, readonly string[]>): string[] {
+  const out = new Set<string>();
+  for (const e of ceiling) {
+    if (!e.startsWith(ROLE_PREFIX)) out.add(e);
+    else for (const x of named[e.slice(ROLE_PREFIX.length)] ?? []) out.add(x);
+  }
+  return [...out];
+}
+
+/**
+ * The entries of a named ceiling's definition, normalized: full names only (no bare scope names, no
+ * "role:" entries: named ceilings do not nest). Throws a message for the first entry that is not one.
+ */
+export function parseNamedCeiling(scope: string): string[] {
+  const out = new Set<string>();
+  for (const raw of scope.split(/\s+/)) {
+    if (raw === "") continue;
+    const p = parseEntry(raw);
+    if (!p) throw new Error(raw.startsWith(ROLE_PREFIX) ? `${raw}: named ceilings do not refer to other named ceilings` : `${raw} is not a full permission name (app:<appId>:<scope>, host:<scope> or *)`);
+    out.add(formatEntry(p));
   }
   return [...out];
 }

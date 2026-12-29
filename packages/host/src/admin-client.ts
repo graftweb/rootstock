@@ -32,6 +32,7 @@ import type {
   SecretInfo,
   SharedResourceInfo,
   Tenant,
+  NamedCeiling,
   TenantAuthPolicy,
   TenantRegistration,
   UserConsent,
@@ -184,6 +185,12 @@ export function createAdminClient(options: AdminClientOptions) {
     putHostScopes: (scopes: HostScopes) => json<HostScopes>(call({ method: "PUT", path: "/v1/host-scopes", json: scopes })),
     getPolicy: () => json<TenantAuthPolicy>(call({ method: "GET", path: "/v1/policy" })),
     putPolicy: (policy: Partial<TenantAuthPolicy>) => json<TenantAuthPolicy>(call({ method: "PUT", path: "/v1/policy", json: policy })),
+    // named ceilings: assertions refer to them as role:<name>
+    listCeilings: () => json<Page<NamedCeiling>>(call({ method: "GET", path: "/v1/ceilings" })),
+    getCeiling: (name: string) => json<NamedCeiling>(call({ method: "GET", path: "/v1/ceilings/" + seg(name) })),
+    /** Define or replace a named ceiling: full permission names, space separated. */
+    putCeiling: (name: string, scope: string) => json<NamedCeiling>(call({ method: "PUT", path: "/v1/ceilings/" + seg(name), json: { scope } })),
+    deleteCeiling: (name: string) => none(call({ method: "DELETE", path: "/v1/ceilings/" + seg(name) })),
     // resources and secrets
     listResources: (appId: string) => json<Page<ResourceState>>(call({ method: "GET", path: app(appId) + "/resources" })),
     putResources: (appId: string, decisions: ResourceDecision[]) => json<Page<ResourceState>>(call({ method: "PUT", path: app(appId) + "/resources", json: decisions })),
