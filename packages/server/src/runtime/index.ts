@@ -11,7 +11,10 @@ import {
   REQUEST_ID_HEADER,
   RootstockError,
   encodePrincipal,
+  parseAppAuditEntry,
+  type AuditActor,
   type Deployment,
+  type ErrorBody,
   type Permission,
   type PlatformEvent,
   type PlatformEventOutcome,
@@ -20,6 +23,8 @@ import {
 } from "@graftweb/rootstock-protocol";
 import { compose } from "../compose.js";
 import { createLimiter } from "../ratelimit.js";
+import { objectStub } from "../objects.js";
+import type { NewAuditEntry, RegistryObject } from "../control/registry.js";
 import type { PlatformEnv, WorkerCode } from "../env.js";
 import { EVENT_WALL_MS, type ActiveApp, type Control, type Events, type Runtime, type RuntimeDeps } from "../internal.js";
 import { consoleEntries, countedBody, type Counters, type NewLogEntry, type Observe } from "../observe/index.js";
@@ -391,6 +396,34 @@ export class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, PlatformPr
   async log(entries: unknown): Promise<void> {
     const { tenantId, appId, deployment } = this.ctx.props;
     compose(this.env, this.ctx).observe.record(this.ctx, tenantId, appId, consoleEntries(entries, deployment.id));
+  }
+
+  /**
+   * env.RS.audit: append the app's entry to the tenant's audit log, as the app and the principal it serves.
+   * Resolves to null, or to the error for the wrapper to throw (an RPC loses a RootstockError's code).
+   */
+  async audit(input: unknown): Promise<{ status: number; body: ErrorBody } | null> {
+    const requestId = this.ctx.props.principal.requestId;
+    try {
+      const { tenantId, appId, principal } = this.check();
+      const entry = parseAppAuditEntry(input);
+      await createLimiter(this.env).audit(tenantId, appId, principal);
+      const actor: AuditActor = { kind: "app", appId, principal: principal.kind };
+      if (principal.userId !== undefined) actor.userId = principal.userId;
+      if (principal.chain?.length) actor.chain = [...principal.chain];
+      const record: NewAuditEntry = { occurredAt: Date.now(), action: entry.action, actor, appId, requestId };
+      if (entry.target !== undefined) record.target = entry.target;
+      if (entry.detail !== undefined) record.detail = entry.detail;
+      try {
+        await objectStub<RegistryObject>(this.env, "REGISTRY", tenantId).appendAudit(record);
+      } catch (e) {
+        throw new RootstockError("E_INTERNAL", "the audit entry could not be written", { cause: String(e) });
+      }
+      return null;
+    } catch (e) {
+      const error = e instanceof RootstockError ? e : new RootstockError("E_INTERNAL", e instanceof Error ? e.message : String(e));
+      return { status: error.status, body: error.toBody(requestId) };
+    }
   }
 
   /** The host backend, with a short-lived token (aud "host"). */

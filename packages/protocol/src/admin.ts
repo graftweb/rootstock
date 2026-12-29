@@ -51,7 +51,7 @@ import type { PrincipalKind } from "./principal.js";
  *   GET    /v1/deployment-groups                        Page<DeploymentGroup>, newest first (?limit, ≤ 200)
  *   GET    /v1/deployment-groups/{id}                   DeploymentGroup
  *   POST   /v1/deployment-groups/{id}/rollback          DeploymentGroupRollbackRequest → DeploymentGroup: every app back to before the group
- *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action)
+ *   GET    /v1/audit                                    AuditPage (?limit, ?after, ?before, ?appId, ?action, ?source)
  *   GET    /v1/shared                                   Page<SharedResourceInfo>: the tenant's shared resources
  *   GET    /v1/shared/{type}/{name}                     SharedResourceInfo
  *   PUT    /v1/shared/{type}/{name}                     SharedResourceUpdate → SharedResourceInfo
@@ -556,7 +556,20 @@ export type AuditActor =
   /** The operator key. */
   | { kind: "operator" }
   /** The platform itself (for example an app suspended for failing). */
-  | { kind: "platform" };
+  | { kind: "platform" }
+  /**
+   * An app, with env.RS.audit: the principal it was serving (its kind, and the user and the apps the
+   * request came through, if any).
+   */
+  | { kind: "app"; appId: string; principal: PrincipalKind; userId?: string; chain?: string[] };
+
+/** Where an audit entry comes from: the admin API (an admin key, a tenant key, the operator), the platform, or an app. */
+export type AuditSource = "admin" | "platform" | "app";
+
+/** The source of an entry by its actor. */
+export function auditSource(actor: AuditActor): AuditSource {
+  return actor.kind === "platform" || actor.kind === "app" ? actor.kind : "admin";
+}
 
 /**
  * One change to a tenant, written after it succeeded: deployments, grants, secrets (never their
@@ -567,9 +580,11 @@ export interface AuditEntry {
   id: string;
   /** Epoch milliseconds. */
   occurredAt: number;
-  /** What happened, such as "deployment.create", "secret.put", "grant.delete", "data.export". */
+  /** What happened, such as "deployment.create", "secret.put", "grant.delete", "data.export"; an app's own action for source "app". */
   action: string;
   actor: AuditActor;
+  /** auditSource(actor). */
+  source: AuditSource;
   appId?: string;
   /** What the action was about, besides the app: a secret's name, a user id, a digest, a queue binding. */
   target?: string;

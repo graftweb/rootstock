@@ -3,6 +3,7 @@
  * Queues, cut to what every Rootstock platform guarantees. What a platform cannot guarantee is
  * not in these interfaces; a binding the host did not grant is absent from env.
  */
+import type { AppAuditEntry } from "./audit.js";
 
 // ---- SQL (a D1 subset, SQLite dialect) ----
 export type SqlValue = null | number | string | ArrayBuffer | Uint8Array;
@@ -138,4 +139,10 @@ export interface RootstockPlatform {
   asUser(userId: string): Pick<RootstockPlatform, "app" | "host">;
   /** The host's decision on each resource this app asked for. */
   readonly resources: Record<string, { granted: boolean; reason?: string }>;
+  /**
+   * Append an entry to the tenant's audit log, as this app: the platform adds the user, chain and
+   * request it acts for. Append only. Rejects with E_REQUEST_INVALID (not an entry, or over 4 KiB)
+   * and E_RATE_LIMITED (too many for this app, or for this user of it).
+   */
+  audit(entry: AppAuditEntry): Promise<void>;
 }

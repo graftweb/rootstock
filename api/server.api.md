@@ -166,6 +166,10 @@ export declare class PlatformEntrypoint extends WorkerEntrypoint<PlatformEnv, Pl
         userId?: string;
     }): Promise<Response>;
     log(entries: unknown): Promise<void>;
+    audit(input: unknown): Promise<{
+        status: number;
+        body: ErrorBody;
+    } | null>;
     hostFetch(request: Request, options?: {
         as?: "app";
         userId?: string;

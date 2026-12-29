@@ -12,9 +12,11 @@ import {
   type AppDataPurge,
   type AppDataStatus,
   type AppSuspension,
+  auditSource,
   type AuditActor,
   type AuditEntry,
   type AuditPage,
+  type AuditSource,
   type CanaryOptions,
   type CanaryState,
   type Deployment,
@@ -40,7 +42,7 @@ import { currentCode, withLegacyCanary, withOccurredAt, withSuspendedAt } from "
 export const AUDIT_MAX_ENTRIES = 100_000;
 export const AUDIT_RETENTION_MS = 400 * 24 * 60 * 60 * 1000;
 
-export type NewAuditEntry = Omit<AuditEntry, "id">;
+export type NewAuditEntry = Omit<AuditEntry, "id" | "source">;
 
 /** The tenant's usage alerts as stored: the webhook's secret sealed with the KEK (base64). */
 export interface StoredUsageAlerts {
@@ -57,6 +59,7 @@ export interface AuditQuery {
   before?: number;
   appId?: string;
   action?: string;
+  source?: AuditSource;
 }
 
 /** package_files rows of an upload not yet committed have this prefix and the upload's id as digest. */
@@ -223,6 +226,13 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     this.addColumn("suspensions", "level", "INTEGER NOT NULL DEFAULT 1");
     this.addColumn("suspensions", "passed", "INTEGER NOT NULL DEFAULT 0");
     this.addColumn("suspensions", "leases", "TEXT NOT NULL DEFAULT '[]'");
+    // Entries from before apps wrote any: their source by their actor, once.
+    this.addColumn("audit", "source", "TEXT");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS audit_source ON audit (source, seq)");
+    if (this.meta("audit_source") === undefined) {
+      this.sql.exec("UPDATE audit SET source = CASE json_extract(data, '$.actor.kind') WHEN 'platform' THEN 'platform' WHEN 'app' THEN 'app' ELSE 'admin' END WHERE source IS NULL");
+      this.setMeta("audit_source", "1");
+    }
   }
 
   /** Columns added after a table was first created. */
@@ -249,7 +259,7 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
   // ---- audit (append only: nothing changes or deletes an entry but its age) ----
 
   appendAudit(entry: NewAuditEntry): void {
-    this.sql.exec("INSERT INTO audit (at, action, app_id, data) VALUES (?, ?, ?, ?)", entry.occurredAt, entry.action, entry.appId ?? null, JSON.stringify(entry));
+    this.sql.exec("INSERT INTO audit (at, action, app_id, source, data) VALUES (?, ?, ?, ?, ?)", entry.occurredAt, entry.action, entry.appId ?? null, auditSource(entry.actor), JSON.stringify(entry));
     const last = this.sql.exec<{ seq: number }>("SELECT max(seq) AS seq FROM audit").one().seq;
     // Two range deletes on indexes: one with OR would scan the table.
     this.sql.exec("DELETE FROM audit WHERE seq <= ?", last - AUDIT_MAX_ENTRIES);
@@ -263,12 +273,16 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     if (q.before !== undefined) where.push("seq < ?"), args.push(q.before);
     if (q.appId) where.push("app_id = ?"), args.push(q.appId);
     if (q.action) where.push("action = ?"), args.push(q.action);
+    if (q.source) where.push("source = ?"), args.push(q.source);
     const order = q.after !== undefined ? "ASC" : "DESC";
     const rows = this.sql
       .exec<{ seq: number; data: string }>(`SELECT seq, data FROM audit ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY seq ${order} LIMIT ?`, ...args, q.limit)
       .toArray();
     if (order === "DESC") rows.reverse();
-    const items = rows.map((r) => ({ id: String(r.seq), ...withOccurredAt(JSON.parse(r.data) as NewAuditEntry) }));
+    const items = rows.map((r): AuditEntry => {
+      const entry = withOccurredAt(JSON.parse(r.data) as NewAuditEntry);
+      return { id: String(r.seq), ...entry, source: auditSource(entry.actor) };
+    });
     const last = items.length ? items[items.length - 1]!.id : q.after !== undefined ? String(q.after) : this.sql.exec<{ seq: number | null }>("SELECT max(seq) AS seq FROM audit").one().seq?.toString();
     return { items, ...(last ? { cursor: last } : {}) };
   }

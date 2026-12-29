@@ -41,6 +41,10 @@ export interface RateLimits {
   admin: RateLimit;
   /** Failed authentications from one client address, on any path. Per isolate. */
   failure: RateLimit;
+  /** Audit entries an app writes (env.RS.audit). Global. */
+  audit: RateLimit;
+  /** Audit entries an app writes for one caller of it: a user, or the app itself. Per isolate. */
+  auditCaller: RateLimit;
 }
 
 export const DEFAULT_RATE_LIMITS: RateLimits = {
@@ -51,6 +55,8 @@ export const DEFAULT_RATE_LIMITS: RateLimits = {
   token: { rate: 100, burst: 200 },
   admin: { rate: 50, burst: 100 },
   failure: { rate: 1, burst: 20 },
+  audit: { rate: 20, burst: 100 },
+  auditCaller: { rate: 2, burst: 20 },
 };
 
 const MESSAGES: Record<keyof RateLimits, string> = {
@@ -61,6 +67,8 @@ const MESSAGES: Record<keyof RateLimits, string> = {
   token: "too many token exchanges for this tenant",
   admin: "too many admin API requests for this tenant",
   failure: "too many failed authentications from this address",
+  audit: "too many audit entries from this app",
+  auditCaller: "too many audit entries from this app for this caller",
 };
 
 /** The limits an app's administrator can set (PUT /v1/apps/{appId}/rate-limits), up to a ceiling. */
@@ -394,6 +402,7 @@ export function countsAsFailure(request: Request, e: RootstockError): boolean {
 
 const callers = new Buckets();
 const failures = new Buckets();
+const auditors = new Buckets();
 const leases = new Leases();
 
 export interface Limiter {
@@ -407,6 +416,8 @@ export interface Limiter {
   checkFailures(address: string | undefined): void;
   /** An authentication from this address failed. */
   failed(address: string | undefined): void;
+  /** An audit entry an app writes: for the caller it serves, then the app's total. */
+  audit(tenantId: string, appId: string, principal: Pick<Principal, "kind" | "userId" | "appId">): Promise<void>;
 }
 
 export function createLimiter(env: Pick<PlatformEnv, "RATELIMIT" | "ROOTSTOCK_RATE_LIMITS" | "ROOTSTOCK_OBJECTS">): Limiter {
@@ -441,6 +452,12 @@ export function createLimiter(env: Pick<PlatformEnv, "RATELIMIT" | "ROOTSTOCK_RA
     },
     failed(address) {
       if (address !== undefined) failures.take(address, limits.failure);
+    },
+    async audit(tenantId, appId, principal) {
+      // A client without a user is counted with the app: the platform has no address for it here.
+      const r = auditors.take(tenantId + "/" + appId + " " + (callerKey(principal, undefined) ?? "app:" + appId), limits.auditCaller);
+      if (!r.granted) throw rateLimited("auditCaller", r.waitMs);
+      await total("audit:" + tenantId + ":" + appId, "audit");
     },
   };
 }

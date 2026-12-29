@@ -23,7 +23,7 @@ export default defineWorker<{ DB: SqlDatabase }>({
 ```
 
 - `ctx.principal`: who is calling, as the gateway established it; `scopes` is already the effective set (`"*"` = all).
-- `env.RS`: `app(id).fetch()`, `host().fetch()`, `asUser(id)`, `tenantId`, `appId`, `deployment`, `resources`.
+- `env.RS`: `app(id).fetch()`, `host().fetch()`, `asUser(id)`, `audit({ action, target?, detail? })` (an entry in the tenant's audit log, as the app), `tenantId`, `appId`, `deployment`, `resources`.
 - `request.url` is the app's own path (`/notes`), without the gateway's `/<tenant>/<appId>` prefix.
 - `requireScope(ctx, ...scopes)`, `requireUser(ctx)`, `hasScope(principal, scope)`, `principalOf(request)`.
 

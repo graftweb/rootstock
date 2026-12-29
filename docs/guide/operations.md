@@ -166,7 +166,7 @@ the upgrade ([conformance README](../../packages/conformance/README.md#upgrade-d
 - **Usage alerts**: each tenant can register a signed webhook with thresholds per hour or day
   ([getting started: host §11](getting-started-host.md#11-usage-and-alerts)). That is the tenant's tool; as the
   operator, alert on the logs and metrics above.
-- **Audit**: each tenant's changes are in `GET /v1/audit` (100,000 entries for 400 days; export them to keep more).
+- **Audit**: each tenant's changes are in `GET /v1/audit`, with the entries its apps write (`source=app`) (100,000 entries for 400 days; export them to keep more).
   Watch for actions you did not expect: `tenant.put` (a changed issuer or JWKS hands a tenant to someone else),
   `policy.put`, `secret.put`, `grant.put`, and `app.suspend` by `platform`.
 
@@ -244,6 +244,7 @@ canary (`rootstock deploy --canary`) that rolls itself back.
 | Per caller of an app (`caller`); per address without credentials (`anonymousCaller`) | 50/s, burst 100; 5/s, burst 10 | `ROOTSTOCK_RATE_LIMITS` |
 | Token exchanges per tenant (`token`); admin API (`admin`) | 100/s, burst 200; 50/s, burst 100 | `ROOTSTOCK_RATE_LIMITS` |
 | Failed authentications per address (`failure`) | 1/s, burst 20 | `ROOTSTOCK_RATE_LIMITS` |
+| Audit entries an app writes (`audit`); for one caller of it (`auditCaller`) | 20/s, burst 100; 2/s, burst 20 | `ROOTSTOCK_RATE_LIMITS` |
 | Wall clock: requests (to the headers); events | 30 s; 15 min | — |
 | Subrequests per invocation | 1000 | the app's `limits.subrequests` |
 | Request body; package upload | 100 MB; 10 MB | — |

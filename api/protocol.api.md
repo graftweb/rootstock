@@ -5,6 +5,8 @@
 ## @graftweb/rootstock-protocol
 
 ```ts
+export declare const APP_AUDIT_ACTION_PATTERN: RegExp;
+
 export declare const APP_ID_PATTERN: RegExp;
 
 export declare const APP_ORIGIN_KEY = "{key}";
@@ -57,6 +59,12 @@ export type ApiDescription = {
     format: "markdown";
     text: string;
 };
+
+export interface AppAuditEntry {
+    action: string;
+    target?: string;
+    detail?: Record<string, unknown>;
+}
 
 export interface AppDataPurge {
     appId: string;
@@ -156,6 +164,12 @@ export type AuditActor = {
     kind: "operator";
 } | {
     kind: "platform";
+} | {
+    kind: "app";
+    appId: string;
+    principal: PrincipalKind;
+    userId?: string;
+    chain?: string[];
 };
 
 export interface AuditEntry {
@@ -163,6 +177,7 @@ export interface AuditEntry {
     occurredAt: number;
     action: string;
     actor: AuditActor;
+    source: AuditSource;
     appId?: string;
     target?: string;
     detail?: Record<string, unknown>;
@@ -171,6 +186,8 @@ export interface AuditEntry {
 }
 
 export type AuditPage = Page<AuditEntry>;
+
+export type AuditSource = "admin" | "platform" | "app";
 
 export interface AuthManifest {
     scopes?: Record<string, ScopeDeclaration>;
@@ -637,6 +654,10 @@ export declare const MANIFEST_FILE = "rootstock.json";
 
 export declare const MANIFEST_SCHEMA_URL = "https://cdn.jsdelivr.net/npm/@graftweb/rootstock-protocol@0/schema/rootstock.v1.json";
 
+export declare const MAX_APP_AUDIT_BYTES = 4096;
+
+export declare const MAX_APP_AUDIT_TARGET = 256;
+
 export declare const MAX_HOST_API_BYTES: number;
 
 export declare const METRICS: readonly [
@@ -948,6 +969,7 @@ export interface RootstockPlatform {
         granted: boolean;
         reason?: string;
     }>;
+    audit(entry: AppAuditEntry): Promise<void>;
 }
 
 export interface ScheduleInfo {
@@ -1229,6 +1251,8 @@ export declare function appOriginKey(tenantId: string, appId: string): Promise<s
 export declare function appOriginKeyOf(template: AppOriginTemplate, host: string): string | undefined;
 
 export declare function appUrl(gateway: string, tenant: string, appId: string, path?: string): string;
+
+export declare function auditSource(actor: AuditActor): AuditSource;
 
 export declare function authorizationError(message: string, denied: AuthorizationDenied, extra?: Record<string, unknown>): RootstockError;
 
@@ -1642,6 +1666,8 @@ export declare function packageDigestOfHashes(files: Iterable<readonly [
     path: string,
     sha256: string
 ]>): Promise<string>;
+
+export declare function parseAppAuditEntry(v: unknown): AppAuditEntry;
 
 export declare function parseAppOriginTemplate(template: string): AppOriginTemplate;
 

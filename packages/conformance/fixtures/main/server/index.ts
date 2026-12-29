@@ -1,6 +1,6 @@
 // The main conformance fixture: a plain worker (no SDK) that exposes each binding over HTTP and
 // handles platform events on the wire, so the suite checks the platform and nothing else.
-import { decodePrincipal, EVENTS_PATH, PRINCIPAL_HEADER, type BlobStore, type KvStore, type Principal, type Queue, type QueueEvent, type QueueEventResult, type RootstockPlatform, type ScheduledEvent, type SqlDatabase } from "@graftweb/rootstock-protocol";
+import { decodePrincipal, EVENTS_PATH, PRINCIPAL_HEADER, type AppAuditEntry, type BlobStore, type KvStore, type Principal, type Queue, type QueueEvent, type QueueEventResult, type RootstockPlatform, type ScheduledEvent, type SqlDatabase } from "@graftweb/rootstock-protocol";
 
 interface Env {
   DB: SqlDatabase;
@@ -261,6 +261,12 @@ export default {
       );
       return json({ ok: true, value: results });
     }
+
+    // Audit
+    if (path === "/audit" && method === "POST") return attempt(async () => {
+      await env.RS.audit((await request.json()) as AppAuditEntry);
+      return null;
+    });
 
     // Limits
     // Uncaught on purpose: the platform turns its own limit error into E_LIMIT_EXCEEDED.

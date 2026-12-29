@@ -4,7 +4,7 @@
  * admin endpoint is audited without its module doing anything; recordAudit is for changes the
  * platform makes on its own. GET /v1/audit reads the log.
  */
-import { RootstockError, isAppId, type AuditActor, type AuditPage } from "@graftweb/rootstock-protocol";
+import { RootstockError, isAppId, type AuditActor, type AuditPage, type AuditSource } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "./env.js";
 import type { AuditQuery, NewAuditEntry, RegistryObject } from "./control/registry.js";
 import { safeDecode } from "./http.js";
@@ -12,6 +12,8 @@ import { clientIp } from "./ratelimit.js";
 import { objectStub } from "./objects.js";
 
 export type { NewAuditEntry } from "./control/registry.js";
+
+const SOURCES: readonly AuditSource[] = ["admin", "platform", "app"];
 
 /** Most entries one page returns. */
 export const MAX_AUDIT_PAGE = 1000;
@@ -196,6 +198,11 @@ export async function handleAudit(env: PlatformEnv, request: Request, url: URL, 
   if (appId) query.appId = appId;
   const action = q.get("action");
   if (action) query.action = action;
+  const source = q.get("source");
+  if (source) {
+    if (!SOURCES.includes(source as AuditSource)) throw new RootstockError("E_REQUEST_INVALID", "source must be one of " + SOURCES.join(", "), { source });
+    query.source = source as AuditSource;
+  }
   return Response.json((await registry(env, tenantId).audit(query)) satisfies AuditPage);
 }
 
