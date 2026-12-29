@@ -32,6 +32,7 @@ import {
   type Suspension,
   type UsageAlertRule,
 } from "@graftweb/rootstock-protocol";
+import { colo } from "../colo.js";
 import type { PlatformEnv } from "../env.js";
 import type { AppLimitSettings, StoredAppRateLimits } from "../ratelimit.js";
 import { createInfra } from "../infra/index.js";
@@ -394,6 +395,11 @@ export class RegistryObject extends DurableObject<PlatformEnv> {
     const location = this.meta("location");
     if (location !== undefined) out.location = location;
     return out;
+  }
+
+  /** Where this registry runs (Cloudflare's colo), for GET /v1/tenants/{id}/placement. */
+  colo(): Promise<string | null> {
+    return colo();
   }
 
   /** The tenant's location hint, as the registration set it; null when it has none. */

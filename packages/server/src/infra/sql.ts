@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { RootstockError, batchExpectations, checkBudget, checkExpectation, readerBudget, sqlBudget, type SqlBudget, type SqlResult, type SqlValue } from "@graftweb/rootstock-protocol";
+import { colo } from "../colo.js";
 import type { PlatformEnv } from "../env.js";
 import { bookmark, restore } from "./pitr.js";
 import { capture, type Result } from "./result.js";
@@ -90,6 +91,11 @@ export class SqlObject extends DurableObject<PlatformEnv> {
 
   private applied(): AppliedMigration[] {
     return this.records.get<AppliedMigration[]>(MIGRATIONS_KEY) ?? [];
+  }
+
+  /** Where this database runs (Cloudflare's colo), for GET /v1/tenants/{id}/placement. */
+  colo(): Promise<string | null> {
+    return colo();
   }
 
   /**

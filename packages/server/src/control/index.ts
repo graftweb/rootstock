@@ -46,6 +46,7 @@ import {
   type StrikeKind,
   type StrikeRequest,
   type TenantLocation,
+  type TenantPlacement,
   type UserPurgeResult,
 } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv } from "../env.js";
@@ -55,7 +56,10 @@ import type { ActiveApp, Control, ControlDeps, RestorePoint } from "../internal.
 import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./breaker.js";
 import type { BreakerChange, CanaryEnd, PackageChunk, Pointer, ProbeTicket, RegistryObject, Result, StoredPackage, StrikeInput } from "./registry.js";
 import { logObject } from "../observe/index.js";
+import { PLATFORM_OBJECT as PLATFORM_AUTH } from "../auth/auth.js";
+import { requestColo } from "../colo.js";
 import { readLimited, safeDecode } from "../http.js";
+import { resourceObjectName } from "../infra/names.js";
 import { checkWithinCeiling, describeAppLimits, parseAppLimitSettings, type AppLimitSettings, type StoredAppRateLimits } from "../ratelimit.js";
 import { zipEntries } from "./zip.js";
 import { largeOp } from "../largeops.js";
@@ -163,6 +167,38 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     pointers.set(key, { at: Date.now(), value });
     if (value) rememberLocation(tenantId, value.location);
     return value;
+  }
+
+  /** Where a registered tenant's objects run; their own outbound requests tell (colo.ts). Only on Cloudflare. */
+  async function placement(request: Request, tenantId: string, appIds: string[]): Promise<TenantPlacement> {
+    if (!TENANT_ID_PATTERN.test(tenantId)) throw new RootstockError("E_REQUEST_INVALID", "not a valid tenant id");
+    for (const appId of appIds) if (!isAppId(appId)) throw new RootstockError("E_REQUEST_INVALID", appId + " is not an app id");
+    // Asking an object creates it: only a registered tenant's.
+    const platform = objectStub(env, "AUTH", PLATFORM_AUTH) as unknown as { run(method: string, args: unknown[]): Promise<string[]> };
+    if (!(await platform.run("tenantIds", [])).includes(tenantId)) throw new RootstockError("E_NOT_FOUND", "no tenant " + tenantId);
+    const hint = ((await registry(tenantId).location()) as string | null) ?? undefined;
+    const out: TenantPlacement = { tenantId, platform: "workerd", ...(hint ? { hint: hint as TenantPlacement["hint"] } : {}) };
+    const databases: [string, string[]][] = [];
+    for (const appId of appIds) {
+      const p = await pointer(tenantId, appId, true);
+      if (!p) throw new RootstockError("E_NO_DEPLOYMENT", appId + " has no active deployment", { appId });
+      databases.push([appId, Object.entries(p.manifest.resources ?? {}).filter(([, r]) => r.type === "sql").map(([b]) => b)]);
+    }
+    const gateway = requestColo(request);
+    if (gateway === undefined) return out;
+    const sql = (name: string) => objectStub(env, "SQL", name) as unknown as { colo(): Promise<string | null> };
+    const apps: Record<string, Record<string, string | null>> = {};
+    for (const [appId, bindings] of databases) {
+      apps[appId] = Object.fromEntries(await Promise.all(bindings.map(async (b) => [b, await sql(resourceObjectName(tenantId, appId, "sql", b)).colo()] as const)));
+    }
+    return {
+      ...out,
+      platform: "cloudflare",
+      gateway,
+      registry: (await registry(tenantId).colo()) as string | null,
+      auth: await (objectStub(env, "AUTH", tenantId) as unknown as { colo(): Promise<string | null> }).colo(),
+      ...(appIds.length > 0 ? { apps } : {}),
+    };
   }
 
   async function placeTenant(tenantId: string, location: TenantLocation | undefined): Promise<void> {
@@ -322,6 +358,11 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       const pkg = (await catalog().hasPackage(digest)) as StoredPackage | null;
       if (!pkg) throw new RootstockError("E_NOT_FOUND", "no package with this digest in the catalog", { digest });
       return packageZip(pkg, (await catalog().packageFiles(digest)) as Record<string, Uint8Array>, pkg.manifest.id);
+    }
+    const pl = /^\/v1\/tenants\/([^/]+)\/placement$/.exec(url.pathname);
+    if (pl) {
+      if (request.method !== "GET") return Response.json({ error: { code: "E_NOT_FOUND", message: "method not allowed" } }, { status: 405, headers: { Allow: "GET" } });
+      return Response.json(await placement(request, safeDecode(pl[1]!) ?? "", url.searchParams.getAll("app")));
     }
     const c = /^\/v1\/tenants\/([^/]+)\/apps\/([^/]+)\/rate-limit-ceiling$/.exec(url.pathname);
     if (c) {

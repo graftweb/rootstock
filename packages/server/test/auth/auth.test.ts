@@ -25,6 +25,12 @@ describe("tenant registration", () => {
     expect((await s.call("PUT", "/v1/tenants/Bad_Id", { token: "op-key", body: { issuer: "y", jwksUri: "https://y/jwks" } })).status).toBe(400);
   });
 
+  it("does not create the objects of a tenant that is not registered when asked about it", async () => {
+    const s = await setup();
+    for (const method of ["GET", "DELETE"]) expect((await s.call(method, "/v1/tenants/ghost", { token: "op-key" })).status).toBe(404);
+    expect(s.backend.states.has("ghost")).toBe(false);
+  });
+
   it("keeps a location hint the operator gives, and tells control", async () => {
     const s = await setup();
     const placed: unknown[] = [];

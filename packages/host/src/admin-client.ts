@@ -38,6 +38,7 @@ import type {
   SecretInfo,
   SharedResourceInfo,
   Tenant,
+  TenantPlacement,
   NamedCeiling,
   TenantAuthPolicy,
   TenantRegistration,
@@ -312,6 +313,9 @@ export function createOperatorClient(options: { url: string; operatorKey: string
     putTenant: (tenantId: string, registration: TenantRegistration) => json<Tenant>(call({ method: "PUT", path: path(tenantId), json: registration })),
     getTenant: (tenantId: string) => json<Tenant>(call({ method: "GET", path: path(tenantId) })),
     deleteTenant: (tenantId: string) => none(call({ method: "DELETE", path: path(tenantId) })),
+    /** Where the tenant's objects run on Cloudflare (with apps: their SQL databases too); for diagnosis. */
+    getPlacement: (tenantId: string, apps: string[] = []) =>
+      json<TenantPlacement>(call({ method: "GET", path: path(tenantId) + "/placement" + (apps.length ? "?" + apps.map((a) => "app=" + encodeURIComponent(a)).join("&") : "") })),
     /** Count a strike against an app's circuit breaker (the watchdog of rootstock serve reports restarts this way). */
     strike: (tenantId: string, appId: string, request: StrikeRequest) => json<AppSuspension>(call({ method: "POST", path: path(tenantId) + "/apps/" + seg(appId) + "/strikes", json: request })),
     /** How far the tenant may raise an app's rate limits, above the platform's ceiling or below it. */

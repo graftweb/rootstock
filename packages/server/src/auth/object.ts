@@ -3,6 +3,7 @@
  * callers reach them through durableBackend in ./auth.ts.
  */
 import { DurableObject } from "cloudflare:workers";
+import { colo } from "../colo.js";
 import type { PlatformEnv } from "../env.js";
 import { AuthState } from "./store.js";
 import type { AuthMethod } from "./store.js";
@@ -13,6 +14,11 @@ export class AuthObject extends DurableObject<PlatformEnv> {
   constructor(ctx: DurableObjectState, env: PlatformEnv) {
     super(ctx, env);
     this.state = new AuthState(ctx.storage.sql);
+  }
+
+  /** Where this object runs (Cloudflare's colo), for GET /v1/tenants/{id}/placement. */
+  colo(): Promise<string | null> {
+    return colo();
   }
 
   run(method: AuthMethod, args: unknown[]): unknown {
