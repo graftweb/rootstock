@@ -520,6 +520,10 @@ export declare const ERRORS: {
         readonly status: 503;
         readonly hint: "The worker exceeded its CPU, memory or subrequest limit.";
     };
+    readonly E_CONTEXT_EXPIRED: {
+        readonly status: 503;
+        readonly hint: "env.RS works only within its invocation's wall clock (30 s for a request, until its headers; 10 min for an event): a streamed response or waitUntil that goes on longer cannot call other apps or the host. Its bindings (SQL, KV, blobs, queues) still work; hand longer work to a queue.";
+    };
     readonly E_EGRESS_DENIED: {
         readonly status: 403;
         readonly hint: "Outbound fetch to this origin is not granted; add it to egress in rootstock.json and have the host grant it.";

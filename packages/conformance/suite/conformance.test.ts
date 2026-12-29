@@ -746,6 +746,15 @@ describe("limits", () => {
     expect(JSON.parse(body).error.code).toBe("E_LIMIT_EXCEEDED");
   });
 
+  // The wall clock ends at the response's headers: a stream may go on, but env.RS stops with the wall clock.
+  it.runIf(process.env.CONFORMANCE_SLOW)("refuses env.RS after the wall clock with E_CONTEXT_EXPIRED, and keeps the bindings", async () => {
+    const r = await t.call(MAIN, "/limits/late?ms=31000");
+    expect(r.status).toBe(200);
+    const lines = (await r.text()).trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines[1]).toEqual({ peer: { status: 503, code: "E_CONTEXT_EXPIRED" } });
+    expect(lines[2]).toMatchObject({ sql: { ok: true } });
+  }, 60_000);
+
   // Neither platform bounds an app's CPU; the gateway's wall clock does. On workerd a busy loop
   // holds the thread the gateway runs on, so this runs against remote targets only (docs/design §1).
   it.runIf(remote)("answers a busy loop past the wall clock with E_LIMIT_EXCEEDED", async () => {

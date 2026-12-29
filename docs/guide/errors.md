@@ -58,6 +58,7 @@ The three refusals for a missing permission (`E_FORBIDDEN`, `E_SCOPE_NOT_GRANTED
 | `E_EGRESS_DENIED` | 403 | `fetch()` to an origin the host did not grant. | List it in `egress` in `rootstock.json`; the host grants `net:<origin>`. |
 | `E_RATE_LIMITED` | 429 | Too many requests: `detail.limit` names the bucket (`app`, `anonymous`, `caller`, `anonymousCaller`, `token`, `admin`, `failure`). | Retry after `Retry-After` (also `detail.retryAfter`, seconds). |
 | `E_LIMIT_EXCEEDED` | 503 | The worker went over a time, memory or subrequest limit. | Do less per request; move work to a queue. |
+| `E_CONTEXT_EXPIRED` | 503 | `env.RS.app()` or `env.RS.host()` after the invocation's wall clock (30 s to a request's headers, 10 min for an event): from a streamed response that goes on, a `waitUntil`, or a handle kept in a global. `detail.expiredAt` says when it ended. | Call other apps and the host before answering; the bindings still work in a long stream; hand longer work to a queue. |
 | `E_PAYLOAD_TOO_LARGE` | 413 | The request body is over the tenant's limit. | Upload large files in parts, or directly to a blob binding. |
 
 ## Requests

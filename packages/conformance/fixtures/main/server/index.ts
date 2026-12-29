@@ -243,6 +243,22 @@ export default {
       for (let i = 0; i < 40; i++) await env.CACHE.get("limit-" + i);
       return json({ ok: true, value: 40 });
     }
+    // A streamed answer that goes on past the wall clock (?ms=), then uses env.RS and a binding.
+    if (path === "/limits/late") {
+      const ms = Number(url.searchParams.get("ms") ?? 31_000);
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const line = (v: unknown) => controller.enqueue(new TextEncoder().encode(JSON.stringify(v) + "\n"));
+          line({ started: true });
+          await new Promise((r) => setTimeout(r, ms));
+          const peer = await env.RS.app("conformance.peer").fetch("/whoami");
+          line({ peer: { status: peer.status, code: ((await peer.json()) as { error?: { code?: string } }).error?.code } });
+          line({ sql: await (await attempt(() => env.DB.prepare("SELECT 1 AS one").all())).json() });
+          controller.close();
+        },
+      });
+      return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
+    }
     if (path === "/limits/cpu") {
       let x = 0;
       for (let i = 0; i < 3e10; i++) x = (x + i) % 1000003;
