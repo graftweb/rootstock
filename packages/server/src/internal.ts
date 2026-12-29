@@ -2,7 +2,7 @@
  * Contracts between the server's modules. Each directory implements its part; the gateway
  * composes them. Change a contract here, in its own commit, before relying on the change.
  */
-import type { AuditActor, Deployment, DeploymentCheck, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
+import type { AppGrant, AppGrantInput, AuditActor, AuthRequests, Deployment, DeploymentCheck, Permission, PlatformEvent, PlatformEventOutcome, Principal, RootstockManifest, StrikeKind, Suspension } from "@graftweb/rootstock-protocol";
 import type { PlatformEnv, WorkerCode } from "./env.js";
 import type { StoredAppRateLimits } from "./ratelimit.js";
 
@@ -40,6 +40,23 @@ export interface Auth {
   hasTenant(tenantId: string): Promise<boolean>;
   /** Handle /v1/token, /.well-known/jwks.json and the auth part of the admin API; undefined when the path is not auth's. */
   handle(request: Request, url: URL): Promise<Response | undefined>;
+  /** Grants decided with a deployment (POST /deployments with grant or requireGrant). */
+  grants: DeployGrants;
+}
+
+/** What control needs of an app's grant when a deployment decides it. */
+export interface DeployGrants {
+  /** How long other isolates may go on reading a grant from before a write (ROOTSTOCK_AUTH_CACHE_MS). */
+  propagationMs: number;
+  get(tenantId: string, appId: string): Promise<AppGrant | undefined>;
+  /** A grant body checked as PUT /grant checks it: throws E_REQUEST_INVALID. */
+  parse(body: unknown): AppGrantInput;
+  /** Write it when the grant's revision is still ifMatch (0 or undefined: no grant yet); E_CONFLICT otherwise. */
+  put(tenantId: string, appId: string, grant: AppGrantInput, ifMatch: number | undefined): Promise<AppGrant>;
+  /** Put a grant back as it was before a write (undefined: there was none), if nobody changed it since. Never throws. */
+  restore(tenantId: string, appId: string, previous: AppGrant | undefined, written: AppGrant): Promise<void>;
+  /** What a manifest asks for and what the grant lacks. */
+  requests(manifest: RootstockManifest, grant: AppGrant | undefined): Promise<AuthRequests>;
 }
 
 export interface InfraGrant {
@@ -60,6 +77,8 @@ export interface AuthDeps {
   manifest?(tenantId: string, appId: string): Promise<RootstockManifest | undefined>;
   /** After DELETE /v1/tenants/{id}: delete the tenant's apps and data. */
   tenantDeleted?(tenantId: string): Promise<void>;
+  /** The manifest of a stored package of the app (or of one of its drafts); undefined when there is none. */
+  packageManifest?(tenantId: string, appId: string, digest: string): Promise<RootstockManifest | undefined>;
 }
 
 /** src/control */
@@ -91,6 +110,8 @@ export interface Control {
   probeDone(tenantId: string, appId: string, requestId: string, passed: boolean): Promise<void>;
   /** Handle the deployment part of the admin API; undefined when the path is not control's. */
   handle(request: Request, url: URL, tenantId: string): Promise<Response | undefined>;
+  /** The manifest of a stored package of the app (or of one of its drafts); undefined when there is none. */
+  packageManifest(tenantId: string, appId: string, digest: string): Promise<RootstockManifest | undefined>;
 }
 
 /** What control needs from the other modules. src/control exports createControl(env: PlatformEnv, deps: ControlDeps): Control. */
@@ -101,6 +122,8 @@ export interface ControlDeps {
    * (the runtime). Without it deployments are not checked (result "none").
    */
   check?(tenantId: string, app: ActiveApp): Promise<DeploymentCheck>;
+  /** Grants decided with a deployment; without it, POST /deployments refuses grant and requireGrant. */
+  grants?: DeployGrants;
 }
 
 export interface ActiveApp {

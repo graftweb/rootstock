@@ -145,6 +145,7 @@ export declare function createAdminClient(options: AdminClientOptions): {
     putRateLimits: (appId: string, settings: AppRateLimitSettings) => Promise<AppRateLimits>;
     deleteRateLimits: (appId: string) => Promise<AppRateLimits>;
     getAuthRequests: (appId: string) => Promise<AuthRequests>;
+    getPackageAuthRequests: (appId: string, digest: string) => Promise<AuthRequests>;
     getGrant(appId: string): Promise<AppGrant | undefined>;
     putGrant: (appId: string, grant: AppGrantInput, options?: {
         ifMatch?: number;

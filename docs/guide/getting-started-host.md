@@ -108,6 +108,20 @@ await admin.putSecret("com.example.notes", "STRIPE_KEY", value);
 
 To show a person one list for a Graft app — what its front end asks of Graft and its backend of Rootstock — use `describeInstall({ graft: manifest, rootstock: req, graftGrant })` from `@graftweb/rootstock-graft/host`: items marked `granted: false` are new, `warnings` flag a front end and backend that do not fit, and `markdown` renders it. It decides nothing.
 
+**Decide before the switch.** For an upgrade, decide on the new package before it takes traffic, so that its new requests are not refused in between:
+
+```ts
+const asked = await admin.getPackageAuthRequests("com.example.notes", digest);   // the uploaded package, against the current grant
+// show asked.missing, then deploy with the grant in one call:
+await admin.deploy("com.example.notes", {
+  digest,
+  grant: { app: asked.requested.app, delegate: asked.requested.delegate, offline: asked.requested.offline, basedOnManifest: asked.manifestHash, ifMatch: asked.grant?.revision },
+  requireGrant: true,
+});
+```
+
+`grant` is checked before the migrations (`E_CONFLICT` when `ifMatch` is not the current revision) and written right before the switch, or before a canary starts; the switch then waits `ROOTSTOCK_AUTH_CACHE_MS` (default 2 s), so no isolate serves the new version with the old grant. When the switch fails, the grant is put back as it was. `requireGrant: true` refuses the deployment while the grant (the new one, if given) lacks anything the package asks for: `E_SCOPE_NOT_GRANTED` with `detail.missing`, before the migrations and once more right before the switch; the active deployment stays. The answer's `grantRevision` is the revision written.
+
 A permission is `{ resource, access }`: `app:<appId>` with scope names, `host:<scope>` with `["call"]`, `infra:<kv|blob>:<name>` with `["r"]` or `["r","w"]`, `net:<origin>` with `["fetch"]`, `public:<path prefix>` with `["anonymous"]`. `"*"` in `access`, `app:*` and `host:*` are wildcards for a host that trusts silently. Decisions apply to running deployments at once; a newer version's new requests stay off until you grant them.
 
 A shared resource (`infra:kv:<name>`, `infra:blob:<name>`) belongs to the tenant, not to an app. Its quota is its own, the same for every app that writes to it (100 MB by default):

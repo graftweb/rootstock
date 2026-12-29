@@ -161,6 +161,8 @@ export function createAdminClient(options: AdminClientOptions) {
     deleteRateLimits: (appId: string) => json<AppRateLimits>(call({ method: "DELETE", path: app(appId) + "/rate-limits" })),
     // authorization
     getAuthRequests: (appId: string) => json<AuthRequests>(call({ method: "GET", path: app(appId) + "/auth-requests" })),
+    /** What a stored package asks for, against the current grant: decide before deploying it (deploy's grant or requireGrant). */
+    getPackageAuthRequests: (appId: string, digest: string) => json<AuthRequests>(call({ method: "GET", path: app(appId) + "/packages/" + seg(digest) + "/auth-requests" })),
     /** The grant, or undefined when there is none. */
     async getGrant(appId: string): Promise<AppGrant | undefined> {
       try {

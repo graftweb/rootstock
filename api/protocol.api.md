@@ -345,6 +345,10 @@ export interface DeployRequest {
     digest: string;
     expectedActive?: string | null;
     canary?: CanaryOptions;
+    grant?: AppGrantInput & {
+        ifMatch?: number;
+    };
+    requireGrant?: boolean;
 }
 
 export interface Deployment {
@@ -364,6 +368,7 @@ export interface Deployment {
     check?: DeploymentCheck;
     canary?: CanaryState;
     restoredBefore?: string;
+    grantRevision?: number;
 }
 
 export interface DeploymentCheck {

@@ -26,10 +26,11 @@ export function compose(env: PlatformEnv, ctx: { exports: unknown }): Modules {
   const auth = createAuth(env, {
     manifest: async (tenantId, appId) => (await control.active(tenantId, appId))?.manifest,
     tenantDeleted: (tenantId) => control.deleteTenant(tenantId),
+    packageManifest: (tenantId, appId, digest) => control.packageManifest(tenantId, appId, digest),
   });
   const infra = createInfra(env, { auth });
   // control's smoke check runs on the runtime, created after it.
-  const control = createControl(env, { infra, check: (tenantId, app) => check(tenantId, app) });
+  const control = createControl(env, { infra, check: (tenantId, app) => check(tenantId, app), grants: auth.grants });
   const runtime = createRuntime(env, exports, { infra, auth, control }, { bindingsShim: BINDINGS_SHIM_SOURCE });
   const observe = createObserve(env);
 

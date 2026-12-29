@@ -7,7 +7,7 @@ import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promis
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appOrigin, appUrl, packageDigest, type CanaryOptions, type Deployment, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
+import { appOrigin, appUrl, packageDigest, type CanaryOptions, type Deployment, type DeployRequest, type ErrorBody, type Permission, type ResourceDecision } from "@graftweb/rootstock-protocol";
 import { createAdminClient, createOperatorClient, createTokenClient, generateSigningKey, type AdminClient, type TokenClient } from "@graftweb/rootstock-host";
 import { build } from "../../cli/src/build.js";
 import { writeZip } from "../../cli/src/zip.js";
@@ -24,6 +24,8 @@ export interface Tenant {
    * fixture's own in rootstock.json before it is built.
    */
   deploy(fixture: string, options?: DeployFixtureOptions): Promise<Deployment>;
+  /** Build and upload a fixture without deploying it; resolves to the app and the package's digest. */
+  upload(fixture: string, options?: DeployFixtureOptions): Promise<{ appId: string; digest: string }>;
   /** Grant an app every permission and resource its active deployment asks for. */
   grantAll(appId: string, extra?: { app?: Permission[]; delegate?: Permission[]; resources?: Partial<ResourceDecision>[] }): Promise<void>;
   /** Call an app: as a user (default "alice"), anonymously with a client token, or with no credentials. */
@@ -40,6 +42,9 @@ export interface DeployFixtureOptions {
   id?: string;
   manifest?: Record<string, unknown>;
   canary?: CanaryOptions;
+  /** DeployRequest.grant and requireGrant. */
+  grant?: DeployRequest["grant"];
+  requireGrant?: boolean;
 }
 
 const fixtureDir = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -55,7 +60,7 @@ export async function createTenant(target: Target): Promise<Tenant> {
   const admin = createAdminClient({ url: target.url, tenantId, key });
   const tokens = createTokenClient({ url: target.url, issuer, key });
 
-  async function deploy(fixture: string, options: DeployFixtureOptions = {}): Promise<Deployment> {
+  async function upload(fixture: string, options: DeployFixtureOptions = {}): Promise<{ appId: string; digest: string }> {
     let dir = fixtureDir(fixture);
     let copy: string | undefined;
     if (options.manifest) {
@@ -76,7 +81,17 @@ export async function createTenant(target: Target): Promise<Tenant> {
     }
     const appId = options.app ?? options.id ?? built.manifest.id;
     await admin.putPackage(appId, digest, zip as Uint8Array<ArrayBuffer>);
-    let d = await admin.deploy(appId, { digest, ...(options.canary ? { canary: options.canary } : {}) });
+    return { appId, digest };
+  }
+
+  async function deploy(fixture: string, options: DeployFixtureOptions = {}): Promise<Deployment> {
+    const { appId, digest } = await upload(fixture, options);
+    let d = await admin.deploy(appId, {
+      digest,
+      ...(options.canary ? { canary: options.canary } : {}),
+      ...(options.grant ? { grant: options.grant } : {}),
+      ...(options.requireGrant ? { requireGrant: true } : {}),
+    });
     const until = Date.now() + 60_000;
     while (d.status !== "active" && d.status !== "failed" && d.status !== "canary") {
       if (Date.now() > until) throw new Error(`deployment ${d.id} still ${d.status}`);
@@ -139,6 +154,7 @@ export async function createTenant(target: Target): Promise<Tenant> {
     admin,
     tokens,
     deploy,
+    upload,
     grantAll,
     call,
     callOrigin,

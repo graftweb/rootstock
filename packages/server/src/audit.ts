@@ -35,7 +35,7 @@ type Rule = [method: string, pattern: RegExp, action: string, detail?: AuditRout
 // Paths after /v1/apps/{appId}; group 1 of each pattern, if any, is the target.
 const APP_RULES: Rule[] = [
   ["PUT", /^\/packages\/([^/]+)$/, "package.upload"],
-  ["POST", /^\/deployments$/, "deployment.create", pick("id", "version", "digest")],
+  ["POST", /^\/deployments$/, "deployment.create", pick("id", "version", "digest", "grantRevision")],
   ["POST", /^\/rollback$/, "deployment.rollback", pick("id", "version", "digest")],
   ["POST", /^\/promote$/, "deployment.promote", pick("id", "version", "digest")],
   ["POST", /^\/restore$/, "deployment.restore", pick("id", "version", "digest", "restoredBefore")],
