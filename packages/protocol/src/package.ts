@@ -16,6 +16,11 @@ export const PACKAGE_EXTENSION = ".rootstock";
 export const PACKAGE_MEDIA_TYPE = "application/vnd.rootstock.package+zip";
 /** A package digest: 64 lowercase hex digits. */
 export const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+/**
+ * A package's source directory: the files the package was built from, for tools that change the app. They count
+ * toward the digest and can be downloaded, but are never loaded as modules, migrations or API descriptions.
+ */
+export const SOURCE_DIR = "source/";
 /** A migration file name: a positive sequence number of at least four digits, then a name. */
 export const MIGRATION_PATTERN = /^(\d{4,})_[A-Za-z0-9_.-]+\.sql$/;
 
@@ -56,6 +61,22 @@ export function packageDigestOfHashes(files: Iterable<readonly [path: string, sh
   let list = "";
   for (const [path, hash] of entries) list += hash + "  " + path + "\n";
   return sha256Hex(list);
+}
+
+/**
+ * The digest of a package's source: packageDigest() of the files under SOURCE_DIR, with paths relative to it, so
+ * the same files kept elsewhere (a checkout, an archive) have the same digest. undefined when there are none.
+ */
+export async function sourceDigest(files: Iterable<readonly [path: string, content: Uint8Array]>): Promise<string | undefined> {
+  const hashes: [string, string][] = [];
+  for (const [path, content] of files) if (path.startsWith(SOURCE_DIR)) hashes.push([path, await sha256Hex(content)]);
+  return sourceDigestOfHashes(hashes);
+}
+
+/** sourceDigest() from each file's hex(sha256(content)); files outside SOURCE_DIR are ignored. */
+export async function sourceDigestOfHashes(files: Iterable<readonly [path: string, sha256: string]>): Promise<string | undefined> {
+  const source = [...files].filter(([path]) => path.startsWith(SOURCE_DIR)).map(([path, hash]) => [path.slice(SOURCE_DIR.length), hash] as const);
+  return source.length ? packageDigestOfHashes(source) : undefined;
 }
 
 export interface MigrationFile {

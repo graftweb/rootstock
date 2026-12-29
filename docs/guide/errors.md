@@ -40,7 +40,7 @@ The three refusals for a missing permission (`E_FORBIDDEN`, `E_SCOPE_NOT_GRANTED
 | Code | HTTP | When | What to do |
 |---|---|---|---|
 | `E_MANIFEST_INVALID` | 422 | `rootstock.json` does not validate; `detail` lists each issue with its path. | `rootstock check` reports the same issues locally. |
-| `E_PACKAGE_INVALID` | 422 | The digest does not match the content, or a file is missing or has a bad path. | Upload what `rootstock build` produced, with the digest it printed. |
+| `E_PACKAGE_INVALID` | 422 | The digest does not match the content, a file is missing or has a bad path, or `provenance.source.digest` does not match the files under `source/` (`detail.actual`). | Upload what `rootstock build` produced, with the digest it printed. |
 | `E_MIGRATION_FAILED` | 422 | A migration failed; nothing was switched. | Fix the new migration and deploy again. Never edit one already applied. |
 | `E_MIGRATION_CHANGED` | 422 | A migration that was already applied was edited, removed or reordered. | Add a new migration instead; `rootstock check --against` catches this. |
 | `E_DEPLOY_CHECK_FAILED` | 422 | The new deployment failed its smoke check after its migrations: loading the worker threw or hung, or its health handler answered with something other than a 2xx or 404, or took over 10 s. Nothing was switched; the migrations stay applied. `detail` has `status` and `cause`, and the app's log has the `health` event with the exceptions it logged. | Fix the code and deploy again. Migrations must be compatible with the active code (expand/contract), as during any switch. |

@@ -11,8 +11,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createOperatorClient } from "@graftweb/rootstock-host";
-import { appOriginKey, packageDigest } from "@graftweb/rootstock-protocol";
+import { appOriginKey, packageDigest, sourceDigest } from "@graftweb/rootstock-protocol";
 import { workerdConfig, workerdDirectories } from "../src/workerd.js";
+import { readZip } from "../src/control/zip.js";
 import { hostCredentials } from "./helpers/host-jwt.js";
 import { freePorts, untilReady } from "./helpers/port.js";
 import { storedZip } from "./helpers/zip.js";
@@ -511,6 +512,55 @@ describe("gateway, control and runtime on workerd", () => {
     expect(((await failed.json()) as { error: { code: string } }).error.code).toBe("E_MIGRATION_FAILED");
     const history = (await (await admin("/v1/apps/com.acme.db/deployments")).json()) as { items: { status: string; digest: string }[] };
     expect(history.items.map((d) => d.status)).toEqual(["failed", "active"]);
+  });
+
+  it("keeps a package's source out of its modules, and serves it", async () => {
+    const enc = new TextEncoder();
+    const source: Record<string, string> = {
+      // Neither is loaded: a module that throws, and JSON with comments.
+      "source/server/index.js": "throw new Error('the source was loaded');",
+      "source/tsconfig.json": "{ // comments\n}",
+    };
+    const entries = (files: Record<string, string>) => Object.entries(files).map(([p, c]) => [p, enc.encode(c)] as const);
+    const digestOfSource = (await sourceDigest(entries(source)))!;
+    const manifest = (provenance: unknown) => JSON.stringify({ rootstock: 1, id: "com.acme.src", version: "1.0.0", compatibilityDate: "2026-12-01", provenance });
+    const put = async (files: Record<string, string>) => {
+      const digest = await packageDigest(entries(files));
+      return { digest, res: await admin("/v1/apps/com.acme.src/packages/" + digest, { method: "PUT", body: storedZip(files) }) };
+    };
+
+    const wrong = await put({ "rootstock.json": manifest({ source: { digest: "0".repeat(64) } }), "worker/index.js": "export default { fetch: () => new Response('ok') };", ...source });
+    expect(wrong.res.status).toBe(422);
+    expect(await wrong.res.json()).toMatchObject({ error: { code: "E_PACKAGE_INVALID", detail: { actual: digestOfSource } } });
+
+    const provenance = { source: { digest: digestOfSource, url: "https://git.example.com/src@abc" }, builder: "test" };
+    const files = { "rootstock.json": manifest(provenance), "worker/index.js": "export default { fetch: () => new Response('ok') };", ...source };
+    const ok = await put(files);
+    expect(ok.res.status).toBe(201);
+    const dep = await admin("/v1/apps/com.acme.src/deployments", { method: "POST", body: JSON.stringify({ digest: ok.digest }) });
+    expect(dep.status, await dep.clone().text()).toBe(201);
+    expect(await (await asHost("/acme/com.acme.src/")).text()).toBe("ok");
+    expect(await (await admin("/v1/apps/com.acme.src/describe")).json()).toMatchObject({ provenance });
+
+    for (const which of [ok.digest, "active"]) {
+      const res = await admin("/v1/apps/com.acme.src/packages/" + which + "/source");
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("application/zip");
+      expect(res.headers.get("rootstock-package-digest")).toBe(ok.digest);
+      expect(res.headers.get("rootstock-source-digest")).toBe(digestOfSource);
+      const zip = await readZip(new Uint8Array(await res.arrayBuffer()), { maxEntries: 10, maxBytes: 1 << 20 });
+      expect([...zip.keys()]).toEqual(["server/index.js", "tsconfig.json"]);
+      expect(new TextDecoder().decode(zip.get("tsconfig.json"))).toBe(source["source/tsconfig.json"]);
+    }
+    expect((await admin("/v1/apps/com.acme.other/packages/" + ok.digest + "/source")).status).toBe(404);
+    expect((await admin("/v1/apps/com.acme.src/packages/" + ok.digest + "/source", { method: "PUT" })).status).toBe(405);
+
+    // Without source/ files, provenance names source kept elsewhere; there is nothing to download.
+    const bare = await put({ "rootstock.json": manifest({ source: { digest: "1".repeat(64), url: "https://git.example.com/src@def" } }), "worker/index.js": "export default {};" });
+    expect(bare.res.status).toBe(201);
+    const none = await admin("/v1/apps/com.acme.src/packages/" + bare.digest + "/source");
+    expect(none.status).toBe(404);
+    expect(((await none.json()) as { error: { code: string } }).error.code).toBe("E_NOT_FOUND");
   });
 
   it("refuses a deployment whose required secrets are not set, before migrating", async () => {

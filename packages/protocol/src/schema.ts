@@ -137,5 +137,22 @@ export const manifestSchema = {
       additionalProperties: false,
       properties: { cpuMs: { type: "integer", minimum: 1 }, subrequests: { type: "integer", minimum: 0 } },
     },
+    provenance: {
+      type: "object",
+      additionalProperties: false,
+      description: "Where the package comes from. Rootstock only checks it.",
+      properties: {
+        source: {
+          type: "object",
+          required: ["digest"],
+          additionalProperties: false,
+          properties: {
+            digest: { type: "string", pattern: "^[0-9a-f]{64}$", description: "sourceDigest() of the package's source/ files, or of source kept elsewhere." },
+            url: { type: "string", pattern: "^https?://", maxLength: 2048, description: "Where the source is kept, such as a repository at a commit." },
+          },
+        },
+        builder: { type: "string", pattern: "^\\S", maxLength: 256, description: "The tool that built the package." },
+      },
+    },
   },
 } as const;

@@ -11,6 +11,7 @@ import { appUrl, base64urlEncode, signJwt, type DeploymentGroup, type Deployment
 import { createOperatorClient } from "@graftweb/rootstock-host";
 import { startTarget, type Target } from "./target.js";
 import { createTenant, errorCode, type Tenant } from "./tenant.js";
+import { readZip } from "../../cli/src/zip.js";
 
 type Outcome<T = unknown> = { ok: true; value: T } | { ok: false; code?: string; message: string };
 
@@ -559,6 +560,19 @@ describe("deployments", () => {
     await t.deploy("secret");
     await t.grantAll("conformance.secret");
     expect(await (await t.call("conformance.secret", "/")).json()).toEqual({ set: true, length: 6 });
+  });
+
+  it("serves the source a package carries, and names it in describe", async () => {
+    const app = "conformance.sourced";
+    await t.deploy("peer", { id: app, source: true });
+    const { provenance } = await t.admin.describe(app);
+    expect(provenance).toMatchObject({ source: { digest: expect.stringMatching(/^[0-9a-f]{64}$/) }, builder: expect.stringMatching(/^@graftweb\/rootstock-cli@/) });
+    const source = await t.admin.getPackageSource(app, "active");
+    expect(source.sourceDigest).toBe(provenance!.source!.digest);
+    const files = readZip(source.zip);
+    expect([...files.keys()].sort()).toEqual(["rootstock.json", "server/index.ts"]);
+    const plain = await t.upload("peer", { id: "conformance.unsourced" });
+    await expect(t.admin.getPackageSource("conformance.unsourced", plain.digest)).rejects.toMatchObject({ code: "E_NOT_FOUND" });
   });
 
   it("answers an app that was never deployed with E_NOT_FOUND or E_NO_DEPLOYMENT", async () => {

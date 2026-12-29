@@ -62,6 +62,7 @@ A manifest **asks**; the host **decides**. Resources, scopes for other apps, off
 | `auth.scopes` | what the backend offers; `principals` among `user`, `app`, `host`, `anonymous` (default `user`, `app`) |
 | `auth.requests` | `app`: permissions for the app's own identity; `delegate`: the most it may do for users (`app:<id>:<scope>`, `host:<scope>`, `infra:<type>:<name>#r` or `#rw`); `offline` |
 | `auth.public` | path prefixes served without credentials, such as webhooks |
+| `provenance` | where the package comes from: `source { digest, url? }` and `builder`; `rootstock build --source` writes it (section 9) |
 | `limits` | `cpuMs`, `subrequests` asked per request; capped by the tenant. `subrequests` (default 1000) counts binding calls, `env.RS` calls and `fetch()` in one request or event, on both platforms; past it the call throws and the request fails with `E_LIMIT_EXCEEDED`. `cpuMs` is not enforced (see the security model) |
 
 `rootstock check` validates the manifest against its JSON Schema and more, and reads the worker's own source: an `env.X` that is no resource, secret or var warns (it would be undefined), and a `requireScope`/`hasScope` with a scope missing from `auth.scopes` is an error (no caller could have it). `rootstock check --against active` also compares your migrations with those of the deployed version. See [Identity and authorization](auth.md) for scopes and principals.
@@ -277,6 +278,8 @@ npx rootstock deploy notes --url https://rs.example.com --key "$ROOTSTOCK_ADMIN_
 
 With Vite, `plugins: [graft(), rootstock()]` (`@graftweb/rootstock-cli/vite`) makes `vite build` write the `.rootstock` next to the `.graft`.
 
+A tool that changes the app later (an AI that improves it, a teammate fixing what runs) needs the source of the deployed version, not only its bundle. `rootstock build notes --source` (`rootstock({ source: true })` with Vite) also packs `rootstock.json`, `package.json` and its lock file, the migrations and the app's own files in the bundle under `source/`, and records their digest in the packaged manifest's `provenance` (`--source-url` adds where the source is kept, such as a repository at a commit). Rootstock never loads `source/`; `GET /v1/apps/{id}/packages/active/source` (`admin.getPackageSource`) gives it back as a ZIP, and `rootstock describe` shows the provenance.
+
 Or the host publishes it from its backend (`admin.putPackage`, `admin.deploy`). Until the host grants what `rootstock.json` asks for, those parts stay off: `GET /v1/apps/{id}/auth-requests` lists what is missing.
 
 ## 10. Manage it
@@ -288,7 +291,7 @@ npx rootstock deployments                  # newest first; * marks the active on
 npx rootstock rollback                     # back to the deployment active before this one; or --to <deployment>
 npx rootstock deploy . --app com.example.notes--draft-1   # a draft: an app of its own, with its own data and grant
 npx rootstock promote com.example.notes--draft-1          # the draft's package becomes the app's next deployment
-npx rootstock describe                     # version, scopes, public paths, API description
+npx rootstock describe                     # version, scopes, public paths, API description, provenance
 npx rootstock secrets list                 # set or not, when, a fingerprint; never the value
 npx rootstock secrets set MAIL_KEY < mail-key.txt         # the value from stdin, or as the next argument
 npx rootstock grant show                   # the grant, and what the active version asks for that it lacks

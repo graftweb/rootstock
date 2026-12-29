@@ -4,6 +4,7 @@
  */
 import type { RootstockManifest } from "./manifest.js";
 import { isAppId } from "./names.js";
+import { SOURCE_DIR } from "./package.js";
 import { manifestSchema } from "./schema.js";
 
 export interface ManifestIssue {
@@ -117,6 +118,11 @@ export function validateManifest(value: unknown): ValidateResult {
     if (sqlDirs.length > 1) {
       const dirs = new Set(sqlDirs.map(([, r]) => (r as { migrations?: string }).migrations ?? "migrations/"));
       if (dirs.size < sqlDirs.length) err("/resources", "each sql resource needs its own migrations directory");
+    }
+    if (typeof m.main === "string" && m.main.startsWith(SOURCE_DIR)) err("/main", "is under " + SOURCE_DIR + ", which is never loaded");
+    for (const [name, r] of sqlDirs) {
+      const dir = (r as { migrations?: unknown }).migrations;
+      if (typeof dir === "string" && dir.startsWith(SOURCE_DIR)) err(ptr("/resources", name) + "/migrations", "is under " + SOURCE_DIR + ", which is never loaded");
     }
     const scopes = isObject(m.auth) && isObject(m.auth.scopes) ? Object.keys(m.auth.scopes) : [];
     for (const s of scopes) if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)*$/.test(s)) warn(ptr("/auth/scopes", s), "scope names are conventionally lowercase \"<resource>.<action>\"");

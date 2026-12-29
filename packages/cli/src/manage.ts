@@ -20,7 +20,7 @@ export const MANAGE_USAGE = `  deployments             List the app's deployment
       --allow-schema-mismatch  Roll back to code that expects an older schema
   promote <draft>         Deploy a draft's package (<id>--draft-<n>) as the next deployment of its app
   canary promote|abort    End the app's running canary (deploy --canary): make it active now, or roll it back
-  describe                The active version, its scopes, public paths and API description
+  describe                The active version, its scopes, public paths, API description and provenance
   secrets list            The app's secrets: whether each is set, when, and a fingerprint (never the value)
   secrets set <NAME> [value]
                           Set a secret; without value, read it from stdin
@@ -188,6 +188,8 @@ export async function runManage(cmd: ManageCommand, argv: string[]): Promise<num
         for (const [name, s] of scopes) lines.push("  " + name + (s.description ? "  " + s.description : ""));
         if (d.public?.length) lines.push("public: " + d.public.join(", "));
         if (d.api) lines.push("api: " + (d.api.format === "openapi" ? "OpenAPI document (--json shows it)" : "Markdown (--json shows it)"));
+        const p = d.provenance;
+        if (p?.source || p?.builder) lines.push("source: " + (p.source ? p.source.digest.slice(0, 12) + (p.source.url ? "  " + p.source.url : "") : "-") + (p.builder ? "  built by " + p.builder : ""));
         return lines.join("\n");
       });
       return 0;

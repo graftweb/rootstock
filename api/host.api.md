@@ -127,6 +127,11 @@ export declare function createAdminClient(options: AdminClientOptions): {
         digest: string;
         zip: Uint8Array;
     }>;
+    getPackageSource(appId: string, digest: string | "active"): Promise<{
+        digest: string;
+        sourceDigest: string;
+        zip: Uint8Array;
+    }>;
     putPackage: (appId: string, digest: string, zip: BodyInit) => Promise<void>;
     deploy: (appId: string, request: DeployRequest) => Promise<Deployment>;
     listDeployments: (appId: string, options?: {

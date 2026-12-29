@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { packageDigest } from "@graftweb/rootstock-protocol";
+import { packageDigest, sourceDigest } from "@graftweb/rootstock-protocol";
 import { build, check, compareMigrations, generateTypes, lintMigration, readZip, scanSource, writeTypes, writeZip } from "../src/index.js";
 
 async function project(files: Record<string, string>): Promise<string> {
@@ -48,6 +48,39 @@ describe("build", () => {
       message: "the worker does not build",
     });
     await expect(build({ dir: await project({ "rootstock.json": manifest() }) })).rejects.toMatchObject({ message: "no worker entry found" });
+  });
+
+  it("packs the source under source/ and names it in provenance", async () => {
+    const root = await project({
+      "shared/name.ts": "export const name = 'x';\n",
+      "app/package.json": "{}\n",
+      "app/rootstock.json": manifest(),
+      "app/server/index.ts": 'import { greet } from "./greet";\nimport { name } from "../../shared/name";\nexport default { fetch: () => new Response(greet(name)) };\n',
+      "app/server/greet.ts": base["server/greet.ts"],
+      "app/server/unused.ts": "export {};\n",
+      "app/migrations/0001_init.sql": base["migrations/0001_init.sql"],
+    });
+    const dir = join(root, "app");
+    const r = await build({ dir, write: false, source: true, sourceUrl: "https://git.example.com/notes@1a2b" });
+    expect([...r.files.keys()].filter((p) => p.startsWith("source/")).sort()).toEqual([
+      "source/migrations/0001_init.sql",
+      "source/package.json",
+      "source/rootstock.json",
+      "source/server/greet.ts",
+      "source/server/index.ts",
+    ]);
+    expect(r.issues).toEqual([expect.objectContaining({ severity: "warning", where: "../shared/name.ts" })]);
+    expect(new TextDecoder().decode(r.files.get("source/rootstock.json"))).toBe(manifest());
+    const packaged = JSON.parse(new TextDecoder().decode(r.files.get("rootstock.json")));
+    expect(packaged.provenance).toEqual({ source: { digest: await sourceDigest(r.files), url: "https://git.example.com/notes@1a2b" }, builder: expect.stringMatching(/^@graftweb\/rootstock-cli@/) });
+    expect(r.manifest.provenance).toEqual(packaged.provenance);
+    expect(await packageDigest(r.files)).toBe(r.digest);
+    // Without source, nothing changes.
+    const plain = await build({ dir, write: false });
+    expect([...plain.files.keys()].some((p) => p.startsWith("source/"))).toBe(false);
+    expect(new TextDecoder().decode(plain.files.get("rootstock.json"))).toBe(manifest());
+    await expect(build({ dir, write: false, sourceUrl: "https://git.example.com/notes" })).rejects.toThrow(/--source/);
+    await expect(build({ dir, write: false, source: true, sourceUrl: "git@example.com:notes" })).rejects.toMatchObject({ issues: [expect.objectContaining({ where: "rootstock.json#/provenance/source/url" })] });
   });
 
   it("warns about files in the migrations directory that are not migrations", async () => {

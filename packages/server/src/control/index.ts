@@ -12,6 +12,7 @@ import {
   MANIFEST_FILE,
   PACKAGE_MEDIA_TYPE,
   RootstockError,
+  SOURCE_DIR,
   TENANT_ID_PATTERN,
   draftBase,
   isAppId,
@@ -19,6 +20,7 @@ import {
   packageDigestOfHashes,
   sha256Hex,
   schemaVersion,
+  sourceDigestOfHashes,
   validateManifest,
   type AppDataPurge,
   type AppDataStatus,
@@ -57,6 +59,8 @@ import { zipStream, type ZipEntry } from "../infra/zip.js";
 
 /** Response header of GET /packages/{digest|active}: the package's digest. */
 export const PACKAGE_DIGEST_HEADER = "Rootstock-Package-Digest";
+/** Response header of GET /packages/{digest|active}/source: the source's digest (sourceDigest). */
+export const SOURCE_DIGEST_HEADER = "Rootstock-Source-Digest";
 
 export { RegistryObject } from "./registry.js";
 export { BREAKER, breakerPolicy } from "./breaker.js";
@@ -329,7 +333,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       try {
         for await (const [path, data] of zipEntries(body, PACKAGE_LIMITS)) {
           if (path.startsWith(RESERVED_PREFIX)) throw new RootstockError("E_PACKAGE_INVALID", "paths under " + RESERVED_PREFIX + " are reserved for the platform", { path });
-          if (path.endsWith(".json") && path !== MANIFEST_FILE) {
+          if (path.endsWith(".json") && path !== MANIFEST_FILE && !path.startsWith(SOURCE_DIR)) {
             try {
               JSON.parse(new TextDecoder().decode(data));
             } catch {
@@ -358,6 +362,9 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
         checkOwner(manifest, appId);
         const main = manifest.main ?? DEFAULT_MAIN;
         if (!paths.has(main)) throw new RootstockError("E_PACKAGE_INVALID", "the entry module " + main + " is not in the package");
+        const declared = manifest.provenance?.source?.digest;
+        const source = await sourceDigestOfHashes(hashes);
+        if (declared && source && declared !== source) throw new RootstockError("E_PACKAGE_INVALID", "provenance.source.digest does not match the files under " + SOURCE_DIR, { expected: declared, actual: source });
         for (const [binding, dir] of sqlBindings(manifest)) {
           try {
             listMigrations(paths, dir);
@@ -707,6 +714,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       scopes: p.manifest.auth?.scopes ?? {},
     };
     if (p.manifest.auth?.public?.length) out.public = p.manifest.auth.public;
+    if (p.manifest.provenance) out.provenance = p.manifest.provenance;
     const files = (await registry(tenantId).packageFiles(p.deployment.digest, Object.values(API_FILES))) as Record<string, Uint8Array>;
     const text = (path: string) => (files[path] ? new TextDecoder().decode(files[path]) : undefined);
     const openapi = text(API_FILES.openapi);
@@ -769,6 +777,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
 
     if (route(/^\/packages\/[^/]+$/, "PUT")) return upload(request, tenantId, appId, rest.slice("/packages/".length));
     if (route(/^\/packages\/[^/]+$/, "GET")) return download(tenantId, appId, rest.slice("/packages/".length));
+    if (route(/^\/packages\/[^/]+\/source$/, "GET")) return download(tenantId, appId, rest.slice("/packages/".length, -"/source".length), true);
     if (route("/deployments", "POST")) {
       const body = await json<DeployRequest>(request);
       if (typeof body.digest !== "string") throw new RootstockError("E_REQUEST_INVALID", "a deployment needs { digest }");
@@ -847,8 +856,11 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return Response.json(group);
   }
 
-  /** GET /packages/{digest|active}: the package as a .rootstock ZIP; Rootstock-Package-Digest names it. */
-  async function download(tenantId: string, appId: string, which: string): Promise<Response> {
+  /**
+   * GET /packages/{digest|active}: the package as a .rootstock ZIP; Rootstock-Package-Digest names it. With source,
+   * GET /packages/{digest|active}/source: only the files under source/, as a ZIP of paths relative to it.
+   */
+  async function download(tenantId: string, appId: string, which: string, source = false): Promise<Response> {
     let digest = which;
     if (which === "active") {
       const p = await pointer(tenantId, appId, true);
@@ -859,7 +871,23 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     const pkg = (await reg.hasPackage(digest)) as StoredPackage | null;
     // Another app's package is as absent as one never uploaded.
     if (!pkg || (pkg.manifest.id !== appId && draftBase(pkg.manifest.id) !== appId)) throw new RootstockError("E_NOT_FOUND", "no package with this digest for this app", { digest });
-    const files = (await reg.packageFiles(digest)) as Record<string, Uint8Array>;
+    const files = (await reg.packageFiles(digest, source ? [SOURCE_DIR] : undefined)) as Record<string, Uint8Array>;
+    if (source) {
+      const names = Object.keys(files).sort();
+      if (!names.length) throw new RootstockError("E_NOT_FOUND", "the package has no files under " + SOURCE_DIR, { digest });
+      const hashes = await Promise.all(names.map(async (name) => [name, await sha256Hex(files[name]!)] as const));
+      async function* sourceEntries(): AsyncIterable<ZipEntry> {
+        for (const name of names) yield { name: name.slice(SOURCE_DIR.length), data: files[name]! };
+      }
+      return new Response(zipStream(sourceEntries(), new Date(pkg.createdAt)), {
+        headers: {
+          "content-type": "application/zip",
+          "content-disposition": `attachment; filename="${appId}-${pkg.manifest.version}-source.zip"`,
+          [PACKAGE_DIGEST_HEADER]: digest,
+          [SOURCE_DIGEST_HEADER]: (await sourceDigestOfHashes(hashes))!,
+        },
+      });
+    }
     async function* entries(): AsyncIterable<ZipEntry> {
       for (const name of Object.keys(files).sort()) yield { name, data: files[name]! };
     }
@@ -1013,7 +1041,7 @@ function parseDataExport(body: unknown): DataExport["resources"] {
 }
 
 function allowFor(rest: string): string {
-  if (rest.startsWith("/packages/")) return "GET, PUT";
+  if (rest.startsWith("/packages/")) return rest.endsWith("/source") ? "GET" : "GET, PUT";
   if (rest === "/data") return "GET, DELETE";
   if (rest === "/deployments") return "GET, POST";
   if (rest === "/describe") return "GET";
@@ -1081,7 +1109,7 @@ function toModules(files: Record<string, Uint8Array>, manifest: RootstockManifes
   const modules: ActiveApp["modules"] = {};
   const decoder = new TextDecoder();
   for (const [path, data] of Object.entries(files)) {
-    if (path === MANIFEST_FILE || !MODULE_PATTERN.test(path)) continue;
+    if (path === MANIFEST_FILE || path.startsWith(SOURCE_DIR) || !MODULE_PATTERN.test(path)) continue;
     if (path.endsWith(".wasm")) modules[path] = { wasm: data.slice().buffer };
     else if (path.endsWith(".json")) {
       try {
