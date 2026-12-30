@@ -47,6 +47,12 @@ export interface PlatformEnv {
    */
   ROOTSTOCK_EGRESS?: "direct";
   /**
+   * "cloudflare" in the Cloudflare deployment's configuration (wrangler.jsonc): what runs where can be asked
+   * (GET /v1/tenants/{id}/placement) also for requests that come through a service binding, which carry no
+   * request.cf.
+   */
+  ROOTSTOCK_PLATFORM?: "cloudflare";
+  /**
    * Origins the platform's own requests reach through a service binding instead of fetch(), JSON:
    * { "https://erp.example.com": "HOST_ERP" } with HOST_ERP a service binding of the platform worker
    * (src/outbound.ts). On Cloudflare, for a host that is a Worker of the same account.

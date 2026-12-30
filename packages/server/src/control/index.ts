@@ -57,7 +57,7 @@ import { BREAKER, STRIKE_KINDS, breakerPolicy, type BreakerPolicy } from "./brea
 import type { BreakerChange, CanaryEnd, PackageChunk, Pointer, ProbeTicket, RegistryObject, Result, StoredPackage, StrikeInput } from "./registry.js";
 import { logObject } from "../observe/index.js";
 import { PLATFORM_OBJECT as PLATFORM_AUTH } from "../auth/auth.js";
-import { requestColo } from "../colo.js";
+import { colo, requestColo } from "../colo.js";
 import { readLimited, safeDecode } from "../http.js";
 import { resourceObjectName } from "../infra/names.js";
 import { checkWithinCeiling, describeAppLimits, parseAppLimitSettings, type AppLimitSettings, type StoredAppRateLimits } from "../ratelimit.js";
@@ -184,8 +184,11 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
       if (!p) throw new RootstockError("E_NO_DEPLOYMENT", appId + " has no active deployment", { appId });
       databases.push([appId, Object.entries(p.manifest.resources ?? {}).filter(([, r]) => r.type === "sql").map(([b]) => b)]);
     }
-    const gateway = requestColo(request);
-    if (gateway === undefined) return out;
+    // A request through a service binding has no request.cf: the configuration says it is Cloudflare, and the
+    // gateway's own outbound request where it runs.
+    const fromRequest = requestColo(request);
+    if (fromRequest === undefined && env.ROOTSTOCK_PLATFORM !== "cloudflare") return out;
+    const gateway = fromRequest ?? (await colo()) ?? undefined;
     const sql = (name: string) => objectStub(env, "SQL", name) as unknown as { colo(): Promise<string | null> };
     const apps: Record<string, Record<string, string | null>> = {};
     for (const [appId, bindings] of databases) {
@@ -194,7 +197,7 @@ export function createControl(env: PlatformEnv, deps: ControlDeps): PlatformCont
     return {
       ...out,
       platform: "cloudflare",
-      gateway,
+      ...(gateway !== undefined ? { gateway } : {}),
       registry: (await registry(tenantId).colo()) as string | null,
       auth: await (objectStub(env, "AUTH", tenantId) as unknown as { colo(): Promise<string | null> }).colo(),
       ...(appIds.length > 0 ? { apps } : {}),
