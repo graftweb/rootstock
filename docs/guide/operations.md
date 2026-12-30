@@ -103,6 +103,9 @@ The hint is one of Cloudflare's: `wnam`, `enam`, `sam`, `weur`, `eeur`, `apac`, 
 - Check where a tenant's objects run with `operator.getPlacement(tenantId, [appId])`
   (`GET /v1/tenants/{id}/placement?app=<appId>`). It returns the data center of the gateway that answered, of the
   tenant's registry and auth state, and of each SQL database of the apps named, as the objects' own requests see it.
+  A host Worker that calls the gateway through a service binding gets the same answer: the deployment's
+  configuration says it runs on Cloudflare (\`ROOTSTOCK_PLATFORM\`), since such requests carry no \`request.cf\`.
+  Keep that variable when you write your own Wrangler configuration.
   Every answer on an app path also names the gateway's data center in `Server-Timing` (`rs-gateway;desc="FRA"`):
   `rs-sql` is the round trips from there to the databases.
 - It is a hint, not a guarantee of where data is stored (no jurisdiction).

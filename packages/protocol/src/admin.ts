@@ -143,7 +143,7 @@ export interface TenantPlacement {
   platform: "cloudflare" | "workerd";
   /** The tenant's location hint, as registered. */
   hint?: LocationHint;
-  /** Where the gateway that answered runs (request.cf.colo). */
+  /** Where the gateway that answered runs (request.cf.colo; through a service binding, its own outbound request's colo). */
   gateway?: string;
   registry?: string | null;
   auth?: string | null;
